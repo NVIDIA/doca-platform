@@ -17,9 +17,12 @@ limitations under the License.
 package redfish
 
 import (
+	"context"
+	"errors"
 	"time"
 
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
+	rc "github.com/nvidia/doca-platform/internal/provisioning/controllers/dpu/state/redfish/client"
 	redfishmock "github.com/nvidia/doca-platform/internal/provisioning/controllers/dpu/state/redfish/mock"
 	dutil "github.com/nvidia/doca-platform/internal/provisioning/controllers/dpu/util"
 	cutil "github.com/nvidia/doca-platform/internal/provisioning/controllers/util"
@@ -35,6 +38,19 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
+
+// failingRedfishProvider is a Redfish client provider that never returns a client.
+type failingRedfishProvider struct{}
+
+var _ rc.ClientProvider = &failingRedfishProvider{}
+
+// AcquireForDevice always fails, as if the BMC client could not be created.
+func (failingRedfishProvider) AcquireForDevice(context.Context, string, *provisioningv1.DPUDevice) (*rc.Client, error) {
+	return nil, errors.New("no BMC client")
+}
+
+// RetireEndpoint does nothing: the provider holds no clients.
+func (failingRedfishProvider) RetireEndpoint(string) {}
 
 var _ = Describe("ConfigFWParameters", func() {
 	const (
@@ -134,6 +150,28 @@ var _ = Describe("ConfigFWParameters", func() {
 			HaveField("Type", provisioningv1.DPUCondFWConfigured.String()),
 		))
 		Expect(mockServer.GetHostPrivilegeMode()).To(Equal("Restricted"))
+	})
+
+	It("should report a failed BMC client on FWConfigured", func() {
+		dpuDevice := dpuDeviceObj(defaultDPUDeviceName)
+		createObject(dpuDevice)
+
+		dpu := dpuObj(defaultDPUName)
+		dpu.Spec.DPUDeviceName = dpuDevice.Name
+		dpu.Status.Phase = provisioningv1.DPUConfigFWParameters
+		dpu.Status.DPUType = provisioningv1.DPUTypeBlueField3
+
+		status, err := ConfigFWParameters(ctx, dpu, &dutil.ControllerContext{
+			Client:         k8sClient,
+			RedfishClients: failingRedfishProvider{},
+		})
+		Expect(err).To(HaveOccurred())
+		Expect(status.Phase).To(Equal(provisioningv1.DPUConfigFWParameters))
+		Expect(status.Conditions).To(HaveLen(1))
+		_, cond := cutil.GetDPUCondition(&status, provisioningv1.DPUCondFWConfigured.String())
+		Expect(cond).NotTo(BeNil())
+		Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+		Expect(cond.Reason).To(Equal("FailedToCreateClient"))
 	})
 
 	It("should clear a left-over Redfish task ID and PLDM update markers when advancing BF4 to Firmware Update", func() {
