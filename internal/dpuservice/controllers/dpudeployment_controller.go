@@ -823,7 +823,7 @@ func getDependencies(ctx context.Context, c client.Client, dpuDeployment *dpuser
 		if err := c.Get(ctx, key, bfb); err != nil {
 			return deps, fmt.Errorf("error while getting %s %s: %w", provisioningv1.BFBGroupVersionKind.String(), key.String(), err)
 		}
-		if bfb.Status.Phase != provisioningv1.BFBReady {
+		if !conditions.IsTrue(bfb, conditions.TypeReady) {
 			return deps, errors.New("BFB is not ready yet")
 		}
 		deps.BFB = bfb
@@ -833,7 +833,7 @@ func getDependencies(ctx context.Context, c client.Client, dpuDeployment *dpuser
 		if err := c.Get(ctx, key, blueFieldSoftware); err != nil {
 			return deps, fmt.Errorf("error while getting %s %s: %w", provisioningv1.BlueFieldGroupVersionKind.String(), key.String(), err)
 		}
-		if blueFieldSoftware.Status.Phase != provisioningv1.BlueFieldSoftwareReady {
+		if !conditions.IsTrue(blueFieldSoftware, conditions.TypeReady) {
 			return deps, errors.New("BlueFieldSoftware is not ready yet")
 		}
 		deps.BlueFieldSoftware = blueFieldSoftware

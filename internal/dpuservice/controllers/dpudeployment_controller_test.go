@@ -11856,7 +11856,15 @@ func getMinimalDPUDeployment(namespace string) *dpuservicev1.DPUDeployment {
 func createMinimalBFBWithStatus(name, namespace string) *provisioningv1.BFB {
 	bfb := getMinimalBFB(name, namespace)
 	Expect(testClient.Create(ctx, bfb)).To(Succeed())
-	bfb.Status.Phase = provisioningv1.BFBReady
+	bfb.Status.Conditions = []metav1.Condition{
+		{
+			Type:               string(conditions.TypeReady),
+			Status:             metav1.ConditionTrue,
+			Reason:             string(conditions.ReasonSuccess),
+			LastTransitionTime: metav1.NewTime(time.Now()),
+			ObservedGeneration: bfb.Generation,
+		},
+	}
 	bfb.Status.Versions = provisioningv1.BFBVersions{DOCA: "2.9.1"}
 	bfb.SetGroupVersionKind(provisioningv1.BFBGroupVersionKind)
 	bfb.SetManagedFields(nil)
@@ -11879,7 +11887,15 @@ func getMinimalBFB(name, namespace string) *provisioningv1.BFB {
 func createMinimalBlueFieldSoftwareWithStatus(name, namespace string) *provisioningv1.BlueFieldSoftware {
 	bfs := getMinimalBlueFieldSoftware(name, namespace)
 	Expect(testClient.Create(ctx, bfs)).To(Succeed())
-	bfs.Status.Phase = provisioningv1.BlueFieldSoftwareReady
+	bfs.Status.Conditions = []metav1.Condition{
+		{
+			Type:               string(conditions.TypeReady),
+			Status:             metav1.ConditionTrue,
+			Reason:             string(conditions.ReasonSuccess),
+			LastTransitionTime: metav1.NewTime(time.Now()),
+			ObservedGeneration: bfs.Generation,
+		},
+	}
 	bfs.SetGroupVersionKind(provisioningv1.BlueFieldGroupVersionKind)
 	bfs.SetManagedFields(nil)
 	Expect(testClient.Status().Patch(ctx, bfs, client.Apply, client.ForceOwnership, client.FieldOwner("test"))).To(Succeed())
