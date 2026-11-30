@@ -1335,6 +1335,67 @@ func TestDPFProvisioningControllerObjects_setOSInstallTimeout(t *testing.T) {
 	})
 }
 
+// TestDPFProvisioningControllerObjects_setSecureBootVerificationTimeout checks the API-to-deployment wiring and keeps an omitted override absent.
+func TestDPFProvisioningControllerObjects_setSecureBootVerificationTimeout(t *testing.T) {
+	g := NewGomegaWithT(t)
+	defaults := release.NewDefaults()
+	g.Expect(defaults.Parse()).To(Succeed())
+	provCtrl := &provisioningControllerObjects{
+		data:            provisioningControllerData,
+		bfbRegistryData: bfbRegistryData,
+		platformCAData:  platformCAData,
+	}
+	g.Expect(provCtrl.Parse()).To(Succeed())
+	for _, tt := range []struct {
+		name    string
+		timeout *metav1.Duration
+	}{
+		{
+			name: "unset",
+		},
+		{
+			name:    "override",
+			timeout: &metav1.Duration{Duration: 15 * time.Minute},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			config := &operatorv1.DPFOperatorConfig{
+				Spec: operatorv1.DPFOperatorConfigSpec{
+					DeploymentMode: operatorv1.DeploymentModeHostTrusted,
+					ProvisioningController: &operatorv1.ProvisioningControllerConfiguration{
+						SecureBootVerificationTimeout: tt.timeout,
+					},
+				},
+			}
+			vars := VariablesFromDPFOperatorConfig(defaults, config, nil)
+			objs, err := provCtrl.GenerateManifests(context.Background(), vars)
+			g.Expect(err).NotTo(HaveOccurred())
+			for _, obj := range objs {
+				if obj.GetObjectKind().GroupVersionKind().Kind != string(DeploymentKind) {
+					continue
+				}
+				deployment := &appsv1.Deployment{}
+				unstructuredObj, ok := obj.(*unstructured.Unstructured)
+				g.Expect(ok).To(BeTrue())
+				g.Expect(runtime.DefaultUnstructuredConverter.FromUnstructured(unstructuredObj.Object, deployment)).To(Succeed())
+				container := getManagerContainer(deployment)
+				g.Expect(container).NotTo(BeNil())
+				args := container.Args
+				if tt.timeout != nil {
+					g.Expect(args).To(ContainElement("--secure-boot-verification-timeout=15m0s"))
+				} else {
+					for _, arg := range args {
+						g.Expect(arg).NotTo(HavePrefix("--secure-boot-verification-timeout="))
+					}
+				}
+				return
+			}
+			t.Fatal("provisioning controller deployment not found")
+		})
+	}
+}
+
 // TestDPFProvisioningControllerObjects_setNodeJoinTokenTTL verifies that the optional TTL becomes a controller flag.
 func TestDPFProvisioningControllerObjects_setNodeJoinTokenTTL(t *testing.T) {
 	g := NewGomegaWithT(t)

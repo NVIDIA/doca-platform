@@ -16,6 +16,8 @@ spec:
   provisioningController:
     replicas: 1
     bfbPVCName: bfb-pvc
+    # Set so the suite checks that the operator renders the flag and the controller accepts it.
+    secureBootVerificationTimeout: 15m
     installInterface:
       installViaRedfish:
         skipDPUNodeDiscovery: false

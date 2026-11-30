@@ -111,7 +111,7 @@ func InitializeInterface(ctx context.Context, dpu *provisioningv1.DPU, ctrlCtx *
 	}
 
 	// Configure Secure Boot if requested, may trigger phase transition
-	done, err := reconcileSecureBoot(ctx, dpu, state, tlsClient)
+	done, err := reconcileSecureBoot(ctx, dpu, state, tlsClient, ctrlCtx.Options.SecureBootVerificationTimeout)
 	if err != nil {
 		return *state, err
 	}
@@ -168,7 +168,7 @@ func InitializeInterface(ctx context.Context, dpu *provisioningv1.DPU, ctrlCtx *
 // Returns (true, nil) when a phase transition was set and the caller should return early.
 // Returns (false, nil) when no action was needed and the caller should continue.
 // Returns (false, err) on retryable errors.
-func reconcileSecureBoot(ctx context.Context, dpu *provisioningv1.DPU, state *provisioningv1.DPUStatus, tlsClient *rfclient.Client) (bool, error) {
+func reconcileSecureBoot(ctx context.Context, dpu *provisioningv1.DPU, state *provisioningv1.DPUStatus, tlsClient *rfclient.Client, timeoutOverride time.Duration) (bool, error) {
 	tracker, err := dutil.LoadArmRestartTracker(dpu)
 	if err != nil {
 		log.FromContext(ctx).Error(err, "Failed to load ArmRestartTracker")
@@ -177,7 +177,7 @@ func reconcileSecureBoot(ctx context.Context, dpu *provisioningv1.DPU, state *pr
 
 	if tracker != nil {
 		if tracker.AllRestartsDone() {
-			return verifySecureBootAfterRestarts(ctx, dpu, state, tlsClient, tracker)
+			return verifySecureBootAfterRestarts(ctx, dpu, state, tlsClient, tracker, timeoutOverride)
 		}
 		// Tracker present: verify after restarts or re-assert phase. Re-assert recovers when
 		// fluxcd patcher wrote metadata (tracker) but status (phase) patch failed (e.g. 409).
@@ -201,7 +201,7 @@ func reconcileSecureBoot(ctx context.Context, dpu *provisioningv1.DPU, state *pr
 //
 // Returns (true, nil) to stay in current phase (retry or terminal error),
 // (false, nil) on success, or (false, err) on retryable BMC failure.
-func verifySecureBootAfterRestarts(ctx context.Context, dpu *provisioningv1.DPU, state *provisioningv1.DPUStatus, tlsClient *rfclient.Client, tracker *dutil.ArmRestartTracker) (bool, error) {
+func verifySecureBootAfterRestarts(ctx context.Context, dpu *provisioningv1.DPU, state *provisioningv1.DPUStatus, tlsClient *rfclient.Client, tracker *dutil.ArmRestartTracker, timeoutOverride time.Duration) (bool, error) {
 	log := log.FromContext(ctx)
 
 	// Spec.SecureBoot removed mid-flow: clean up orphaned tracker and continue.
@@ -237,6 +237,9 @@ func verifySecureBootAfterRestarts(ctx context.Context, dpu *provisioningv1.DPU,
 	timeout := secureBootVerificationTimeout
 	if tlsClient.IsBF4() {
 		timeout = bf4SecureBootVerificationTimeout
+	}
+	if timeoutOverride > 0 {
+		timeout = timeoutOverride
 	}
 	withinRetryWindow := false
 	if armCond != nil && armCond.Status == metav1.ConditionTrue {

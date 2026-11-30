@@ -1346,6 +1346,11 @@ func (in *ProvisioningControllerConfiguration) DeepCopyInto(out *ProvisioningCon
 		*out = new(v1.Duration)
 		**out = **in
 	}
+	if in.SecureBootVerificationTimeout != nil {
+		in, out := &in.SecureBootVerificationTimeout, &out.SecureBootVerificationTimeout
+		*out = new(v1.Duration)
+		**out = **in
+	}
 	if in.PreInstallAgentRegistrationTimeout != nil {
 		in, out := &in.PreInstallAgentRegistrationTimeout, &out.PreInstallAgentRegistrationTimeout
 		*out = new(v1.Duration)

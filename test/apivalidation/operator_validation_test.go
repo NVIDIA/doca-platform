@@ -445,6 +445,48 @@ var _ = Describe("Operator API Validation", func() {
 			})
 		})
 
+		Context("Validate Secure Boot verification timeout", func() {
+			// Unstructured, because values the Go type cannot parse must still reach the API server.
+			DescribeTable("ProvisioningControllerConfiguration secureBootVerificationTimeout validation",
+				func(value string, errorMessage string) {
+					config := &unstructured.Unstructured{
+						Object: map[string]interface{}{
+							"apiVersion": operatorv1.GroupVersion.String(),
+							"kind":       operatorv1.DPFOperatorConfigKind,
+							"metadata": map[string]interface{}{
+								"name":      "test-config",
+								"namespace": testNs.Name,
+							},
+							"spec": map[string]interface{}{
+								"deploymentMode": "host-trusted",
+								"provisioningController": map[string]interface{}{
+									"bfbPVCName":                    "test-bfb-pvc",
+									"secureBootVerificationTimeout": value,
+								},
+							},
+						},
+					}
+					err := testClient.Create(ctx, config)
+					if errorMessage != "" {
+						Expect(err).To(HaveOccurred())
+						Expect(err.Error()).To(ContainSubstring(errorMessage))
+						return
+					}
+					Expect(err).NotTo(HaveOccurred())
+					cleanupObjs = append(cleanupObjs, config)
+					stored, _, err := unstructured.NestedString(config.Object, "spec", "provisioningController", "secureBootVerificationTimeout")
+					Expect(err).NotTo(HaveOccurred())
+					Expect(stored).To(Equal(value))
+				},
+				Entry("valid - positive", "15m", ""),
+				Entry("valid - compound", "1h30m", ""),
+				Entry("invalid - zero", "0s", "must be greater than zero"),
+				Entry("invalid - negative", "-1m", "should match"),
+				Entry("invalid - fractional", "1.5h", "should match"),
+				Entry("invalid - malformed", "invalid", "should match"),
+			)
+		})
+
 		Context("Validate tracing settings", func() {
 			DescribeTable("DPFOperatorConfig tracing samplingPercent validation",
 				func(percent *int32, expectError bool, errorMessage string) {

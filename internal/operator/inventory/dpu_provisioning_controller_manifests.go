@@ -356,6 +356,7 @@ func (p *provisioningControllerObjects) dpfProvisioningDeploymentEdit(vars Varia
 			p.setNodeJoinTokenTTL,
 			p.setOSInstallRetries,
 			p.setFirmwareUpdateTimeout,
+			p.setSecureBootVerificationTimeout,
 			p.setPreInstallAgentRegistrationTimeout,
 			p.setNodeEffectRemovalTimeout,
 			p.setHostAgentDNSPolicy,
@@ -846,6 +847,18 @@ func (p *provisioningControllerObjects) setFirmwareUpdateTimeout(deploy *appsv1.
 		return fmt.Errorf(errManagerContainerNotFoundFmt, managerContainerName)
 	}
 	return setFlags(c, fmt.Sprintf("--firmware-update-timeout=%s", vars.DPFProvisioningController.FirmwareUpdateTimeout.Duration.String()))
+}
+
+// setSecureBootVerificationTimeout passes the optional override to the controller.
+func (p *provisioningControllerObjects) setSecureBootVerificationTimeout(deploy *appsv1.Deployment, vars Variables) error {
+	if vars.DPFProvisioningController.SecureBootVerificationTimeout == nil {
+		return nil
+	}
+	c := getManagerContainer(deploy)
+	if c == nil {
+		return fmt.Errorf(errManagerContainerNotFoundFmt, managerContainerName)
+	}
+	return setFlags(c, fmt.Sprintf("--secure-boot-verification-timeout=%s", vars.DPFProvisioningController.SecureBootVerificationTimeout.Duration.String()))
 }
 
 func (p *provisioningControllerObjects) setPreInstallAgentRegistrationTimeout(deploy *appsv1.Deployment, vars Variables) error {

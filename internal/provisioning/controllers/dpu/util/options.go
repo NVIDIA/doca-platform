@@ -81,6 +81,8 @@ type DPUOptions struct {
 	OSInstallRetries int32
 	// FirmwareUpdateTimeout is the maximum time allowed for firmware update in zero-trust mode.
 	FirmwareUpdateTimeout time.Duration
+	// SecureBootVerificationTimeout overrides both families; zero preserves BF3's 4m and BF4's 12m defaults.
+	SecureBootVerificationTimeout time.Duration
 	// PreInstallAgentRegistrationTimeout is how long Initializing waits for preInstall.agentReported.
 	// Set via --pre-install-agent-registration-timeout.
 	PreInstallAgentRegistrationTimeout time.Duration

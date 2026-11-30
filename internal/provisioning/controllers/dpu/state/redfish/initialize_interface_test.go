@@ -762,6 +762,29 @@ var _ = Describe("InitializeInterface", func() {
 			Expect(loaded.Attempt).To(Equal(2))
 		})
 
+		It("should keep waiting past the default timeout when the configured override is longer", func() {
+			dpu.Spec.SecureBoot = ptr.To(true)
+			mockServer.SetSecureBootCurrentBoot(false)
+			tracker := &dutil.ArmRestartTracker{
+				MaxAttempts:       2,
+				Attempt:           2,
+				InitialGeneration: dpu.Generation,
+			}
+			Expect(dutil.SaveArmRestartTracker(dpu, tracker)).To(Succeed())
+			dpu.Status.Conditions = append(dpu.Status.Conditions, metav1.Condition{
+				Type:               provisioningv1.DPUCondArmForceRestarted.String(),
+				Status:             metav1.ConditionTrue,
+				Reason:             provisioningv1.DPUCondArmForceRestarted.String(),
+				LastTransitionTime: metav1.NewTime(time.Now().Add(-secureBootVerificationTimeout - time.Second)),
+			})
+			ctrlCtx.Options.SecureBootVerificationTimeout = 15 * time.Minute
+
+			status, err := InitializeInterface(ctx, dpu, ctrlCtx)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(status.Phase).To(Equal(provisioningv1.DPUInitializeInterface),
+				"the override from controller options should extend the verification window")
+		})
+
 		It("should remain in DPUError on re-reconcile when tracker is preserved after timeout", func() {
 			dpu.Spec.SecureBoot = ptr.To(true)
 			mockServer.SetSecureBootCurrentBoot(false)

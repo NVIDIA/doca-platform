@@ -185,6 +185,17 @@ type ProvisioningControllerConfiguration struct {
 	// +optional
 	FirmwareUpdateTimeout *metav1.Duration `json:"firmwareUpdateTimeout,omitempty"`
 
+	// SecureBootVerificationTimeout overrides how long the provisioning
+	// controller waits for the BMC to report the requested Secure Boot state
+	// after the ARM resets, for both BF3 and BF4. When unset, BF3 uses 4m and
+	// BF4 uses 12m. Must be greater than zero.
+	// +kubebuilder:validation:Type=string
+	// +kubebuilder:validation:Pattern=`^([0-9]+(h|m|s|ms|us|µs|ns))+$`
+	// +kubebuilder:validation:Format=duration
+	// +kubebuilder:validation:XValidation:rule="duration(self) > duration('0s')",message="must be greater than zero"
+	// +optional
+	SecureBootVerificationTimeout *metav1.Duration `json:"secureBootVerificationTimeout,omitempty"`
+
 	// PreInstallAgentRegistrationTimeout is how long Initializing waits for the
 	// in-band dpu-agent to set preInstall.agentReported on a recreated DPU CR
 	// (reprovision). When the timeout elapses, provisioning continues without

@@ -95,48 +95,161 @@ func TestSecureBootResetPolicy(t *testing.T) {
 	}
 }
 
-// TestSecureBootVerificationPolicy preserves the BF3 timeout and extends only BF4.
+// TestSecureBootVerificationPolicy checks defaults, overrides, recovery anchors, and successful verification.
 func TestSecureBootVerificationPolicy(t *testing.T) {
 	for _, tt := range []struct {
-		name         string
-		family       redfishmock.DpuVersion
-		age          time.Duration
-		wantTerminal bool
+		name             string
+		family           redfishmock.DpuVersion
+		age              time.Duration
+		override         time.Duration
+		trackerAge       time.Duration
+		missingCondition bool
+		desired          bool
+		matching         bool
+		wantTerminal     bool
 	}{
-		{name: "BF3 waits before four minutes", family: redfishmock.BF3, age: 3 * time.Minute},
-		{name: "BF3 retains four-minute limit", family: redfishmock.BF3, age: 5 * time.Minute, wantTerminal: true},
-		{name: "BF4 waits past four minutes", family: redfishmock.BF4, age: 7 * time.Minute},
-		{name: "BF4 waits before twelve minutes", family: redfishmock.BF4, age: 12*time.Minute - time.Second},
-		{name: "BF4 expires after twelve minutes", family: redfishmock.BF4, age: 12*time.Minute + time.Second, wantTerminal: true},
+		{
+			name:   "BF3 waits before four minutes",
+			family: redfishmock.BF3,
+			age:    3 * time.Minute,
+		},
+		{
+			name:         "BF3 retains four-minute limit",
+			family:       redfishmock.BF3,
+			age:          5 * time.Minute,
+			wantTerminal: true,
+		},
+		{
+			name:   "BF4 waits past four minutes",
+			family: redfishmock.BF4,
+			age:    7 * time.Minute,
+		},
+		{
+			name:   "BF4 waits before twelve minutes",
+			family: redfishmock.BF4,
+			age:    12*time.Minute - time.Second,
+		},
+		{
+			name:         "BF4 expires after twelve minutes",
+			family:       redfishmock.BF4,
+			age:          12*time.Minute + time.Second,
+			wantTerminal: true,
+		},
+		{
+			name:     "override extends BF3 window",
+			family:   redfishmock.BF3,
+			age:      15*time.Minute - 30*time.Second,
+			override: 15 * time.Minute,
+		},
+		{
+			name:         "override expires for BF3",
+			family:       redfishmock.BF3,
+			age:          15*time.Minute + time.Second,
+			override:     15 * time.Minute,
+			wantTerminal: true,
+		},
+		{
+			name:     "override extends BF4 window",
+			family:   redfishmock.BF4,
+			age:      15*time.Minute - 30*time.Second,
+			override: 15 * time.Minute,
+		},
+		{
+			name:         "override can shorten BF4 window",
+			family:       redfishmock.BF4,
+			age:          8*time.Minute + time.Second,
+			override:     8 * time.Minute,
+			wantTerminal: true,
+		},
+		{
+			name:       "recovery keeps persisted condition anchor",
+			family:     redfishmock.BF4,
+			age:        3 * time.Minute,
+			override:   5 * time.Minute,
+			trackerAge: 30 * time.Minute,
+		},
+		{
+			name:             "missing condition ignores override and keeps stale tracker fallback",
+			family:           redfishmock.BF3,
+			age:              15 * time.Minute,
+			override:         5 * time.Minute,
+			missingCondition: true,
+		},
+		{
+			name:             "missing condition expires stale tracker fallback",
+			family:           redfishmock.BF4,
+			age:              21 * time.Minute,
+			override:         30 * time.Minute,
+			missingCondition: true,
+			wantTerminal:     true,
+		},
+		{
+			name:     "BF4 enable clears tracker on matching state",
+			family:   redfishmock.BF4,
+			override: 15 * time.Minute,
+			desired:  true,
+			matching: true,
+		},
+		{
+			name:     "BF4 disable clears tracker on matching state",
+			family:   redfishmock.BF4,
+			override: 15 * time.Minute,
+			matching: true,
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			server := redfishmock.NewRedfishMockServer("BF-26.10", "password")
 			server.SetDpuVersion(tt.family)
-			server.SetSecureBootCurrentBoot(true)
-			server.SetSecureBootEnable(false)
+			server.SetSecureBootCurrentBoot(!tt.desired)
+			server.SetSecureBootEnable(tt.desired)
+			if tt.matching {
+				server.SetSecureBootCurrentBoot(tt.desired)
+			}
 			server.Start()
 			t.Cleanup(server.Stop)
 			client, err := server.GetClient()
 			if err != nil {
 				t.Fatal(err)
 			}
-			dpu := &provisioningv1.DPU{Spec: provisioningv1.DPUSpec{SecureBoot: ptr.To(false)}}
+			dpu := &provisioningv1.DPU{Spec: provisioningv1.DPUSpec{SecureBoot: ptr.To(tt.desired)}}
 			dpu.Status.Phase = provisioningv1.DPUInitializeInterface
 			dpu.Status.Conditions = []metav1.Condition{{
 				Type:               provisioningv1.DPUCondArmForceRestarted.String(),
 				Status:             metav1.ConditionTrue,
 				LastTransitionTime: metav1.NewTime(time.Now().Add(-tt.age)),
 			}}
-			tracker := &dutil.ArmRestartTracker{Attempt: 1, MaxAttempts: 1, LastRestartTime: time.Now().Add(-tt.age)}
+			if tt.missingCondition {
+				dpu.Status.Conditions = nil
+			}
+			trackerAge := tt.age
+			if tt.trackerAge != 0 {
+				trackerAge = tt.trackerAge
+			}
+			tracker := &dutil.ArmRestartTracker{
+				Attempt:         1,
+				MaxAttempts:     1,
+				LastRestartTime: time.Now().Add(-trackerAge),
+			}
 			if err := dutil.SaveArmRestartTracker(dpu, tracker); err != nil {
 				t.Fatal(err)
 			}
 			original := dpu.Annotations[provisioningv1.AnnotationArmRestartTracker]
-			done, err := verifySecureBootAfterRestarts(context.Background(), dpu, &dpu.Status, client, tracker)
-			if err != nil || !done || (dpu.Status.Phase == provisioningv1.DPUError) != tt.wantTerminal {
+			done, err := reconcileSecureBoot(context.Background(), dpu, &dpu.Status, client, tt.override)
+			wantPhase := provisioningv1.DPUInitializeInterface
+			if tt.wantTerminal {
+				wantPhase = provisioningv1.DPUError
+			}
+			if err != nil || done == tt.matching || dpu.Status.Phase != wantPhase {
 				t.Fatalf("done=%v phase=%s err=%v wantTerminal=%v", done, dpu.Status.Phase, err, tt.wantTerminal)
 			}
-			if dpu.Annotations[provisioningv1.AnnotationArmRestartTracker] != original || server.GetArmResetRequests() != 0 {
+			if tt.matching {
+				if _, exists := dpu.Annotations[provisioningv1.AnnotationArmRestartTracker]; exists || dpu.Status.SecureBoot == nil || dpu.Status.SecureBoot.Enabled == nil || *dpu.Status.SecureBoot.Enabled != tt.desired {
+					t.Fatal("matching state did not clear tracker and record Secure Boot status")
+				}
+			} else if dpu.Annotations[provisioningv1.AnnotationArmRestartTracker] != original {
+				t.Fatal("verification changed the restart tracker")
+			}
+			if server.GetArmResetRequests() != 0 {
 				t.Fatal("verification changed the reset sequence")
 			}
 		})
