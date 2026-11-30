@@ -25,6 +25,12 @@ const (
 	// DPUAgentOrganization is the Kubernetes auth group encoded into DPU agent
 	// client certificates via the Organization field.
 	DPUAgentOrganization = "dpu-agents"
+
+	// HostAgentOrganization is the Kubernetes auth group encoded into host agent
+	// client certificates via the Organization field.
+	HostAgentOrganization = "dpf:host-agent"
+
+	hostAgentUsernamePrefix = HostAgentOrganization + ":"
 )
 
 // DPUAgentUsername returns the Kubernetes username derived from a DPU agent's
@@ -49,4 +55,21 @@ func DPUNameFromAgentUsername(username string) (string, bool) {
 	}
 
 	return dpuName, true
+}
+
+// HostAgentUsername returns the Kubernetes username encoded into a host agent's
+// client certificate CN.
+func HostAgentUsername(nodeName string) string {
+	return hostAgentUsernamePrefix + nodeName
+}
+
+// NodeNameFromHostAgentUsername extracts the node name from a host agent
+// certificate username. The username must match the format returned by
+// HostAgentUsername().
+func NodeNameFromHostAgentUsername(username string) (string, bool) {
+	nodeName, ok := strings.CutPrefix(username, hostAgentUsernamePrefix)
+	if !ok || nodeName == "" {
+		return "", false
+	}
+	return nodeName, true
 }
