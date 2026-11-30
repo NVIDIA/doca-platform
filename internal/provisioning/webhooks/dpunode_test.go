@@ -28,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 var _ = Describe("DPUNode", func() {
@@ -696,6 +697,56 @@ spec:
 			Expect(err).To(HaveOccurred())
 			Expect(apierrors.IsInvalid(err)).To(BeTrue())
 			Expect(err.Error()).To(ContainSubstring("Node Reboot Method is not allowed to be updated when DPU dpu-device-not-ready-1 is not ready"))
+		})
+
+		It("should allow an annotation-only update when a DPU is not Ready", func() {
+			dpuObj := &provisioningv1.DPU{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "dpu-device-annotation-1",
+					Namespace: "default",
+					Labels: map[string]string{
+						"provisioning.dpu.nvidia.com/dpudevice-name": "dpu-device-annotation-1",
+					},
+				},
+				Spec: provisioningv1.DPUSpec{
+					DPUNodeName:   "node-annotation-test",
+					DPUDeviceName: "dpu-device-annotation-1",
+					BFB:           ptr.To("test-bfb"),
+					SerialNumber:  "MT_ANNOTATION001",
+					DPUFlavor:     "test-flavor",
+					NodeEffect:    provisioningv1.NodeEffect{Action: provisioningv1.Action{NoEffect: ptr.To(true)}},
+				},
+			}
+			Expect(k8sClient.Create(ctx, dpuObj)).NotTo(HaveOccurred())
+
+			dpuObj.Status.Phase = provisioningv1.DPURebooting
+			Expect(k8sClient.Status().Update(ctx, dpuObj)).NotTo(HaveOccurred())
+
+			dpuNode := &provisioningv1.DPUNode{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "node-annotation-test",
+					Namespace: "default",
+				},
+				Spec: provisioningv1.DPUNodeSpec{
+					NodeRebootMethod: &provisioningv1.NodeRebootMethod{
+						Script: &provisioningv1.Script{Name: "reboot-script"},
+					},
+					DPUs: []provisioningv1.DPURef{
+						{Name: "dpu-device-annotation-1"},
+					},
+				},
+			}
+			Expect(k8sClient.Create(ctx, dpuNode)).NotTo(HaveOccurred())
+
+			// The reboot method is untouched, so the DPU readiness rule must not
+			// apply. A merge patch of metadata alone is exactly what the DPUNode
+			// controller issues to record the reboot cycle id, and it does so
+			// while the DPUs are rebooting.
+			patch := client.MergeFrom(dpuNode.DeepCopy())
+			dpuNode.Annotations = map[string]string{
+				"provisioning.dpu.nvidia.com/reboot-cycle-id": "cycle-1",
+			}
+			Expect(k8sClient.Patch(ctx, dpuNode, patch)).To(Succeed())
 		})
 
 		It("should reject nodeRebootMethod update when multiple DPUs are not Ready", func() {

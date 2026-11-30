@@ -19,6 +19,7 @@ package webhooks
 import (
 	"context"
 	"fmt"
+	"reflect"
 
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	cutil "github.com/nvidia/doca-platform/internal/provisioning/controllers/util"
@@ -126,11 +127,7 @@ func (r *DPUNode) validateUpdateNodeRebootMethod(ctx context.Context, oldDpuNode
 	errs := field.ErrorList{}
 	specPath := field.NewPath("spec")
 	dpuRebootMethodPath := specPath.Child("nodeRebootMethod")
-	if oldDpuNode.Spec.NodeRebootMethod == nil && dpuNode.Spec.NodeRebootMethod == nil {
-		return nil
-	}
-
-	if oldDpuNode.Spec.NodeRebootMethod != nil && dpuNode.Spec.NodeRebootMethod != nil && *oldDpuNode.Spec.NodeRebootMethod == *dpuNode.Spec.NodeRebootMethod {
+	if reflect.DeepEqual(oldDpuNode.Spec.NodeRebootMethod, dpuNode.Spec.NodeRebootMethod) {
 		return nil
 	}
 

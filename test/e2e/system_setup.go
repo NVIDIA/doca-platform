@@ -1085,7 +1085,7 @@ func ProcessDPUNodeMaintenanceHold(ctx context.Context, input ProvisionDPUCluste
 			Expect(dpu.Status.Phase).NotTo(Equal(provisioningv1.DPUError),
 				fmt.Sprintf("DPU %s entered Error during provisioning", dpu.Name))
 			if cond := conditions.Get(dpu, conditions.ConditionType(provisioningv1.DPUCondRebooted)); cond != nil {
-				Expect(cond.Reason).NotTo(BeElementOf(util.ReasonRebootScriptFailed, util.ReasonRebootScriptFailedToFetchJob),
+				Expect(cond.Reason).NotTo(BeElementOf(util.ReasonRebootScriptFailed, util.ReasonRebootScriptFailedToCreateJob),
 					fmt.Sprintf("DPU %s reboot script failed: %s", dpu.Name, cond.Message))
 			}
 		}

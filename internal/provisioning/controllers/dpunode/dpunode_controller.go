@@ -18,6 +18,7 @@ package dpunode
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -38,6 +39,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	kerrors "k8s.io/apimachinery/pkg/util/errors"
+	utilrand "k8s.io/apimachinery/pkg/util/rand"
 	"k8s.io/client-go/tools/record"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -83,6 +85,13 @@ const (
 	// DPUNodeRebootMethodsPerDPUEnvVar as a pod-template annotation.
 	DPUNodeRebootMethodsPerDPUAnnotation string = cutil.DPUProvisioningPrefix + "reboot-methods-per-dpu"
 	reasonExternalRebootWaitManual       string = "WaitingForManualPowerCycleOrReboot"
+
+	// DPUNodeRebootCycleIDKey identifies one host reboot cycle: a label on that
+	// cycle's Job and an annotation on the DPUNode. Comparing the two tells this
+	// cycle's Job from a leftover.
+	DPUNodeRebootCycleIDKey string = cutil.DPUProvisioningPrefix + "reboot-cycle-id"
+	rebootCycleIDLength     int    = 8
+	scriptJobNameSuffix     string = "-script-job"
 )
 
 // DPUNodeReconciler reconciles a DPUNode object
@@ -171,10 +180,12 @@ func (r *DPUNodeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ 
 		// update DPUNode status - KubeNodeRef
 		dpuNode.Status.KubeNodeRef = &node.Name
 
-		// Copy labels and annotations from node to dpuNode
+		// The copy overwrites on key collision, so the cycle id is put back: a Node
+		// carrying that key would otherwise redefine which Job this cycle owns.
+		cycleID := recordedRebootCycleID(dpuNode)
 		dpuNode.Labels = cutil.CopyLabelsOrAnnotations(dpuNode.Labels, node.Labels)
 		dpuNode.Annotations = cutil.CopyLabelsOrAnnotations(dpuNode.Annotations, node.Annotations)
-
+		setRebootCycleID(dpuNode, cycleID)
 	}
 
 	// Compute the shared DPU phase snapshot once. Both reboot handling
@@ -186,9 +197,13 @@ func (r *DPUNodeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ 
 		return ctrl.Result{}, err
 	}
 
-	// Drive External/Script reboot paths and publish Status.RebootMethod.
-	if result, err := r.HandleRebootSync(ctx, dpuNode, dpuPhases); err != nil || !result.IsZero() {
-		return result, err
+	// Drive External/Script reboot paths and publish Status.RebootMethod. Skipped
+	// for a deleting DPUNode: deleted DPUs keep Status.Phase and GetDPUPhases
+	// ignores DeletionTimestamp, so this would power cycle a decommissioned host.
+	if dpuNode.DeletionTimestamp.IsZero() {
+		if result, err := r.HandleRebootSync(ctx, dpuNode, dpuPhases); err != nil || !result.IsZero() {
+			return result, err
+		}
 	}
 
 	// Update DPUNode status - DPUInstallInterface
@@ -258,6 +273,10 @@ func (r *DPUNodeReconciler) handleDeletionAndFinalizer(ctx context.Context, dpuN
 			}
 		}
 		if !hasBlockingDPUDevices {
+			// The Job has no owner reference, so nothing else will ever delete it.
+			if err := r.deleteTerminalScriptJob(ctx, dpuNode); err != nil {
+				return err
+			}
 			return r.removeFinalizer(ctx, dpuNode)
 		}
 	}
@@ -282,6 +301,15 @@ func (r *DPUNodeReconciler) HandleRebootSync(ctx context.Context, dpuNode *provi
 		var err error
 		inScope, err = r.aggregateAndPublishRebootMethod(ctx, dpuNode)
 		if err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+
+	// Cleared before any early return below, or a record outliving its cycle lets
+	// the next one adopt a Job it never created. Empty dpuPhases qualifies: it
+	// means the DPUs are gone, since any read failure returns an error instead.
+	if !cutil.ContainsDPUPhase(dpuPhases, provisioningv1.DPURebooting) {
+		if err := r.recordRebootCycleID(ctx, dpuNode, ""); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -390,6 +418,9 @@ func (r *DPUNodeReconciler) noneDPUInNodeEffectOrRebooting(ctx context.Context, 
 
 func (r *DPUNodeReconciler) updateDPURebootStatus(ctx context.Context, dpus []*provisioningv1.DPU, phase provisioningv1.RebootStatusPhase, reason string, message string) error {
 	for _, dpu := range dpus {
+		if rebootStatusWritten(dpu, phase, reason, message) {
+			continue
+		}
 		if err := cutil.UpdateDPURebootStatus(ctx, r.Client, dpu, phase, reason, message); err != nil {
 			return err
 		}
@@ -435,14 +466,55 @@ func (r *DPUNodeReconciler) rebootNode(ctx context.Context, dpuNode *provisionin
 // from HandleRebootSync.
 func (r *DPUNodeReconciler) processScriptReboot(ctx context.Context, dpuNode *provisioningv1.DPUNode, dpus []*provisioningv1.DPU) (ctrl.Result, error) {
 	if allRebootingDPUsSucceeded(dpus) {
+		// Cleared here rather than at the credit, which would be worse: a reconcile
+		// whose DPU snapshot still reads Pending would find a terminal Job no record
+		// claims, delete the Job it just acknowledged and reboot the host again. The
+		// cost is that a record outliving its cycle lets the next one match this Job
+		// and skip a reboot, which needs this reconcile to be missed entirely.
+		if err := r.recordRebootCycleID(ctx, dpuNode, ""); err != nil {
+			return ctrl.Result{}, err
+		}
 		return ctrl.Result{}, nil
 	}
 	return r.reconcileScriptJob(ctx, dpuNode, dpus)
 }
 
+// reportRebootNotStarted records that no reboot was started, which is otherwise
+// invisible: the DPUs wait in DPURebooting forever. Failed is not terminal.
+func (r *DPUNodeReconciler) reportRebootNotStarted(ctx context.Context, dpus []*provisioningv1.DPU, cause error) error {
+	if statusErr := r.updateDPURebootStatus(ctx, dpus, provisioningv1.RebootStatusFailed,
+		cutil.ReasonRebootScriptFailedToCreateJob, cause.Error()); statusErr != nil {
+		return kerrors.NewAggregate([]error{cause, statusErr})
+	}
+	return cause
+}
+
 func (r *DPUNodeReconciler) createAndTrackScriptJob(ctx context.Context, dpuNode *provisioningv1.DPUNode, dpus []*provisioningv1.DPU) (ctrl.Result, error) {
-	if err := r.createScriptJob(ctx, dpuNode, dpus); err != nil {
-		return ctrl.Result{}, fmt.Errorf("failed to create script job: %w", err)
+	// Reused, not reminted: a new id would orphan a reboot already running. A
+	// minted id is claimed under the resourceVersion this reconcile read, so a
+	// stale view cannot overwrite the record a live Job is named by: that Job
+	// would be deleted as a leftover and the host power cycled again. A conflict
+	// therefore means "read again", not "the reboot failed".
+	cycleID, resourceVersion := recordedRebootCycleID(dpuNode), ""
+	if cycleID == "" {
+		cycleID = utilrand.String(rebootCycleIDLength)
+		resourceVersion = dpuNode.ResourceVersion
+	}
+	// Recorded before the Job exists: an unclaimed Job is deleted as a leftover.
+	if err := r.patchRebootCycleID(ctx, dpuNode, cycleID, resourceVersion); err != nil {
+		if apierrors.IsConflict(err) {
+			return ctrl.Result{RequeueAfter: cutil.RequeueInterval}, nil
+		}
+		return ctrl.Result{}, r.reportRebootNotStarted(ctx, dpus, fmt.Errorf("failed to record reboot cycle id: %w", err))
+	}
+	if err := r.createScriptJob(ctx, dpuNode, dpus, cycleID); err != nil {
+		err = fmt.Errorf("failed to create script job: %w", err)
+		if apierrors.IsAlreadyExists(err) {
+			// The Job cache lagged its own create, so the id just minted names a
+			// cycle that does not exist while the running Job carries another.
+			return ctrl.Result{}, kerrors.NewAggregate([]error{err, r.adoptLiveCycleID(ctx, dpuNode)})
+		}
+		return ctrl.Result{}, r.reportRebootNotStarted(ctx, dpus, err)
 	}
 	r.Recorder.Event(dpuNode, corev1.EventTypeNormal, "ScriptRebootJobCreated",
 		"Custom reboot script job created")
@@ -455,52 +527,134 @@ func (r *DPUNodeReconciler) createAndTrackScriptJob(ctx context.Context, dpuNode
 	return ctrl.Result{RequeueAfter: cutil.RequeueInterval}, nil
 }
 
-// reconcileScriptJob fetches the script Job and routes by RebootStatus lifecycle
-// and Job terminality. A terminal Job is deleted as stale only when no DPU has an
-// in-flight script lifecycle; an active Job with idle RebootStatus is the current
-// cycle's Job whose status write has not yet reached the cache, so it is waited
-// on rather than killed mid-reboot.
+// reconcileScriptJob fetches the script Job and routes on cycle identity: the id
+// recorded on the DPUNode against the one labeling the Job. Another cycle's Job
+// is deleted once terminal and never acted on, so a leftover can neither be
+// credited to this cycle nor killed mid-reset.
 //
 // Precondition: only called when allRebootingDPUsSucceeded is false, else a
 // completed current-cycle Job would be misclassified as stale and deleted.
 func (r *DPUNodeReconciler) reconcileScriptJob(ctx context.Context, dpuNode *provisioningv1.DPUNode, dpus []*provisioningv1.DPU) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
 	jobName := r.generateJobName(dpuNode)
-	job := &batchv1.Job{}
 
+	job := &batchv1.Job{}
 	if err := r.Get(ctx, client.ObjectKey{Namespace: dpuNode.Namespace, Name: jobName}, job); err != nil {
 		if !apierrors.IsNotFound(err) {
-			err = fmt.Errorf("failed to fetch Job %s: %w", jobName, err)
-			if err2 := r.updateDPURebootStatus(ctx, dpus, provisioningv1.RebootStatusFailed, cutil.ReasonRebootScriptFailedToFetchJob, err.Error()); err2 != nil {
-				return ctrl.Result{}, err2
-			}
-			return ctrl.Result{}, err
+			return ctrl.Result{}, fmt.Errorf("failed to fetch Job %s: %w", jobName, err)
 		}
 		return r.handleJobNotFound(ctx, dpuNode, dpus)
 	}
 
-	lifecycleActive := scriptRebootLifecycleActiveOnAny(dpus)
+	recordedCycleID := recordedRebootCycleID(dpuNode)
+	jobCycleID := job.Labels[DPUNodeRebootCycleIDKey]
+
+	// A recorded id is required, so an unlabeled Job is never this cycle's: once
+	// finished it is indistinguishable from a leftover of a cycle that ended,
+	// which would credit later requests with a reboot that already happened. The
+	// cost is one extra power cycle per host when an upgrade interrupts a reboot
+	// in flight, and it ends with the first cycle this version runs.
+	isCurrentCycleJob := recordedCycleID != "" && jobCycleID == recordedCycleID
 
 	switch {
-	case !lifecycleActive && isJobTerminal(job):
-		logger.Info("Deleting stale script job from previous provisioning cycle",
-			"job", jobName, "succeeded", job.Status.Succeeded, "failed", job.Status.Failed)
-		if err := r.Delete(ctx, job, client.PropagationPolicy(metav1.DeletePropagationForeground)); client.IgnoreNotFound(err) != nil {
+	case !isCurrentCycleJob && isJobTerminal(job):
+		logger.V(3).Info("Deleting script job from a different reboot cycle",
+			"job", jobName, "jobCycleID", jobCycleID, "recordedCycleID", recordedCycleID,
+			"succeeded", job.Status.Succeeded, "failed", job.Status.Failed)
+		if err := r.deleteScriptJob(ctx, job); client.IgnoreNotFound(err) != nil {
 			return ctrl.Result{}, fmt.Errorf("failed to delete stale job %s: %w", jobName, err)
 		}
 		return ctrl.Result{RequeueAfter: cutil.RequeueInterval}, nil
-	case isJobComplete(job):
+	case isCurrentCycleJob && isJobComplete(job):
 		return r.handleJobSucceeded(ctx, dpuNode, dpus)
-	case isJobFailed(job):
+	case isCurrentCycleJob && isJobFailed(job):
 		return r.handleJobFailed(ctx, dpuNode, dpus, job)
-	default:
-		// Job is active or in backoff -- wait for it to complete.
-		return ctrl.Result{RequeueAfter: cutil.RequeueInterval}, nil
 	}
+
+	// Non-terminal: this cycle's Job is still running, or another cycle's script
+	// may be between power-off and power-on, where killing it leaves the host off.
+	// The case above deletes that one once terminal, so it never credits this one.
+	return ctrl.Result{RequeueAfter: cutil.RequeueInterval}, nil
 }
 
-// handleJobNotFound (re)creates the script job when absent: new cycle, user
-// deletion, or TTL cleanup. A concurrent create loses the race to
+// recordedRebootCycleID reports the cycle this DPUNode last claimed, or "" when
+// no cycle is in flight. Only a Job labeled with the same id belongs to it.
+func recordedRebootCycleID(dpuNode *provisioningv1.DPUNode) string {
+	return dpuNode.Annotations[DPUNodeRebootCycleIDKey]
+}
+
+// setRebootCycleID updates the record on the in-memory object only; an empty id
+// removes it. Callers that need the record to survive this reconcile use
+// recordRebootCycleID, which writes through to the API server.
+func setRebootCycleID(dpuNode *provisioningv1.DPUNode, cycleID string) {
+	if cycleID == "" {
+		delete(dpuNode.Annotations, DPUNodeRebootCycleIDKey)
+		return
+	}
+	if dpuNode.Annotations == nil {
+		dpuNode.Annotations = make(map[string]string, 1)
+	}
+	dpuNode.Annotations[DPUNodeRebootCycleIDKey] = cycleID
+}
+
+// recordRebootCycleID writes the record straight to the API server, because a
+// record lost by the deferred patch would destroy a live reboot Job.
+func (r *DPUNodeReconciler) recordRebootCycleID(ctx context.Context, dpuNode *provisioningv1.DPUNode, cycleID string) error {
+	return r.patchRebootCycleID(ctx, dpuNode, cycleID, "")
+}
+
+// patchRebootCycleID writes the record, under resourceVersion when the caller
+// requires the value it read to still hold. The body is explicit rather than a
+// diff against dpuNode: that object is cached, and a diff is empty precisely when
+// the cache is ahead of the server. A no-op clear is skipped, or every idle
+// reconcile would patch a DPUNode this controller watches.
+func (r *DPUNodeReconciler) patchRebootCycleID(ctx context.Context, dpuNode *provisioningv1.DPUNode,
+	cycleID string, resourceVersion string) error {
+	if cycleID == "" && recordedRebootCycleID(dpuNode) == "" {
+		return nil
+	}
+	var value any
+	if cycleID != "" {
+		value = cycleID
+	}
+	metadata := map[string]any{"annotations": map[string]any{DPUNodeRebootCycleIDKey: value}}
+	if resourceVersion != "" {
+		metadata["resourceVersion"] = resourceVersion
+	}
+	payload, err := json.Marshal(map[string]any{"metadata": metadata})
+	if err != nil {
+		return err
+	}
+	if err := r.Patch(ctx, dpuNode.DeepCopy(), client.RawPatch(types.MergePatchType, payload),
+		client.FieldOwner(DPUNodeControllerName)); err != nil {
+		return err
+	}
+	setRebootCycleID(dpuNode, cycleID)
+	return nil
+}
+
+// adoptLiveCycleID points the record back at the Job that already exists, so a
+// reboot already running stays claimed by the cycle that started it.
+func (r *DPUNodeReconciler) adoptLiveCycleID(ctx context.Context, dpuNode *provisioningv1.DPUNode) error {
+	job := &batchv1.Job{}
+	key := client.ObjectKey{Namespace: dpuNode.Namespace, Name: r.generateJobName(dpuNode)}
+	if err := r.Get(ctx, key, job); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	liveID := job.Labels[DPUNodeRebootCycleIDKey]
+	if liveID == "" || liveID == recordedRebootCycleID(dpuNode) {
+		return nil
+	}
+	// A finished Job the routing read missed is a leftover: adopting it would
+	// credit this request with that cycle's success and skip the reboot.
+	if isJobTerminal(job) {
+		return nil
+	}
+	return r.recordRebootCycleID(ctx, dpuNode, liveID)
+}
+
+// handleJobNotFound (re)creates the script job when absent: a new cycle, or the
+// documented manual retry. A concurrent create loses the race to
 // createScriptJob's guard, which returns an "already exists" error and retries.
 func (r *DPUNodeReconciler) handleJobNotFound(ctx context.Context, dpuNode *provisioningv1.DPUNode, dpus []*provisioningv1.DPU) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
@@ -526,8 +680,20 @@ func (r *DPUNodeReconciler) handleJobFailed(ctx context.Context, dpuNode *provis
 	failureDetails := r.extractPodFailureDetails(ctx, job)
 	r.updateDPUNodeStatusConditions(dpuNode, provisioningv1.DPUNodeConditionRebootInProgress, metav1.ConditionFalse, "", "")
 	failErr := fmt.Errorf("custom reboot script failed: %s. To retry, delete the failed job and the controller will recreate it", failureDetails)
+	// A failed Job is terminal and nothing deletes it, so this branch is re-entered
+	// on every reconcile for as long as the operator leaves it in place.
+	reported := true
+	for _, dpu := range dpus {
+		if !rebootStatusWritten(dpu, provisioningv1.RebootStatusFailed, cutil.ReasonRebootScriptFailed, failErr.Error()) {
+			reported = false
+			break
+		}
+	}
 	if err := r.updateDPURebootStatus(ctx, dpus, provisioningv1.RebootStatusFailed, cutil.ReasonRebootScriptFailed, failErr.Error()); err != nil {
 		return ctrl.Result{}, err
+	}
+	if reported {
+		return ctrl.Result{}, nil
 	}
 	r.Recorder.Event(dpuNode, corev1.EventTypeWarning, "ScriptRebootFailed", failureDetails)
 	return ctrl.Result{}, nil
@@ -538,14 +704,18 @@ func (r *DPUNodeReconciler) handleJobFailed(ctx context.Context, dpuNode *provis
 // env vars and annotations track the current cycle rather than the
 // persisted DPUNode.Status.RebootMethod, which may still carry a previous
 // cycle's winner.
-func (r *DPUNodeReconciler) createScriptJob(ctx context.Context, dpuNode *provisioningv1.DPUNode, dpus []*provisioningv1.DPU) error {
+//
+// cycleID must already be recorded on the DPUNode; it is stamped on the Job.
+func (r *DPUNodeReconciler) createScriptJob(ctx context.Context, dpuNode *provisioningv1.DPUNode, dpus []*provisioningv1.DPU, cycleID string) error {
 	logger := log.FromContext(ctx)
 	agg := aggregateDPURebootMethods(dpus)
 	job := &batchv1.Job{}
 	jobName := r.generateJobName(dpuNode)
 	if err := r.Get(ctx, client.ObjectKey{Namespace: dpuNode.Namespace, Name: jobName}, job); err == nil {
-		return fmt.Errorf("refusing to create script job: job %s already exists (active=%d, succeeded=%d, failed=%d)",
-			jobName, job.Status.Active, job.Status.Succeeded, job.Status.Failed)
+		// AlreadyExists lets the caller tell a live Job from a reboot that never started.
+		return fmt.Errorf("refusing to create script job (active=%d, succeeded=%d, failed=%d): %w",
+			job.Status.Active, job.Status.Succeeded, job.Status.Failed,
+			apierrors.NewAlreadyExists(batchv1.Resource("jobs"), jobName))
 	} else if !apierrors.IsNotFound(err) {
 		return fmt.Errorf("failed to check for existing job %s: %w", jobName, err)
 	}
@@ -681,20 +851,23 @@ func (r *DPUNodeReconciler) createScriptJob(ctx context.Context, dpuNode *provis
 	}
 
 	podTemplate.Spec.Tolerations = ensureControlPlaneToleration(podTemplate.Spec.Tolerations)
+	// Never, whatever the template says: OnFailure re-runs the container in the same
+	// pod, power cycling the host again, and BackoffLimit does not bound that.
+	podTemplate.Spec.RestartPolicy = corev1.RestartPolicyNever
 
-	var backoffLimit int32 = 3
-	// Allow enough time for the controller to observe job completion
-	// before Kubernetes TTL controller auto-deletes the Job.
-	var ttlSecondsAfterFinished int32 = 3600
+	// BackoffLimit 0: a retried pod power cycles the host again and still reports
+	// one success. No TTL: reaping a failed Job looks exactly like the documented
+	// manual retry, so it would be recreated. No owner reference: deleting the Job
+	// with its DPUNode could kill the pod between ForceOff and power-on.
 	job = &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      jobName,
 			Namespace: dpuNode.Namespace,
+			Labels:    map[string]string{DPUNodeRebootCycleIDKey: cycleID},
 		},
 		Spec: batchv1.JobSpec{
-			TTLSecondsAfterFinished: &ttlSecondsAfterFinished,
-			Template:                podTemplate,
-			BackoffLimit:            &backoffLimit,
+			Template:     podTemplate,
+			BackoffLimit: ptr.To(int32(0)),
 		},
 	}
 
@@ -802,36 +975,10 @@ func (r *DPUNodeReconciler) processExternalReboot(ctx context.Context, dpuNode *
 	return nil
 }
 
+// generateJobName derives the script Job name from the DPUNode name. It fits the
+// 63-byte pod label limit, since the CRD caps a DPUNode name at 48.
 func (r *DPUNodeReconciler) generateJobName(dpuNode *provisioningv1.DPUNode) string {
-	return fmt.Sprintf("%s-script-job", dpuNode.Name)
-}
-
-// scriptRebootLifecycleActive is true when RebootStatus reflects an in-flight script reboot
-// (waiting for the job, failed to fetch the job, or script execution failed). The DPU
-// controller mirrors this onto DPUCondRebooted.
-func scriptRebootLifecycleActive(rs *provisioningv1.RebootStatus) bool {
-	if rs == nil {
-		return false
-	}
-	switch rs.Phase {
-	case provisioningv1.RebootStatusPending:
-		return rs.Reason == cutil.ReasonRebootScriptWaiting
-	case provisioningv1.RebootStatusFailed:
-		return isScriptRelatedReason(rs.Reason)
-	default:
-		return false
-	}
-}
-
-// scriptRebootLifecycleActiveOnAny is true when any DPU has an in-flight script
-// reboot. When false, an existing Job belongs to a previous cycle.
-func scriptRebootLifecycleActiveOnAny(dpus []*provisioningv1.DPU) bool {
-	for _, dpu := range dpus {
-		if dpu != nil && scriptRebootLifecycleActive(dpu.Status.RebootStatus) {
-			return true
-		}
-	}
-	return false
+	return dpuNode.Name + scriptJobNameSuffix
 }
 
 // allRebootingDPUsSucceeded reports whether every in-scope DPU has Succeeded its
@@ -854,17 +1001,6 @@ func allRebootingDPUsSucceeded(dpus []*provisioningv1.DPU) bool {
 	return true
 }
 
-// isScriptRelatedReason returns true for RebootStatus.reason values for script-reboot paths.
-func isScriptRelatedReason(reason string) bool {
-	switch reason {
-	case cutil.ReasonRebootScriptWaiting,
-		cutil.ReasonRebootScriptFailedToFetchJob, cutil.ReasonRebootScriptFailed:
-		return true
-	default:
-		return false
-	}
-}
-
 func isJobComplete(job *batchv1.Job) bool {
 	for _, cond := range job.Status.Conditions {
 		if cond.Type == batchv1.JobComplete && cond.Status == corev1.ConditionTrue {
@@ -872,6 +1008,14 @@ func isJobComplete(job *batchv1.Job) bool {
 		}
 	}
 	return false
+}
+
+// rebootStatusWritten reports whether the DPU already carries this exact status.
+// cutil.UpdateDPURebootStatus has no no-change guard and every write re-enqueues
+// this controller, so a terminal cycle would re-report on every reconcile.
+func rebootStatusWritten(dpu *provisioningv1.DPU, phase provisioningv1.RebootStatusPhase, reason, message string) bool {
+	rs := dpu.Status.RebootStatus
+	return rs != nil && rs.Phase == phase && rs.Reason == reason && rs.Message == message
 }
 
 func isJobFailed(job *batchv1.Job) bool {
@@ -1256,6 +1400,33 @@ func containsNotFoundError(err error) bool {
 		}
 	}
 	return false
+}
+
+// deleteTerminalScriptJob deletes the script Job of a DPUNode that is going away,
+// which nothing else collects: no owner reference, no TTL. A non-terminal Job is
+// left alone, since killing the script between ForceOff and On leaves host off.
+func (r *DPUNodeReconciler) deleteTerminalScriptJob(ctx context.Context, dpuNode *provisioningv1.DPUNode) error {
+	job := &batchv1.Job{}
+	if err := r.Get(ctx, client.ObjectKey{Namespace: dpuNode.Namespace, Name: r.generateJobName(dpuNode)}, job); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if !isJobTerminal(job) {
+		return nil
+	}
+	log.FromContext(ctx).V(3).Info("Deleting the finished script job",
+		"job", job.Name, "succeeded", job.Status.Succeeded, "failed", job.Status.Failed)
+	return client.IgnoreNotFound(r.deleteScriptJob(ctx, job))
+}
+
+// deleteScriptJob deletes exactly the Job that was read, never whatever now
+// holds that name. A leader that stalls between the decision and the request can
+// lose its lease meanwhile, and without the precondition its late delete would
+// take the next leader's running Job with it, stopping the script between
+// ForceOff and power-on and leaving the host off.
+func (r *DPUNodeReconciler) deleteScriptJob(ctx context.Context, job *batchv1.Job) error {
+	return r.Delete(ctx, job,
+		client.PropagationPolicy(metav1.DeletePropagationForeground),
+		client.Preconditions{UID: &job.UID})
 }
 
 // removeFinalizer removes the finalizer from the DPUNode object to ensure that it can be deleted

@@ -182,9 +182,14 @@ The `pod-template` key must contain a Kubernetes `PodTemplateSpec` in YAML or JS
 Do **not** include `apiVersion` or `kind` -- the controller wraps the template inside a Job automatically.
 The controller injects the `DPUNODE_NAME` environment variable, a `dpf-pod-info` downward-API volume,
 and a control-plane toleration (`node-role.kubernetes.io/control-plane:NoSchedule`).
-The Job is created with `backoffLimit: 3`, so Kubernetes automatically retries the pod up to 3 times
-with exponential backoff before reporting a terminal failure.
-If the Job still fails after those retries, see [Script reboot job failures and recovery](#script-reboot-job-failures-and-recovery).
+The Job is created with `backoffLimit: 0` and `restartPolicy: Never`, which the controller sets
+whatever the template asks for: the script power cycles the host, so every retried pod is another
+power cycle. A failed pod therefore fails the Job, and the Job is kept until the next reboot cycle
+so that its logs remain available.
+Deleting a DPUNode while its reboot Job is still running leaves that Job behind on purpose, because
+killing the pod between power-off and power-on can leave the host off. Nothing collects it once the
+DPUNode is gone, so delete `<dpunode-name>-script-job` by hand after the host comes back.
+If the Job fails, see [Script reboot job failures and recovery](#script-reboot-job-failures-and-recovery).
 
 #### Reboot context exposed to the script (v26.4)
 
@@ -363,7 +368,7 @@ kubectl get dpunode dpu-node-001 -n dpf-operator-system -o jsonpath='{.status.co
 The controller creates one Job per DPUNode in the **same namespace as the DPUNode**. The Job name is
 `<dpunode-name>-script-job` (for example, DPUNode `dpu-node-003` uses Job `dpu-node-003-script-job`).
 
-Kubernetes applies `backoffLimit` (default 3) before the Job is considered to have failed terminally.
+The Job runs with `backoffLimit: 0`, so the first failed pod fails the Job terminally.
 
 **Observed behavior on failure**
 

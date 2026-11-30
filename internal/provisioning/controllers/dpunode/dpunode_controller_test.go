@@ -39,9 +39,15 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
 
 const dpuInstallInterface = "eth0"
+
+// testRebootCycleID is a fixed stand-in for the random cycle id minted by
+// createAndTrackScriptJob, for tests that call createScriptJob directly.
+const testRebootCycleID = "cycle001"
 
 // rebootMethodPtr returns a pointer to m. Shared by all reboot-method tests
 // in this file.
@@ -288,7 +294,7 @@ var _ = Describe("DPUNodeReconciler Non exported", func() {
 				},
 			}
 
-			err := reconciler.createScriptJob(ctx, dpuNode, nil)
+			err := reconciler.createScriptJob(ctx, dpuNode, nil, testRebootCycleID)
 			Expect(err).To(HaveOccurred())
 		})
 
@@ -319,7 +325,7 @@ var _ = Describe("DPUNodeReconciler Non exported", func() {
 			}
 			Expect(fakeClient.Create(ctx, dpuNode)).To(Succeed())
 
-			err := reconciler.createScriptJob(ctx, dpuNode, nil)
+			err := reconciler.createScriptJob(ctx, dpuNode, nil, testRebootCycleID)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("pod-template not found in ConfigMap"))
 		})
@@ -350,7 +356,7 @@ var _ = Describe("DPUNodeReconciler Non exported", func() {
 				},
 			}
 
-			err := reconciler.createScriptJob(ctx, dpuNode, nil)
+			err := reconciler.createScriptJob(ctx, dpuNode, nil, testRebootCycleID)
 			Expect(err).To(HaveOccurred())
 		})
 
@@ -400,7 +406,7 @@ var _ = Describe("DPUNodeReconciler Non exported", func() {
 			}
 			Expect(fakeClient.Create(ctx, dpuNode)).To(Succeed())
 
-			err = reconciler.createScriptJob(ctx, dpuNode, nil)
+			err = reconciler.createScriptJob(ctx, dpuNode, nil, testRebootCycleID)
 			Expect(err).NotTo(HaveOccurred())
 
 			// Verify Job was created
@@ -452,7 +458,7 @@ spec:
 			}
 			Expect(fakeClient.Create(ctx, dpuNode)).To(Succeed())
 
-			err := reconciler.createScriptJob(ctx, dpuNode, nil)
+			err := reconciler.createScriptJob(ctx, dpuNode, nil, testRebootCycleID)
 			Expect(err).NotTo(HaveOccurred())
 
 			// Verify Job was created from YAML template
@@ -507,7 +513,7 @@ spec:
 			}
 			Expect(fakeClient.Create(ctx, dpuNode)).To(Succeed())
 
-			err = reconciler.createScriptJob(ctx, dpuNode, nil)
+			err = reconciler.createScriptJob(ctx, dpuNode, nil, testRebootCycleID)
 			Expect(err).NotTo(HaveOccurred())
 
 			// Verify Job has DPUNODE_NAME env var
@@ -576,7 +582,7 @@ spec:
 			}
 			Expect(fakeClient.Create(ctx, dpuNode)).To(Succeed())
 
-			err = reconciler.createScriptJob(ctx, dpuNode, nil)
+			err = reconciler.createScriptJob(ctx, dpuNode, nil, testRebootCycleID)
 			Expect(err).NotTo(HaveOccurred())
 
 			// Verify Job has dpuNode labels
@@ -616,7 +622,7 @@ spec:
 			}
 			Expect(fakeClient.Create(ctx, dpuNode)).To(Succeed())
 
-			err := reconciler.createScriptJob(ctx, dpuNode, nil)
+			err := reconciler.createScriptJob(ctx, dpuNode, nil, testRebootCycleID)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("refusing to create script job"))
 			Expect(err.Error()).To(ContainSubstring("already exists"))
@@ -672,7 +678,7 @@ spec:
 			// Create patcher to simulate defer behavior in Reconcile
 			patcher := patch.NewSerialPatcher(dpuNode, fakeClient)
 
-			err = reconciler.createScriptJob(ctx, dpuNode, nil)
+			err = reconciler.createScriptJob(ctx, dpuNode, nil, testRebootCycleID)
 			Expect(err).NotTo(HaveOccurred())
 
 			// Patch the dpuNode to persist changes (simulating defer in Reconcile)
@@ -685,60 +691,6 @@ spec:
 				Namespace: "test-namespace",
 			}, updatedDPUNode)).To(Succeed())
 
-		})
-
-		It("should set backoffLimit to 3", func() {
-			podTemplate := corev1.PodTemplateSpec{
-				Spec: corev1.PodSpec{
-					Containers: []corev1.Container{
-						{
-							Name:  "reboot-script",
-							Image: "busybox:latest",
-						},
-					},
-					RestartPolicy: corev1.RestartPolicyNever,
-				},
-			}
-			podTemplateJSON, err := json.Marshal(podTemplate)
-			Expect(err).NotTo(HaveOccurred())
-
-			configMap := &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "test-configmap-bl",
-					Namespace: "test-namespace",
-				},
-				Data: map[string]string{
-					PodTemplateConfigMapKey: string(podTemplateJSON),
-				},
-			}
-			Expect(fakeClient.Create(ctx, configMap)).To(Succeed())
-
-			dpuNode := &provisioningv1.DPUNode{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "test-dpunode-bl",
-					Namespace: "test-namespace",
-				},
-				Spec: provisioningv1.DPUNodeSpec{
-					NodeRebootMethod: &provisioningv1.NodeRebootMethod{
-						Script: &provisioningv1.Script{
-							Name: "test-configmap-bl",
-						},
-					},
-				},
-			}
-			Expect(fakeClient.Create(ctx, dpuNode)).To(Succeed())
-
-			err = reconciler.createScriptJob(ctx, dpuNode, nil)
-			Expect(err).NotTo(HaveOccurred())
-
-			job := &batchv1.Job{}
-			Expect(fakeClient.Get(ctx, types.NamespacedName{
-				Name:      "test-dpunode-bl-script-job",
-				Namespace: "test-namespace",
-			}, job)).To(Succeed())
-
-			Expect(job.Spec.BackoffLimit).NotTo(BeNil())
-			Expect(*job.Spec.BackoffLimit).To(Equal(int32(3)))
 		})
 
 		It("should add control-plane toleration to job pod template", func() {
@@ -782,7 +734,7 @@ spec:
 			}
 			Expect(fakeClient.Create(ctx, dpuNode)).To(Succeed())
 
-			err = reconciler.createScriptJob(ctx, dpuNode, nil)
+			err = reconciler.createScriptJob(ctx, dpuNode, nil, testRebootCycleID)
 			Expect(err).NotTo(HaveOccurred())
 
 			job := &batchv1.Job{}
@@ -849,7 +801,7 @@ spec:
 			}
 			Expect(fakeClient.Create(ctx, dpuNode)).To(Succeed())
 
-			err = reconciler.createScriptJob(ctx, dpuNode, nil)
+			err = reconciler.createScriptJob(ctx, dpuNode, nil, testRebootCycleID)
 			Expect(err).NotTo(HaveOccurred())
 
 			job := &batchv1.Job{}
@@ -971,7 +923,7 @@ spec:
 				}
 				dpuNode, rec, c := rebootMethodTestSetup(dpuNodeName, dpus...)
 
-				Expect(rec.createScriptJob(ctx, dpuNode, dpus)).To(Succeed())
+				Expect(rec.createScriptJob(ctx, dpuNode, dpus, testRebootCycleID)).To(Succeed())
 
 				job := &batchv1.Job{}
 				Expect(c.Get(ctx, types.NamespacedName{
@@ -1009,7 +961,7 @@ spec:
 				}
 				dpuNode, rec, c := rebootMethodTestSetup(dpuNodeName, dpus...)
 
-				Expect(rec.createScriptJob(ctx, dpuNode, dpus)).To(Succeed())
+				Expect(rec.createScriptJob(ctx, dpuNode, dpus, testRebootCycleID)).To(Succeed())
 
 				job := &batchv1.Job{}
 				Expect(c.Get(ctx, types.NamespacedName{
@@ -1028,7 +980,7 @@ spec:
 				}
 				dpuNode, rec, c := rebootMethodTestSetup(dpuNodeName, dpus...)
 
-				Expect(rec.createScriptJob(ctx, dpuNode, dpus)).To(Succeed())
+				Expect(rec.createScriptJob(ctx, dpuNode, dpus, testRebootCycleID)).To(Succeed())
 
 				job := &batchv1.Job{}
 				Expect(c.Get(ctx, types.NamespacedName{
@@ -1051,7 +1003,7 @@ spec:
 			It("defaults the aggregate to SystemLevelReset and emits an empty per-DPU mapping when no DPU is in Rebooting phase", func() {
 				dpuNode, rec, c := rebootMethodTestSetup("agg-no-dpus")
 
-				Expect(rec.createScriptJob(ctx, dpuNode, nil)).To(Succeed())
+				Expect(rec.createScriptJob(ctx, dpuNode, nil, testRebootCycleID)).To(Succeed())
 
 				job := &batchv1.Job{}
 				Expect(c.Get(ctx, types.NamespacedName{
@@ -1081,7 +1033,7 @@ spec:
 				}
 				dpuNode, rec, c := rebootMethodTestSetup(dpuNodeName, dpus...)
 
-				Expect(rec.createScriptJob(ctx, dpuNode, dpus)).To(Succeed())
+				Expect(rec.createScriptJob(ctx, dpuNode, dpus, testRebootCycleID)).To(Succeed())
 
 				job := &batchv1.Job{}
 				Expect(c.Get(ctx, types.NamespacedName{
@@ -1140,7 +1092,7 @@ spec:
 					Build()
 				rec := &DPUNodeReconciler{Client: newClient}
 
-				Expect(rec.createScriptJob(ctx, dpuNode, []*provisioningv1.DPU{dpu})).To(Succeed())
+				Expect(rec.createScriptJob(ctx, dpuNode, []*provisioningv1.DPU{dpu}, testRebootCycleID)).To(Succeed())
 
 				job := &batchv1.Job{}
 				Expect(newClient.Get(ctx, types.NamespacedName{
@@ -1166,7 +1118,7 @@ spec:
 				stale := makeDPU("dpu-z", dpuNodeName, rebootMethodPtr(provisioningv1.RebootMethodPowerCycle))
 				dpuNode, rec, c := rebootMethodTestSetup(dpuNodeName, append(rebooting, stale)...)
 
-				Expect(rec.createScriptJob(ctx, dpuNode, rebooting)).To(Succeed())
+				Expect(rec.createScriptJob(ctx, dpuNode, rebooting, testRebootCycleID)).To(Succeed())
 
 				job := &batchv1.Job{}
 				Expect(c.Get(ctx, types.NamespacedName{
@@ -1191,7 +1143,7 @@ spec:
 				dpuNode, rec, c := rebootMethodTestSetup(dpuNodeName, dpu)
 				dpuNode.Status.RebootMethod = rebootMethodPtr(provisioningv1.RebootMethodPowerCycle) // stale carryover
 
-				Expect(rec.createScriptJob(ctx, dpuNode, []*provisioningv1.DPU{dpu})).To(Succeed())
+				Expect(rec.createScriptJob(ctx, dpuNode, []*provisioningv1.DPU{dpu}, testRebootCycleID)).To(Succeed())
 
 				job := &batchv1.Job{}
 				Expect(c.Get(ctx, types.NamespacedName{
@@ -1366,6 +1318,10 @@ spec:
 					ObjectMeta: metav1.ObjectMeta{
 						Name:      "test-dpunode-script-job",
 						Namespace: "test-namespace",
+						// The API server stamps this on every Job. Left zero, a
+						// fixture Job reads as infinitely old and every deadline
+						// check fires; specs about the deadline set it with ageJob.
+						CreationTimestamp: metav1.Now(),
 					},
 					Spec: batchv1.JobSpec{
 						Template: podTemplate,
@@ -1382,7 +1338,9 @@ spec:
 			fakeClient = fake.NewClientBuilder().
 				WithScheme(scheme).
 				WithObjects(objects...).
-				WithStatusSubresource(&provisioningv1.DPU{}).
+				// DPUNode is listed because its CRD has a status subresource, which
+				// specs here write directly; the cycle id lives in an annotation.
+				WithStatusSubresource(&provisioningv1.DPU{}, &provisioningv1.DPUNode{}).
 				Build()
 
 			reconciler = &DPUNodeReconciler{
@@ -1470,10 +1428,80 @@ spec:
 			return dpu.Status.RebootStatus
 		}
 
+		// A nil RebootStatus would otherwise fail the spec by panicking, which
+		// reports nothing about the invariant that broke.
+		rebootPhaseForTest := func(dpuNode *provisioningv1.DPUNode) provisioningv1.RebootStatusPhase {
+			rebootStatus := getDPURebootStatusForTest(dpuNode)
+			ExpectWithOffset(1, rebootStatus).NotTo(BeNil(), "the DPU must carry a RebootStatus")
+			return rebootStatus.Phase
+		}
+
 		waitingScriptMsg := "waiting for script to reboot node"
+
+		scriptJobKey := types.NamespacedName{Name: "test-dpunode-script-job", Namespace: "test-namespace"}
+
+		// stampJobCycleID labels the Job the way createScriptJob does. A Job the
+		// fixture creates directly carries no label and so counts as another
+		// cycle's, which is why a spec about leftovers has to say which cycle the
+		// leftover came from.
+		stampJobCycleID := func(cycleID string) {
+			job := &batchv1.Job{}
+			ExpectWithOffset(1, fakeClient.Get(ctx, scriptJobKey, job)).To(Succeed())
+			base := job.DeepCopy()
+			job.Labels = cutil.CopyLabelsOrAnnotations(job.Labels, map[string]string{DPUNodeRebootCycleIDKey: cycleID})
+			ExpectWithOffset(1, fakeClient.Patch(ctx, job, client.MergeFrom(base))).To(Succeed())
+		}
+
+		// claimFixtureJob makes the Job that createTestSetup created stand for the
+		// current cycle's Job. The fixture builds it directly, so unlike a Job the
+		// controller creates it carries no cycle id and the DPUNode records none;
+		// without this it would be an unidentifiable leftover.
+		claimFixtureJob := func(dpuNode *provisioningv1.DPUNode) {
+			stampJobCycleID(testRebootCycleID)
+			dpuNode.Annotations = cutil.CopyLabelsOrAnnotations(dpuNode.Annotations,
+				map[string]string{DPUNodeRebootCycleIDKey: testRebootCycleID})
+			ExpectWithOffset(1, fakeClient.Update(ctx, dpuNode)).To(Succeed())
+		}
+
+		// markJob / jobMarker tag the current Job with an annotation the
+		// controller never writes, so a later reconcile seeing the marker proves
+		// it is the same object rather than a recreated one. Job UID cannot serve
+		// here: the fake client leaves it empty, which makes any UID comparison
+		// silently vacuous.
+		const jobInstanceMarker = "test.provisioning.dpu.nvidia.com/job-instance"
+		markJob := func(marker string) {
+			job := &batchv1.Job{}
+			ExpectWithOffset(1, fakeClient.Get(ctx, scriptJobKey, job)).To(Succeed())
+			base := job.DeepCopy()
+			job.Annotations = cutil.CopyLabelsOrAnnotations(job.Annotations, map[string]string{jobInstanceMarker: marker})
+			ExpectWithOffset(1, fakeClient.Patch(ctx, job, client.MergeFrom(base))).To(Succeed())
+		}
+		jobMarker := func() string {
+			job := &batchv1.Job{}
+			ExpectWithOffset(1, fakeClient.Get(ctx, scriptJobKey, job)).To(Succeed())
+			return job.Annotations[jobInstanceMarker]
+		}
+
+		// completeJob drives the Job to Complete. Status has to go through
+		// Status().Patch: the fake client treats Job as having a status
+		// subresource, so a plain Update silently drops it and the Job never
+		// looks terminal.
+		completeJob := func() {
+			job := &batchv1.Job{}
+			ExpectWithOffset(1, fakeClient.Get(ctx, scriptJobKey, job)).To(Succeed())
+			base := job.DeepCopy()
+			job.Status = batchv1.JobStatus{
+				Succeeded:  1,
+				Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}},
+			}
+			ExpectWithOffset(1, fakeClient.Status().Patch(ctx, job, client.MergeFrom(base))).To(Succeed())
+			ExpectWithOffset(1, fakeClient.Get(ctx, scriptJobKey, job)).To(Succeed())
+			ExpectWithOffset(1, isJobComplete(job)).To(BeTrue(), "precondition: the job must look terminal")
+		}
 
 		It("should handle job succeeded", func() {
 			dpuNode, _, _ := createTestSetup(completedJobStatus())
+			claimFixtureJob(dpuNode)
 			setDPURebootStatusForTest(dpuNode, provisioningv1.RebootStatusPending, cutil.ReasonRebootScriptWaiting, waitingScriptMsg)
 
 			result, err := runReboot(dpuNode)
@@ -1483,6 +1511,7 @@ spec:
 
 		It("should handle job failed with terminal condition", func() {
 			dpuNode, _, _ := createTestSetup(terminalFailedJobStatus())
+			claimFixtureJob(dpuNode)
 			setDPURebootStatusForTest(dpuNode, provisioningv1.RebootStatusPending, cutil.ReasonRebootScriptWaiting, waitingScriptMsg)
 
 			fakeRecorder := record.NewFakeRecorder(10)
@@ -1533,6 +1562,14 @@ spec:
 				Namespace: "test-namespace",
 			}, job)
 			Expect(err).NotTo(HaveOccurred())
+			Expect(job.OwnerReferences).To(BeEmpty(),
+				"an owner reference would let GC kill the script between power off and power on")
+			// The pod template is user-supplied, and the reference script power
+			// cycles the host on every run, so a retried pod is another power
+			// cycle; and a TTL-reaped failed Job is indistinguishable from the
+			// documented manual retry, which would restart the reboot forever.
+			Expect(job.Spec.BackoffLimit).To(HaveValue(Equal(int32(0))))
+			Expect(job.Spec.TTLSecondsAfterFinished).To(BeNil())
 		})
 
 		It("should requeue when job is still running", func() {
@@ -1689,16 +1726,6 @@ spec:
 			}, job)).To(Succeed())
 		})
 
-		It("does not delete job when script reboot lifecycle is active from RebootStatus", func() {
-			jobStatus := &batchv1.JobStatus{Active: 1}
-			dpuNode, _, _ := createTestSetup(jobStatus)
-			setDPURebootStatusForTest(dpuNode, provisioningv1.RebootStatusPending, cutil.ReasonRebootScriptWaiting, waitingScriptMsg)
-
-			result, err := runReboot(dpuNode)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(result.RequeueAfter).NotTo(BeZero())
-		})
-
 		It("should recreate job when script lifecycle active but job was deleted", func() {
 			dpuNode, _, _ := createTestSetup(nil)
 			setDPURebootStatusForTest(dpuNode, provisioningv1.RebootStatusFailed, cutil.ReasonRebootScriptFailed, "prior script failure")
@@ -1728,6 +1755,7 @@ spec:
 
 		It("should include pod exit code in condition message when available", func() {
 			dpuNode, _, _ := createTestSetup(terminalFailedJobStatus())
+			claimFixtureJob(dpuNode)
 			setDPURebootStatusForTest(dpuNode, provisioningv1.RebootStatusPending, cutil.ReasonRebootScriptWaiting, waitingScriptMsg)
 
 			failedPod := &corev1.Pod{
@@ -1776,14 +1804,11 @@ spec:
 
 		// --- Job-existence guard tests ---
 
-		It("should not delete a non-terminal job when no script lifecycle is in flight (cache lag)", func() {
-			// lifecycleActive is derived from the DPUs' RebootStatus, which lags
-			// Job creation in the informer cache. A sibling reconcile firing right
-			// after the Job is created can observe lifecycleActive=false while the
-			// Job is still active (RebootStatus not yet RebootScriptWaiting in
-			// cache). Deleting it here would kill an in-flight reboot mid-sequence
-			// (between ForceOff and On), so a non-terminal Job must be preserved
-			// and waited on rather than treated as stale.
+		It("should not delete a running job that no cycle id claims, in case it is this cycle's", func() {
+			// A reconcile firing right after the Job is created can still read a
+			// DPU snapshot that knows nothing about this cycle. Deleting the Job
+			// there would kill an in-flight reboot between ForceOff and On, so a
+			// non-terminal Job is waited on rather than treated as stale.
 			jobStatus := &batchv1.JobStatus{Active: 1}
 			dpuNode, _, _ := createTestSetup(jobStatus)
 			// Primary scenario: the steady-state initial value written by the DPU
@@ -1802,11 +1827,9 @@ spec:
 			Expect(job.Status.Active).To(Equal(int32(1)))
 		})
 
-		It("should not delete a non-terminal job when RebootStatus is nil", func() {
-			// Same race as above but the cache has no RebootStatus at all yet
-			// (the very first reconcile after Job creation). lifecycleActive is
-			// still false, so the terminal-status gate is what protects the
-			// running Job.
+		It("should not delete a running job that no cycle id claims, whatever RebootStatus says", func() {
+			// Same race as above, but the cache has no RebootStatus at all yet:
+			// the very first reconcile after the Job was created.
 			jobStatus := &batchv1.JobStatus{Active: 1}
 			dpuNode, _, _ := createTestSetup(jobStatus)
 			Expect(getDPURebootStatusForTest(dpuNode)).To(BeNil(), "precondition: RebootStatus is nil")
@@ -1823,11 +1846,700 @@ spec:
 			Expect(job.Status.Active).To(Equal(int32(1)))
 		})
 
+		It("keeps this cycle's job when another writer clobbers Reason", func() {
+			// Redmine #5373422: a reconcile running on a stale cache overwrites
+			// Reason with the DPU controller's initial value while the Job is
+			// still running. Cycle identity comes from the Job's own label, so
+			// the clobber no longer makes the Job look like a leftover.
+			dpuNode, _, _ := createTestSetup(nil)
+			setDPURebootStatusForTest(dpuNode, provisioningv1.RebootStatusPending,
+				"FirmwareUpdateRequiresPowerCycle", "firmware update requires power cycle to activate")
+
+			// The controller creates the Job, so it carries this cycle's id.
+			_, err := runReboot(dpuNode)
+			Expect(err).NotTo(HaveOccurred())
+			job := &batchv1.Job{}
+			Expect(fakeClient.Get(ctx, scriptJobKey, job)).To(Succeed())
+			cycleID := job.Labels[DPUNodeRebootCycleIDKey]
+			Expect(cycleID).NotTo(BeEmpty(), "precondition: the controller labels the job it creates")
+			Expect(recordedRebootCycleID(dpuNode)).To(Equal(cycleID))
+			markJob("cycle-1")
+
+			// Another writer reverts Reason while the Job is non-terminal.
+			setDPURebootStatusForTest(dpuNode, provisioningv1.RebootStatusPending,
+				"FirmwareUpdateRequiresPowerCycle", "firmware update requires power cycle to activate")
+
+			result, err := runReboot(dpuNode)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.RequeueAfter).NotTo(BeZero(), "the running job must be waited on")
+			Expect(fakeClient.Get(ctx, scriptJobKey, job)).To(Succeed(),
+				"a running job must not be killed because its Reason was clobbered")
+			Expect(jobMarker()).To(Equal("cycle-1"))
+
+			// The Job completes while Reason is still clobbered.
+			completeJob()
+			_, err = runReboot(dpuNode)
+			Expect(err).NotTo(HaveOccurred())
+
+			err = fakeClient.Get(ctx, scriptJobKey, job)
+			Expect(err).NotTo(HaveOccurred(),
+				"a job that completed during the current cycle must be acknowledged, not deleted")
+			Expect(jobMarker()).To(Equal("cycle-1"), "it must be the same job, not a recreated one")
+			Expect(rebootPhaseForTest(dpuNode)).To(Equal(provisioningv1.RebootStatusSucceeded))
+		})
+
+		It("reports on the DPU when the script job cannot be created", func() {
+			dpuNode, _, _ := createTestSetup(nil)
+			setDPURebootStatusForTest(dpuNode, provisioningv1.RebootStatusPending,
+				"ModeUpdateRequiresPowerCycle", "host power cycle required to apply DPU mode transition")
+
+			// The ConfigMap that holds the script is gone, so no Job can be
+			// built. Without a status write the DPU would wait in DPURebooting
+			// forever with the reason the DPU controller set, and the cause
+			// would only ever appear in the controller log.
+			Expect(fakeClient.Delete(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+				Name: "test-configmap", Namespace: "test-namespace"}})).To(Succeed())
+
+			_, err := runReboot(dpuNode)
+			Expect(err).To(HaveOccurred())
+
+			rs := getDPURebootStatusForTest(dpuNode)
+			Expect(rs).NotTo(BeNil(), "a reboot that never started must still be reported on the DPU")
+			Expect(rs.Phase).To(Equal(provisioningv1.RebootStatusFailed))
+			Expect(rs.Reason).To(Equal(cutil.ReasonRebootScriptFailedToCreateJob))
+			Expect(rs.Message).To(ContainSubstring("test-configmap"))
+		})
+
+		DescribeTable("does not report a failed reboot when a job read is unreliable",
+			// Neither case means the reboot failed: a timed out read says nothing
+			// about it, and an existing job means the informer lagged its own
+			// create, so the reboot is already running. Nothing rewrites the status
+			// while a job runs, so a report would stick until it finished.
+			func(everyReadFails bool, wantErr string) {
+				dpuNode, _, _ := createTestSetup(&batchv1.JobStatus{Active: 1})
+				setDPURebootStatusForTest(dpuNode, provisioningv1.RebootStatusPending,
+					cutil.ReasonRebootScriptWaiting, waitingScriptMsg)
+
+				store, ok := fakeClient.(client.WithWatch)
+				Expect(ok).To(BeTrue(), "the fake client is needed as the shared backing store")
+				jobReads := 0
+				reconciler.Client = interceptor.NewClient(store, interceptor.Funcs{
+					Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey,
+						obj client.Object, opts ...client.GetOption) error {
+						if _, ok := obj.(*batchv1.Job); ok && key.Name == scriptJobKey.Name {
+							jobReads++
+							if everyReadFails {
+								return apierrors.NewTimeoutError("etcdserver: request timed out", 1)
+							}
+							// Only the routing read misses, so the create guard finds
+							// the job: a cache that caught up in between.
+							if jobReads == 1 {
+								return apierrors.NewNotFound(batchv1.Resource("jobs"), key.Name)
+							}
+						}
+						return c.Get(ctx, key, obj, opts...)
+					},
+				})
+
+				_, err := runReboot(dpuNode)
+				Expect(err).To(MatchError(ContainSubstring(wantErr)))
+				rs := getDPURebootStatusForTest(dpuNode)
+				Expect(rs.Phase).To(Equal(provisioningv1.RebootStatusPending))
+				Expect(rs.Reason).To(Equal(cutil.ReasonRebootScriptWaiting))
+			},
+			Entry("the read times out", true, "failed to fetch Job"),
+			Entry("the cache catches up mid-reconcile", false, "refusing to create script job"),
+		)
+
+		It("clears the record once every DPU in the spec is gone", func() {
+			dpuNode, dpu, _ := createTestSetup(nil)
+			setDPURebootStatusForTest(dpuNode, provisioningv1.RebootStatusPending,
+				cutil.ReasonRebootScriptWaiting, waitingScriptMsg)
+			_, err := runReboot(dpuNode)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(recordedRebootCycleID(dpuNode)).NotTo(BeEmpty())
+			completeJob()
+
+			// The DPUs are deleted with the Job still present. An empty phase
+			// snapshot is the end of the cycle, not a failed read: GetDPUPhases
+			// skips NotFound and returns every other error, which Reconcile
+			// propagates before it reaches here.
+			Expect(fakeClient.Delete(ctx, dpu)).To(Succeed())
+			dpuPhases := map[string]struct{}{}
+			Expect(cutil.GetDPUPhases(ctx, fakeClient, dpuNode, dpuPhases)).To(Succeed())
+			Expect(dpuPhases).To(BeEmpty())
+
+			_, err = reconciler.HandleRebootSync(ctx, dpuNode, dpuPhases)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(recordedRebootCycleID(dpuNode)).To(BeEmpty(),
+				"a record left behind lets the next request be credited by this completed job")
+		})
+
+		It("records the live job's cycle id when the create loses to its own cache", func() {
+			dpuNode, _, _ := createTestSetup(&batchv1.JobStatus{Active: 1})
+			setDPURebootStatusForTest(dpuNode, provisioningv1.RebootStatusPending,
+				cutil.ReasonRebootScriptWaiting, waitingScriptMsg)
+			stampJobCycleID("cycle-live")
+
+			// The routing read misses the running job, so the controller mints a
+			// fresh id and the create collides with the job already there.
+			store, ok := fakeClient.(client.WithWatch)
+			Expect(ok).To(BeTrue(), "the fake client is needed as the shared backing store")
+			jobReads := 0
+			reconciler.Client = interceptor.NewClient(store, interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey,
+					obj client.Object, opts ...client.GetOption) error {
+					if _, ok := obj.(*batchv1.Job); ok && key.Name == scriptJobKey.Name {
+						jobReads++
+						if jobReads == 1 {
+							return apierrors.NewNotFound(batchv1.Resource("jobs"), key.Name)
+						}
+					}
+					return c.Get(ctx, key, obj, opts...)
+				},
+			})
+
+			_, err := runReboot(dpuNode)
+			Expect(err).To(MatchError(ContainSubstring("refusing to create script job")))
+			Expect(recordedRebootCycleID(dpuNode)).To(Equal("cycle-live"),
+				"the minted id names no job, so the running reboot would be deleted as a leftover and run again")
+		})
+
+		It("does not overwrite a cycle id the api server already holds", func() {
+			// Both informers can lag the create that just happened: the DPUNode
+			// read shows no record and the Job read shows nothing, so a second id
+			// is minted for a reboot already running. Overwriting the record
+			// orphans the live Job, which is then deleted as a leftover once it
+			// finishes and the host is power cycled a second time.
+			dpuNode, _, _ := createTestSetup(&batchv1.JobStatus{Active: 1})
+			setDPURebootStatusForTest(dpuNode, provisioningv1.RebootStatusPending,
+				cutil.ReasonRebootScriptWaiting, waitingScriptMsg)
+			stampJobCycleID("cycle-live")
+			markJob("live-cycle-job")
+			stored := &provisioningv1.DPUNode{}
+			Expect(fakeClient.Get(ctx, client.ObjectKeyFromObject(dpuNode), stored)).To(Succeed())
+			stored.Annotations = cutil.CopyLabelsOrAnnotations(stored.Annotations,
+				map[string]string{DPUNodeRebootCycleIDKey: "cycle-live"})
+			Expect(fakeClient.Update(ctx, stored)).To(Succeed())
+			// The copy this reconcile works from predates both writes.
+			delete(dpuNode.Annotations, DPUNodeRebootCycleIDKey)
+
+			store, ok := fakeClient.(client.WithWatch)
+			Expect(ok).To(BeTrue(), "the fake client is needed as the shared backing store")
+			reconciler.Client = interceptor.NewClient(store, interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey,
+					obj client.Object, opts ...client.GetOption) error {
+					if _, isJob := obj.(*batchv1.Job); isJob && key.Name == scriptJobKey.Name {
+						return apierrors.NewNotFound(batchv1.Resource("jobs"), key.Name)
+					}
+					return c.Get(ctx, key, obj, opts...)
+				},
+			})
+
+			result, err := runReboot(dpuNode)
+			Expect(err).NotTo(HaveOccurred(), "a stale claim is a retry, not a failed reboot")
+			Expect(result.RequeueAfter).NotTo(BeZero(), "the claim has to be reconsidered")
+			live := &provisioningv1.DPUNode{}
+			Expect(fakeClient.Get(ctx, client.ObjectKeyFromObject(dpuNode), live)).To(Succeed())
+			Expect(live.Annotations[DPUNodeRebootCycleIDKey]).To(Equal("cycle-live"),
+				"the record must still name the job that is rebooting the host")
+			rs := getDPURebootStatusForTest(dpuNode)
+			Expect(rs).NotTo(BeNil())
+			Expect(rs.Reason).To(Equal(cutil.ReasonRebootScriptWaiting),
+				"a conflict on the claim is not a reboot that failed to start")
+
+			// Caches catch up and the live job finishes: it has to be credited,
+			// not deleted and reissued.
+			reconciler.Client = fakeClient
+			fresh := live.DeepCopy()
+			completeJob()
+			_, err = runReboot(fresh)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(jobMarker()).To(Equal("live-cycle-job"), "the live job must survive")
+			Expect(rebootPhaseForTest(fresh)).To(Equal(provisioningv1.RebootStatusSucceeded))
+		})
+
+		It("forces restartPolicy Never on a template that asks for OnFailure", func() {
+			// The template is user-supplied and the script is not idempotent. With
+			// OnFailure the kubelet re-runs the container inside the same pod, so
+			// the host power cycles again; BackoffLimit 0 does not cover that,
+			// because it bounds pod failures, not container restarts.
+			dpuNode, _, _ := createTestSetup(nil)
+			cm := &corev1.ConfigMap{}
+			Expect(fakeClient.Get(ctx, types.NamespacedName{
+				Name: "test-configmap", Namespace: "test-namespace"}, cm)).To(Succeed())
+			var tmpl corev1.PodTemplateSpec
+			Expect(json.Unmarshal([]byte(cm.Data[PodTemplateConfigMapKey]), &tmpl)).To(Succeed())
+			tmpl.Spec.RestartPolicy = corev1.RestartPolicyOnFailure
+			raw, err := json.Marshal(tmpl)
+			Expect(err).NotTo(HaveOccurred())
+			base := cm.DeepCopy()
+			cm.Data[PodTemplateConfigMapKey] = string(raw)
+			Expect(fakeClient.Patch(ctx, cm, client.MergeFrom(base))).To(Succeed())
+
+			_, err = runReboot(dpuNode)
+			Expect(err).NotTo(HaveOccurred())
+			job := &batchv1.Job{}
+			Expect(fakeClient.Get(ctx, scriptJobKey, job)).To(Succeed())
+			Expect(job.Spec.Template.Spec.RestartPolicy).To(Equal(corev1.RestartPolicyNever),
+				"one request must stay one power cycle")
+		})
+
+		It("does not claim a finished job the create collided with", func() {
+			// The same collision as above, except the job the read missed is a
+			// leftover that already finished. Adopting its id would credit this
+			// request with that cycle's power cycle and never reboot the host.
+			dpuNode, _, _ := createTestSetup(completedJobStatus())
+			markJob("abandoned-cycle-job")
+			stampJobCycleID("oldcycle")
+			setDPURebootStatusForTest(dpuNode, provisioningv1.RebootStatusPending,
+				cutil.ReasonRebootScriptWaiting, waitingScriptMsg)
+
+			store, ok := fakeClient.(client.WithWatch)
+			Expect(ok).To(BeTrue(), "the fake client is needed as the shared backing store")
+			jobReads := 0
+			reconciler.Client = interceptor.NewClient(store, interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey,
+					obj client.Object, opts ...client.GetOption) error {
+					if _, ok := obj.(*batchv1.Job); ok && key.Name == scriptJobKey.Name {
+						jobReads++
+						if jobReads == 1 {
+							return apierrors.NewNotFound(batchv1.Resource("jobs"), key.Name)
+						}
+					}
+					return c.Get(ctx, key, obj, opts...)
+				},
+			})
+
+			_, err := runReboot(dpuNode)
+			Expect(err).To(MatchError(ContainSubstring("refusing to create script job")))
+			Expect(recordedRebootCycleID(dpuNode)).NotTo(Equal("oldcycle"),
+				"a finished job proves nothing about this request")
+
+			// The leftover is collected instead, so the reboot really happens.
+			reconciler.Client = store
+			_, err = runReboot(dpuNode)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(rebootPhaseForTest(dpuNode)).NotTo(Equal(provisioningv1.RebootStatusSucceeded),
+				"the cycle must not be credited with a reboot it never requested")
+			Expect(apierrors.IsNotFound(fakeClient.Get(ctx, scriptJobKey, &batchv1.Job{}))).To(BeTrue(),
+				"the leftover must be deleted, not adopted")
+		})
+
+		It("does not let a leftover job from an abandoned cycle satisfy a new cycle", func() {
+			// Cycle 1: the controller creates the Job and records its cycle id.
+			dpuNode, _, _ := createTestSetup(nil)
+			setDPURebootStatusForTest(dpuNode, provisioningv1.RebootStatusPending,
+				cutil.ReasonRebootScriptWaiting, waitingScriptMsg)
+			_, err := runReboot(dpuNode)
+			Expect(err).NotTo(HaveOccurred())
+
+			job := &batchv1.Job{}
+			Expect(fakeClient.Get(ctx, scriptJobKey, job)).To(Succeed())
+			markJob("cycle-1")
+
+			// Cycle 1 is abandoned while its Job still runs: the DPU left
+			// DPURebooting, so nothing deleted the Job. HandleRebootSync drops the
+			// record.
+			_, err = reconciler.HandleRebootSync(ctx, dpuNode, map[string]struct{}{string(provisioningv1.DPUReady): {}})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(recordedRebootCycleID(dpuNode)).To(BeEmpty(),
+				"an abandoned cycle must not leave a record a later cycle could match")
+
+			// A genuinely new cycle begins, stamped with the DPU controller's reason.
+			setDPURebootStatusForTest(dpuNode, provisioningv1.RebootStatusPending,
+				"ModeUpdateRequiresPowerCycle", "mode update requires power cycle")
+
+			// Cycle 1's Job still runs: left alone, since its script may be between
+			// ForceOff and On.
+			_, err = runReboot(dpuNode)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(fakeClient.Get(ctx, scriptJobKey, job)).To(Succeed(),
+				"a running job from another cycle must not be killed mid-reset")
+			Expect(jobMarker()).To(Equal("cycle-1"))
+			Expect(rebootPhaseForTest(dpuNode)).NotTo(Equal(provisioningv1.RebootStatusSucceeded))
+
+			// Cycle 1's Job completes, and must not stand in for the new cycle.
+			completeJob()
+
+			_, err = runReboot(dpuNode)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(apierrors.IsNotFound(fakeClient.Get(ctx, scriptJobKey, job))).To(BeTrue(),
+				"cycle 1's completed job must be deleted, not adopted")
+			Expect(rebootPhaseForTest(dpuNode)).NotTo(Equal(provisioningv1.RebootStatusSucceeded),
+				"the new cycle must not be marked Succeeded off cycle 1's job")
+
+			// Reconcile re-reads the DPUNode on every pass. This spec threads one
+			// object instead, and the clear above patched a copy of it, so its
+			// resourceVersion is behind the server's and a claim made from it is
+			// refused on purpose.
+			Expect(fakeClient.Get(ctx, client.ObjectKeyFromObject(dpuNode), dpuNode)).To(Succeed())
+
+			// The new cycle gets its own Job, so the host really reboots.
+			_, err = runReboot(dpuNode)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(fakeClient.Get(ctx, scriptJobKey, job)).To(Succeed(),
+				"the new cycle must get a job of its own, so the host really reboots")
+			Expect(jobMarker()).To(BeEmpty(), "it must be a freshly created job, not cycle 1's")
+			Expect(job.Labels).To(HaveKeyWithValue(DPUNodeRebootCycleIDKey, recordedRebootCycleID(dpuNode)))
+			Expect(rebootPhaseForTest(dpuNode)).NotTo(Equal(provisioningv1.RebootStatusSucceeded))
+
+			// Only the new cycle's own Job can mark it Succeeded.
+			completeJob()
+			_, err = runReboot(dpuNode)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(fakeClient.Get(ctx, scriptJobKey, job)).To(Succeed())
+			Expect(rebootPhaseForTest(dpuNode)).To(Equal(provisioningv1.RebootStatusSucceeded))
+			Expect(jobMarker()).To(BeEmpty(),
+				"only the new cycle's own job may mark it Succeeded")
+		})
+
+		It("does not let a Kubernetes Node annotation redefine the cycle it owns", func() {
+			// Reconcile mirrors every Node annotation onto the DPUNode and the
+			// copy overwrites on key collision. A Node carrying the cycle id key
+			// would otherwise rename the cycle, orphaning the Job that is
+			// actually rebooting the host: deleted on completion, recreated,
+			// second power cycle.
+			dpuNode, _, _ := createTestSetup(nil)
+			// After createTestSetup: it rebuilds the fake client from scratch.
+			node := &corev1.Node{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:        "test-node",
+					Annotations: map[string]string{DPUNodeRebootCycleIDKey: "hijacked"},
+				},
+			}
+			Expect(fakeClient.Create(ctx, node)).To(Succeed())
+
+			dpuNode.OwnerReferences = append(dpuNode.OwnerReferences, metav1.OwnerReference{
+				APIVersion: "v1", Kind: "Node", Name: node.Name, UID: node.UID,
+			})
+			Expect(fakeClient.Update(ctx, dpuNode)).To(Succeed())
+			setDPURebootStatusForTest(dpuNode, provisioningv1.RebootStatusPending,
+				cutil.ReasonRebootScriptWaiting, waitingScriptMsg)
+
+			_, err := runReboot(dpuNode)
+			Expect(err).NotTo(HaveOccurred())
+			job := &batchv1.Job{}
+			Expect(fakeClient.Get(ctx, scriptJobKey, job)).To(Succeed())
+			cycleID := job.Labels[DPUNodeRebootCycleIDKey]
+			Expect(cycleID).NotTo(BeEmpty())
+			markJob("cycle-1")
+
+			_, err = reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{
+				Name: dpuNode.Name, Namespace: dpuNode.Namespace}})
+			Expect(err).NotTo(HaveOccurred())
+
+			persisted := &provisioningv1.DPUNode{}
+			Expect(fakeClient.Get(ctx, types.NamespacedName{
+				Name: dpuNode.Name, Namespace: dpuNode.Namespace}, persisted)).To(Succeed())
+			Expect(recordedRebootCycleID(persisted)).To(Equal(cycleID),
+				"node mirroring must not overwrite the controller-owned cycle id")
+			Expect(fakeClient.Get(ctx, scriptJobKey, job)).To(Succeed())
+			Expect(jobMarker()).To(Equal("cycle-1"), "the live reboot job must be untouched")
+		})
+
+		DescribeTable("deletes a terminal job that is not this cycle's rather than crediting it",
+			// Adopting a finished job this cycle never started would report a power
+			// cycle that did not happen, and a missed reboot is silent. An unlabeled
+			// job (from a version predating cycle ids) and one labeled with a cycle
+			// the DPUNode no longer records are both leftovers. Both sides empty is
+			// how a fresh cycle starts, so the check must not satisfy itself on "".
+			func(jobCycleID, recordedCycleID string) {
+				dpuNode, _, _ := createTestSetup(completedJobStatus())
+				if jobCycleID != "" {
+					stampJobCycleID(jobCycleID)
+				}
+				if recordedCycleID != "" {
+					dpuNode.Annotations = map[string]string{DPUNodeRebootCycleIDKey: recordedCycleID}
+				}
+				setDPURebootStatusForTest(dpuNode, provisioningv1.RebootStatusPending,
+					cutil.ReasonRebootScriptWaiting, waitingScriptMsg)
+
+				result, err := runReboot(dpuNode)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(result.RequeueAfter).NotTo(BeZero())
+				Expect(apierrors.IsNotFound(fakeClient.Get(ctx, scriptJobKey, &batchv1.Job{}))).To(BeTrue(),
+					"the job must be deleted, not adopted")
+				Expect(rebootPhaseForTest(dpuNode)).NotTo(Equal(provisioningv1.RebootStatusSucceeded),
+					"the cycle must not be credited with a reboot it never requested")
+
+				// The cycle then gets a job of its own, so the host really reboots.
+				_, err = runReboot(dpuNode)
+				Expect(err).NotTo(HaveOccurred())
+				job := &batchv1.Job{}
+				Expect(fakeClient.Get(ctx, scriptJobKey, job)).To(Succeed())
+				Expect(job.Labels).To(HaveKeyWithValue(DPUNodeRebootCycleIDKey, recordedRebootCycleID(dpuNode)))
+			},
+			Entry("unlabeled job, cycle id recorded", "", "recordedcycle"),
+			Entry("unlabeled job, nothing recorded", "", ""),
+			Entry("job from a previous cycle, nothing recorded", "previouscycle", ""),
+			Entry("job from a previous cycle, a different cycle recorded", "previouscycle", "recordedcycle"),
+		)
+
+		It("records the cycle id even when the cached DPUNode already claims it", func() {
+			// dpuNode comes from the informer cache, so it can still carry a
+			// record the API server no longer has, right after a clear whose watch
+			// has not landed. Skipping the write on an in-memory match would label
+			// the Job with an id no record claims, and the next reconcile deletes
+			// that Job and reboots the host again.
+			dpuNode, _, _ := createTestSetup(nil)
+			setRebootCycleID(dpuNode, "cachedcycle")
+			nodeKey := types.NamespacedName{Name: dpuNode.Name, Namespace: dpuNode.Namespace}
+			persisted := &provisioningv1.DPUNode{}
+			Expect(fakeClient.Get(ctx, nodeKey, persisted)).To(Succeed())
+			Expect(recordedRebootCycleID(persisted)).To(BeEmpty(), "precondition: the server has no record")
+
+			_, err := runReboot(dpuNode)
+			Expect(err).NotTo(HaveOccurred())
+			job := &batchv1.Job{}
+			Expect(fakeClient.Get(ctx, scriptJobKey, job)).To(Succeed())
+			Expect(fakeClient.Get(ctx, nodeKey, persisted)).To(Succeed())
+			Expect(recordedRebootCycleID(persisted)).NotTo(BeEmpty())
+			Expect(recordedRebootCycleID(persisted)).To(Equal(job.Labels[DPUNodeRebootCycleIDKey]),
+				"the job's cycle must be recorded on the API server, not only in the cached copy")
+		})
+
+		It("reports a failed cycle once rather than on every reconcile", func() {
+			// A failed Job is terminal and nothing deletes it, so this branch is
+			// re-entered for as long as the operator leaves it in place.
+			// cutil.UpdateDPURebootStatus has no no-change guard of its own, and
+			// every write re-enqueues this controller through its DPU watch.
+			dpuNode, _, _ := createTestSetup(terminalFailedJobStatus())
+			claimFixtureJob(dpuNode)
+			fakeRecorder := record.NewFakeRecorder(10)
+			reconciler.Recorder = fakeRecorder
+
+			store, ok := fakeClient.(client.WithWatch)
+			Expect(ok).To(BeTrue(), "the fake client is needed as the shared backing store")
+			dpuStatusWrites := 0
+			reconciler.Client = interceptor.NewClient(store, interceptor.Funcs{
+				SubResourcePatch: func(ctx context.Context, c client.Client, subResource string,
+					obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+					if _, ok := obj.(*provisioningv1.DPU); ok {
+						dpuStatusWrites++
+					}
+					return c.SubResource(subResource).Patch(ctx, obj, patch, opts...)
+				},
+			})
+
+			_, err := runReboot(dpuNode)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(getDPURebootStatusForTest(dpuNode).Reason).To(Equal(cutil.ReasonRebootScriptFailed))
+			Expect(dpuStatusWrites).To(Equal(1), "precondition: the failure is reported once")
+			Eventually(fakeRecorder.Events).Should(Receive(ContainSubstring("ScriptRebootFailed")))
+
+			_, err = runReboot(dpuNode)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(dpuStatusWrites).To(Equal(1), "the same failure must not be written again")
+			Consistently(fakeRecorder.Events).ShouldNot(Receive(), "nor its event re-emitted")
+			Expect(fakeClient.Get(ctx, scriptJobKey, &batchv1.Job{})).To(Succeed(),
+				"and the failed job must stay for the documented manual retry")
+		})
+
+		// --- Job deadline tests ---
+
+		It("reports on the DPU when the cycle id cannot be recorded", func() {
+			// The record is written before the Job exists, so a failure here means
+			// no reboot started at all, which the DPU would otherwise never show:
+			// it waits in DPURebooting forever.
+			dpuNode, _, _ := createTestSetup(nil)
+			store, ok := fakeClient.(client.WithWatch)
+			Expect(ok).To(BeTrue(), "the fake client is needed as the shared backing store")
+			denied := 0
+			reconciler.Client = interceptor.NewClient(store, interceptor.Funcs{
+				Patch: func(ctx context.Context, c client.WithWatch, obj client.Object,
+					patch client.Patch, opts ...client.PatchOption) error {
+					if _, ok := obj.(*provisioningv1.DPUNode); ok {
+						denied++
+						return apierrors.NewInternalError(fmt.Errorf("etcdserver: no leader"))
+					}
+					return c.Patch(ctx, obj, patch, opts...)
+				},
+			})
+
+			_, err := runReboot(dpuNode)
+			Expect(err).To(MatchError(ContainSubstring("failed to record reboot cycle id")))
+			Expect(denied).To(Equal(1), "precondition: the record write is the write that failed")
+			Expect(apierrors.IsNotFound(fakeClient.Get(ctx, scriptJobKey, &batchv1.Job{}))).To(BeTrue(),
+				"no job may exist for a cycle the DPUNode does not record")
+			rs := getDPURebootStatusForTest(dpuNode)
+			Expect(rs).NotTo(BeNil(), "a reboot that never started must still be reported on the DPU")
+			Expect(rs.Phase).To(Equal(provisioningv1.RebootStatusFailed))
+			Expect(rs.Reason).To(Equal(cutil.ReasonRebootScriptFailedToCreateJob))
+
+			// Failed is a report, not a verdict: once the write lands the cycle
+			// runs, and a DPU that carries the earlier failure is still credited.
+			reconciler.Client = store
+			_, err = runReboot(dpuNode)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(fakeClient.Get(ctx, scriptJobKey, &batchv1.Job{})).To(Succeed(),
+				"precondition: the retry created the job")
+			completeJob()
+			_, err = runReboot(dpuNode)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(rebootPhaseForTest(dpuNode)).To(Equal(provisioningv1.RebootStatusSucceeded))
+		})
+
+		It("does not reboot a host whose DPUNode is being deleted", func() {
+			// A DPU keeps Status.Phase until its own controller runs, and the
+			// phase snapshot ignores DeletionTimestamp, so the reboot path would
+			// otherwise power cycle a host that is being decommissioned.
+			dpuNode, _, _ := createTestSetup(nil)
+			setDPURebootStatusForTest(dpuNode, provisioningv1.RebootStatusPending,
+				cutil.ReasonRebootScriptWaiting, waitingScriptMsg)
+
+			// A DPUDevice that still exists holds the finalizer, which is the
+			// real teardown state: deleted, but not yet gone.
+			Expect(fakeClient.Create(ctx, &provisioningv1.DPUDevice{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-dpudevice",
+					Namespace: dpuNode.Namespace,
+					Labels:    map[string]string{provisioningv1.DPUNodeNameLabel: dpuNode.Name},
+				},
+			})).To(Succeed())
+
+			Expect(fakeClient.Get(ctx, types.NamespacedName{
+				Name: dpuNode.Name, Namespace: dpuNode.Namespace}, dpuNode)).To(Succeed())
+			controllerutil.AddFinalizer(dpuNode, provisioningv1.DPUNodeFinalizer)
+			Expect(fakeClient.Update(ctx, dpuNode)).To(Succeed())
+			Expect(fakeClient.Delete(ctx, dpuNode)).To(Succeed())
+
+			deleting := &provisioningv1.DPUNode{}
+			Expect(fakeClient.Get(ctx, types.NamespacedName{
+				Name: dpuNode.Name, Namespace: dpuNode.Namespace}, deleting)).To(Succeed())
+			Expect(deleting.DeletionTimestamp.IsZero()).To(BeFalse(), "precondition: must be deleting")
+
+			// Only the reboot path is skipped, so the rest of Reconcile still runs.
+			installInterface := dpuInstallInterface
+			reconciler.DPUInstallInterface = &installInterface
+
+			_, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{
+				Name: dpuNode.Name, Namespace: dpuNode.Namespace}})
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(apierrors.IsNotFound(fakeClient.Get(ctx, scriptJobKey, &batchv1.Job{}))).To(BeTrue(),
+				"no reboot job may be created for a DPUNode being deleted")
+			Expect(fakeClient.Get(ctx, types.NamespacedName{
+				Name: dpuNode.Name, Namespace: dpuNode.Namespace}, deleting)).To(Succeed())
+			Expect(recordedRebootCycleID(deleting)).To(BeEmpty(), "no cycle may be started during teardown")
+		})
+
+		It("does not mint a second cycle id when the job cache has not caught up", func() {
+			// Writing the record and creating the Job both trigger watch events,
+			// so the next reconcile can start before the Job informer has
+			// delivered the create. Minting a fresh id there would leave the live
+			// Job carrying the old one and owned by no cycle: deleted as soon as
+			// it finished, and the host power cycled a second time. Reusing the
+			// recorded id instead makes the retry converge on the Job that is
+			// already running.
+			dpuNode, _, _ := createTestSetup(nil)
+			setDPURebootStatusForTest(dpuNode, provisioningv1.RebootStatusPending,
+				cutil.ReasonRebootScriptWaiting, waitingScriptMsg)
+
+			_, err := runReboot(dpuNode)
+			Expect(err).NotTo(HaveOccurred())
+			job := &batchv1.Job{}
+			Expect(fakeClient.Get(ctx, scriptJobKey, job)).To(Succeed())
+			firstCycleID := job.Labels[DPUNodeRebootCycleIDKey]
+			Expect(firstCycleID).NotTo(BeEmpty(), "precondition: the first job must be labeled")
+			Expect(recordedRebootCycleID(dpuNode)).To(Equal(firstCycleID))
+			markJob("cycle-1")
+
+			// The cache has not caught up: this reconcile cannot see the Job.
+			// Everything else, including the API server, still has it.
+			store, ok := fakeClient.(client.WithWatch)
+			Expect(ok).To(BeTrue(), "the fake client is needed as the shared backing store")
+			reconciler.Client = interceptor.NewClient(store, interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey,
+					obj client.Object, opts ...client.GetOption) error {
+					if _, ok := obj.(*batchv1.Job); ok && key.Name == scriptJobKey.Name {
+						return apierrors.NewNotFound(batchv1.Resource("jobs"), key.Name)
+					}
+					return c.Get(ctx, key, obj, opts...)
+				},
+			})
+
+			// The create is attempted and rejected by the API server, which is
+			// harmless: the reconcile backs off and retries, and the cycle keeps
+			// the identity the running Job already carries.
+			_, err = runReboot(dpuNode)
+			Expect(err).To(MatchError(ContainSubstring("already exists")))
+			Expect(recordedRebootCycleID(dpuNode)).To(Equal(firstCycleID),
+				"the record must still claim the job that is actually running")
+			// The reboot is running, so this must not be reported as a failed
+			// one: nothing rewrites the status while a Job runs, so the report
+			// would stand until the Job finished.
+			Expect(rebootPhaseForTest(dpuNode)).To(Equal(provisioningv1.RebootStatusPending))
+			Expect(getDPURebootStatusForTest(dpuNode).Reason).To(Equal(cutil.ReasonRebootScriptWaiting))
+			persisted := &provisioningv1.DPUNode{}
+			Expect(fakeClient.Get(ctx, types.NamespacedName{
+				Name: dpuNode.Name, Namespace: dpuNode.Namespace}, persisted)).To(Succeed())
+			Expect(recordedRebootCycleID(persisted)).To(Equal(firstCycleID))
+
+			// With the cache caught up, the reboot that was already in flight
+			// must satisfy this cycle instead of being replaced.
+			reconciler.Client = fakeClient
+			completeJob()
+			_, err = runReboot(dpuNode)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(rebootPhaseForTest(dpuNode)).To(Equal(provisioningv1.RebootStatusSucceeded))
+			Expect(jobMarker()).To(Equal("cycle-1"), "the job must be the same one, not a replacement")
+		})
+
+		It("records the cycle id on the DPUNode and clears it when the cycle succeeds", func() {
+			dpuNode, _, _ := createTestSetup(nil)
+
+			_, err := runReboot(dpuNode)
+			Expect(err).NotTo(HaveOccurred())
+			cycleID := recordedRebootCycleID(dpuNode)
+			Expect(cycleID).NotTo(BeEmpty())
+
+			// Write-through, not only in memory: a reconcile crashing before the
+			// deferred patch must not leave a labeled Job no record claims.
+			persisted := &provisioningv1.DPUNode{}
+			Expect(fakeClient.Get(ctx, types.NamespacedName{Name: dpuNode.Name, Namespace: dpuNode.Namespace}, persisted)).To(Succeed())
+			Expect(recordedRebootCycleID(persisted)).To(Equal(cycleID))
+
+			completeJob()
+			_, err = runReboot(dpuNode)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(rebootPhaseForTest(dpuNode)).To(Equal(provisioningv1.RebootStatusSucceeded))
+			// Acknowledging the Job must not drop the record: a reconcile whose DPU
+			// snapshot still reads Pending would then delete the Job it just
+			// acknowledged and reboot the host again.
+			Expect(recordedRebootCycleID(dpuNode)).To(Equal(cycleID))
+
+			// The cycle is over; the next reconcile observes it and drops the record.
+			_, err = runReboot(dpuNode)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(recordedRebootCycleID(dpuNode)).To(BeEmpty())
+			Expect(fakeClient.Get(ctx, scriptJobKey, &batchv1.Job{})).To(Succeed(),
+				"clearing the record must not delete the job of the cycle that just succeeded")
+			cleared := &provisioningv1.DPUNode{}
+			Expect(fakeClient.Get(ctx, types.NamespacedName{
+				Name: dpuNode.Name, Namespace: dpuNode.Namespace}, cleared)).To(Succeed())
+			Expect(recordedRebootCycleID(cleared)).To(BeEmpty(),
+				"the clear must reach the API server, or the next reconcile reloads a record that outlived its cycle")
+
+			// The other way a cycle ends: the method stops selecting a
+			// DPUNode-driven reboot. The record still has to go, or a later Script
+			// cycle could adopt this cycle's finished Job.
+			_, err = runReboot(dpuNode)
+			Expect(err).NotTo(HaveOccurred())
+			setRebootCycleID(dpuNode, "staleid")
+			dpuNode.Spec.NodeRebootMethod = &provisioningv1.NodeRebootMethod{
+				HostAgent: &provisioningv1.HostAgent{},
+			}
+			_, err = reconciler.HandleRebootSync(ctx, dpuNode,
+				map[string]struct{}{string(provisioningv1.DPUReady): {}})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(recordedRebootCycleID(dpuNode)).To(BeEmpty())
+		})
+
 		It("should not delete/recreate a completed job once RebootStatus is Succeeded", func() {
-			// After the cycle succeeds, scriptRebootLifecycleActive(Succeeded) is
-			// false so lifecycleActive would be false; without the allSucceeded
-			// short-circuit the completed Job would be deleted and recreated,
-			// regressing RebootStatus to Pending and re-rebooting the host.
+			// Without the all-succeeded short-circuit the completed Job would be
+			// deleted and recreated, regressing RebootStatus to Pending and
+			// rebooting the host again.
 			dpuNode, _, _ := createTestSetup(completedJobStatus())
 			setDPURebootStatusForTest(dpuNode, provisioningv1.RebootStatusSucceeded, "", "")
 
@@ -1847,9 +2559,9 @@ spec:
 		})
 
 		It("should not recreate the job when absent once RebootStatus is Succeeded", func() {
-			// The NotFound path recreates unconditionally; the allSucceeded
-			// short-circuit must stop it so a TTL/manual/GC deletion of the
-			// completed Job does not trigger a spurious second host reboot.
+			// The NotFound path recreates unconditionally; the all-succeeded
+			// short-circuit must stop it so a manual deletion of the completed Job
+			// does not trigger a spurious second host reboot.
 			dpuNode, _, _ := createTestSetup(nil) // no job present
 			setDPURebootStatusForTest(dpuNode, provisioningv1.RebootStatusSucceeded, "", "")
 
@@ -1869,55 +2581,9 @@ spec:
 			Expect(rs.Phase).To(Equal(provisioningv1.RebootStatusSucceeded), "RebootStatus must not regress from Succeeded")
 		})
 
-		It("should delete a terminal job when no script lifecycle is in flight (legitimate stale cleanup)", func() {
-			// Companion to the non-terminal case: when lifecycleActive is false
-			// and the job has actually finished, it is a genuine leftover from a
-			// previous provisioning cycle (deterministic name + TTL) and must be
-			// deleted so a fresh job can be created with the same name.
-			dpuNode, _, _ := createTestSetup(completedJobStatus())
-
-			result, err := runReboot(dpuNode)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(result.RequeueAfter).NotTo(BeZero(), "should requeue after deleting the stale terminal job")
-
-			job := &batchv1.Job{}
-			err = fakeClient.Get(ctx, types.NamespacedName{
-				Name:      "test-dpunode-script-job",
-				Namespace: "test-namespace",
-			}, job)
-			Expect(apierrors.IsNotFound(err)).To(BeTrue(), "a terminal stale job must be deleted on first run")
-		})
-
-		It("should delete stale completed job from previous cycle and requeue", func() {
-			dpuNode, _, _ := createTestSetup(completedJobStatus())
-
-			dpu := &provisioningv1.DPU{}
-			Expect(fakeClient.Get(ctx, types.NamespacedName{
-				Name:      cutil.GenerateDPUName(dpuNode.Name, "dpu1"),
-				Namespace: "test-namespace",
-			}, dpu)).To(Succeed())
-			cutil.SetDPUCondition(&dpu.Status, cutil.NewCondition(string(provisioningv1.DPUCondRebooted), fmt.Errorf("error"), "GenerateIPMIToolCommandError", "error"))
-			Expect(fakeClient.Status().Update(ctx, dpu)).To(Succeed())
-
-			result, err := runReboot(dpuNode)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(result.RequeueAfter).NotTo(BeZero(), "should requeue to let API server finish deletion")
-
-			job := &batchv1.Job{}
-			Expect(apierrors.IsNotFound(fakeClient.Get(ctx, types.NamespacedName{
-				Name:      "test-dpunode-script-job",
-				Namespace: "test-namespace",
-			}, job))).To(BeTrue(), "stale terminal job should be deleted from the API")
-
-			Expect(fakeClient.Get(ctx, types.NamespacedName{
-				Name:      cutil.GenerateDPUName(dpuNode.Name, "dpu1"),
-				Namespace: "test-namespace",
-			}, dpu)).To(Succeed())
-			Expect(dpu.Status.RebootStatus).To(BeNil())
-		})
-
 		It("should delete stale failed job from previous cycle and requeue", func() {
 			dpuNode, _, _ := createTestSetup(terminalFailedJobStatus())
+			stampJobCycleID("previouscycle")
 
 			dpu := &provisioningv1.DPU{}
 			Expect(fakeClient.Get(ctx, types.NamespacedName{
@@ -1944,6 +2610,47 @@ spec:
 			Expect(dpu.Status.RebootStatus).To(BeNil())
 		})
 
+		It("deletes a stale job by uid, never whatever now holds its name", func() {
+			// A leader that stalls between the decision and the request can lose
+			// its lease meanwhile. Without the precondition its late delete takes
+			// the next leader's running job with it, stopping the script between
+			// ForceOff and power-on. The fake client never checks preconditions,
+			// so assert the option the real API server acts on.
+			dpuNode, _, _ := createTestSetup(terminalFailedJobStatus())
+			stampJobCycleID("previouscycle")
+
+			stale := &batchv1.Job{}
+			Expect(fakeClient.Get(ctx, scriptJobKey, stale)).To(Succeed())
+			stale.UID = "stale-job-uid"
+			Expect(fakeClient.Update(ctx, stale)).To(Succeed())
+
+			store, ok := fakeClient.(client.WithWatch)
+			Expect(ok).To(BeTrue(), "the fake client is needed as the shared backing store")
+			var deletedUID *types.UID
+			deletes := 0
+			reconciler.Client = interceptor.NewClient(store, interceptor.Funcs{
+				Delete: func(ctx context.Context, c client.WithWatch, obj client.Object,
+					opts ...client.DeleteOption) error {
+					if _, isJob := obj.(*batchv1.Job); isJob {
+						deletes++
+						options := &client.DeleteOptions{}
+						options.ApplyOptions(opts)
+						if options.Preconditions != nil {
+							deletedUID = options.Preconditions.UID
+						}
+					}
+					return c.Delete(ctx, obj, opts...)
+				},
+			})
+
+			_, err := runReboot(dpuNode)
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(deletes).To(Equal(1), "precondition: the stale job was deleted")
+			Expect(deletedUID).NotTo(BeNil(), "the delete must name the object it read")
+			Expect(*deletedUID).To(Equal(types.UID("stale-job-uid")))
+		})
+
 		It("should not delete job in backoff between retries", func() {
 			jobStatus := &batchv1.JobStatus{Failed: 1}
 			dpuNode, _, _ := createTestSetup(jobStatus)
@@ -1966,22 +2673,6 @@ spec:
 			Expect(rs.Reason).To(Equal(cutil.ReasonRebootScriptWaiting), "RebootStatus should still reflect script wait while job retries")
 		})
 
-	})
-
-	Context("isScriptRelatedReason", func() {
-		It("should return true for all script-related reasons", func() {
-			Expect(isScriptRelatedReason(cutil.ReasonRebootScriptWaiting)).To(BeTrue())
-			Expect(isScriptRelatedReason(cutil.ReasonRebootScriptFailedToFetchJob)).To(BeTrue())
-			Expect(isScriptRelatedReason(cutil.ReasonRebootScriptFailed)).To(BeTrue())
-		})
-
-		It("should return false for DPU-controller reasons", func() {
-			Expect(isScriptRelatedReason("DPUNodeNotFound")).To(BeFalse())
-			Expect(isScriptRelatedReason("InvalidState")).To(BeFalse())
-			Expect(isScriptRelatedReason("GenerateIPMIToolCommandError")).To(BeFalse())
-			Expect(isScriptRelatedReason("RebootScriptJobRemoved")).To(BeFalse())
-			Expect(isScriptRelatedReason("")).To(BeFalse())
-		})
 	})
 
 	Context("isJobComplete", func() {
@@ -2086,28 +2777,6 @@ spec:
 		})
 		It("should be false for a job in backoff with no terminal condition", func() {
 			Expect(isJobTerminal(&batchv1.Job{Status: batchv1.JobStatus{Failed: 1}})).To(BeFalse())
-		})
-	})
-
-	Context("scriptRebootLifecycleActiveOnAny", func() {
-		dpuWith := func(rs *provisioningv1.RebootStatus) *provisioningv1.DPU {
-			return &provisioningv1.DPU{Status: provisioningv1.DPUStatus{RebootStatus: rs}}
-		}
-		activeRS := &provisioningv1.RebootStatus{Phase: provisioningv1.RebootStatusPending, Reason: cutil.ReasonRebootScriptWaiting}
-
-		It("should be false for an empty slice", func() {
-			Expect(scriptRebootLifecycleActiveOnAny(nil)).To(BeFalse())
-		})
-		It("should be false when no DPU has an in-flight script lifecycle", func() {
-			dpus := []*provisioningv1.DPU{dpuWith(nil), dpuWith(&provisioningv1.RebootStatus{Phase: provisioningv1.RebootStatusSucceeded})}
-			Expect(scriptRebootLifecycleActiveOnAny(dpus)).To(BeFalse())
-		})
-		It("should be true when any DPU has an in-flight script lifecycle", func() {
-			dpus := []*provisioningv1.DPU{dpuWith(nil), dpuWith(activeRS)}
-			Expect(scriptRebootLifecycleActiveOnAny(dpus)).To(BeTrue())
-		})
-		It("should tolerate nil DPU entries", func() {
-			Expect(scriptRebootLifecycleActiveOnAny([]*provisioningv1.DPU{nil, dpuWith(activeRS)})).To(BeTrue())
 		})
 	})
 
@@ -2379,7 +3048,7 @@ spec:
 				Client: fakeClient,
 			}
 
-			err := reconciler.createScriptJob(ctx, dpuNode, nil)
+			err := reconciler.createScriptJob(ctx, dpuNode, nil, testRebootCycleID)
 			Expect(err).To(HaveOccurred())
 		})
 
@@ -2417,7 +3086,7 @@ spec:
 				Client: fakeClient,
 			}
 
-			err := reconciler.createScriptJob(ctx, dpuNode, nil)
+			err := reconciler.createScriptJob(ctx, dpuNode, nil, testRebootCycleID)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("not found in ConfigMap"))
 		})
@@ -2456,7 +3125,7 @@ spec:
 				Client: fakeClient,
 			}
 
-			err := reconciler.createScriptJob(ctx, dpuNode, nil)
+			err := reconciler.createScriptJob(ctx, dpuNode, nil, testRebootCycleID)
 			Expect(err).To(HaveOccurred())
 		})
 
@@ -2492,7 +3161,7 @@ spec:
 				Client: fakeClient,
 			}
 
-			err := reconciler.createScriptJob(ctx, dpuNode, nil)
+			err := reconciler.createScriptJob(ctx, dpuNode, nil, testRebootCycleID)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("refusing to create script job"))
 			Expect(err.Error()).To(ContainSubstring("already exists"))
@@ -2554,7 +3223,7 @@ spec:
 				Client: fakeClient,
 			}
 
-			err := reconciler.createScriptJob(ctx, dpuNode, nil)
+			err := reconciler.createScriptJob(ctx, dpuNode, nil, testRebootCycleID)
 			Expect(err).NotTo(HaveOccurred())
 
 			// Verify job was created with init container volume mounts
@@ -2624,7 +3293,7 @@ spec:
 				Client: fakeClient,
 			}
 
-			err := reconciler.createScriptJob(ctx, dpuNode, nil)
+			err := reconciler.createScriptJob(ctx, dpuNode, nil, testRebootCycleID)
 			Expect(err).NotTo(HaveOccurred())
 
 			// Verify job was created without duplicating the volume
@@ -2694,7 +3363,7 @@ spec:
 				Client: fakeClient,
 			}
 
-			err := reconciler.createScriptJob(ctx, dpuNode, nil)
+			err := reconciler.createScriptJob(ctx, dpuNode, nil, testRebootCycleID)
 			Expect(err).NotTo(HaveOccurred())
 
 			job := &batchv1.Job{}
@@ -2765,7 +3434,7 @@ spec:
 				Client: fakeClient,
 			}
 
-			err := reconciler.createScriptJob(ctx, dpuNode, nil)
+			err := reconciler.createScriptJob(ctx, dpuNode, nil, testRebootCycleID)
 			Expect(err).NotTo(HaveOccurred())
 
 			job := &batchv1.Job{}
@@ -2850,6 +3519,7 @@ spec:
 			scheme = runtime.NewScheme()
 			_ = corev1.AddToScheme(scheme)
 			_ = provisioningv1.AddToScheme(scheme)
+			_ = batchv1.AddToScheme(scheme)
 
 			fakeClient = fake.NewClientBuilder().
 				WithScheme(scheme).
@@ -3135,6 +3805,34 @@ spec:
 			Expect(updatedDPUNode.Finalizers).To(ContainElement(provisioningv1.DPUNodeFinalizer))
 			Expect(updatedDPUNode.DeletionTimestamp).NotTo(BeNil())
 		})
+
+		DescribeTable("deletes the script job of a DPUNode that is going away, but only once terminal",
+			// The Job has no owner reference, so garbage collection will not take
+			// it along and the reconcile that drops the finalizer is the last one
+			// that can. A running script is still left alone: killing it between
+			// ForceOff and On would leave the host powered off.
+			func(status batchv1.JobStatus, wantDeleted bool) {
+				dpuNode := createTestDPUNode("test-dpunode", []string{provisioningv1.DPUNodeFinalizer})
+				Expect(fakeClient.Create(ctx, dpuNode)).To(Succeed())
+				jobKey := types.NamespacedName{Name: "test-dpunode-script-job", Namespace: dpuNode.Namespace}
+				job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: jobKey.Name, Namespace: jobKey.Namespace}}
+				Expect(fakeClient.Create(ctx, job)).To(Succeed())
+				base := job.DeepCopy()
+				job.Status = status
+				Expect(fakeClient.Status().Patch(ctx, job, client.MergeFrom(base))).To(Succeed())
+				Expect(fakeClient.Delete(ctx, dpuNode)).To(Succeed())
+
+				_, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{
+					Name: dpuNode.Name, Namespace: dpuNode.Namespace}})
+				Expect(err).NotTo(HaveOccurred())
+
+				err = fakeClient.Get(ctx, jobKey, &batchv1.Job{})
+				Expect(apierrors.IsNotFound(err)).To(Equal(wantDeleted))
+			},
+			Entry("completed", batchv1.JobStatus{Succeeded: 1, Conditions: []batchv1.JobCondition{
+				{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}}, true),
+			Entry("still running", batchv1.JobStatus{Active: 1}, false),
+		)
 
 		It("should not remove finalizer when DPUs still exist", func() {
 			// Create DPUNode with finalizer
@@ -4024,6 +4722,36 @@ spec:
 				Expect(rec.noneDPUInNodeEffectOrRebooting(ctx, dpuNode, false, false)).To(Succeed())
 
 				Expect(dpuNode.Status.RebootMethod).To(BeNil(), "Status.RebootMethod must be cleared when the DPUNode loses all DPUs")
+			})
+
+			It("clears the cycle record when no DPU is rebooting", func() {
+				// The DPUs vanished mid-cycle, so no success will ever clear the
+				// record. Left behind, it would make the next cycle's first Job
+				// look like this one's and skip a reboot that was asked for.
+				// HandleRebootSync owns this clear, and it runs before every other
+				// branch that could observe the record.
+				dpuNode := &provisioningv1.DPUNode{
+					ObjectMeta: metav1.ObjectMeta{Name: "dpu-node", Namespace: "test-namespace"},
+					Spec: provisioningv1.DPUNodeSpec{
+						NodeRebootMethod: &provisioningv1.NodeRebootMethod{
+							Script: &provisioningv1.Script{Name: "test-configmap"},
+						},
+					},
+					Status: provisioningv1.DPUNodeStatus{
+						RebootMethod: rebootMethodPtr(provisioningv1.RebootMethodPowerCycle),
+					},
+				}
+				setRebootCycleID(dpuNode, "abandonedcycle")
+				rec, c := newReconcilerWith(dpuNode) // no DPUs in the cluster
+
+				_, err := rec.HandleRebootSync(ctx, dpuNode, map[string]struct{}{})
+				Expect(err).NotTo(HaveOccurred())
+
+				Expect(recordedRebootCycleID(dpuNode)).To(BeEmpty())
+				persisted := &provisioningv1.DPUNode{}
+				Expect(c.Get(ctx, types.NamespacedName{Name: dpuNode.Name, Namespace: dpuNode.Namespace}, persisted)).To(Succeed())
+				Expect(recordedRebootCycleID(persisted)).To(BeEmpty(),
+					"the clear must reach the API server, not only the cached object")
 			})
 
 			It("preserves Status.RebootMethod when only the field is set and DPUs still exist (HostAgent steady-state)", func() {

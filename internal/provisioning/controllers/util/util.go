@@ -192,11 +192,11 @@ const (
 	// DPU controller holds the DPU in the Pending or Node Effect phase for the duration of a DPF upgrade.
 	ReasonDPFOperatorUpgradeInProgress = "DPFOperatorUpgradeInProgress"
 
-	// Script-reboot condition reasons set by the DPUNode controller on DPUCondRebooted.
-	// These are used by the DPUNode controller to detect an existing script-reboot lifecycle.
-	ReasonRebootScriptWaiting          = "RebootScriptWaiting"
-	ReasonRebootScriptFailedToFetchJob = "RebootScriptFailedToFetchJob"
-	ReasonRebootScriptFailed           = "RebootScriptFailed"
+	// Script-reboot reasons the DPUNode controller writes to DPU.Status.RebootStatus,
+	// which the DPU reconciler maps onto DPUCondRebooted.
+	ReasonRebootScriptWaiting           = "RebootScriptWaiting"
+	ReasonRebootScriptFailed            = "RebootScriptFailed"
+	ReasonRebootScriptFailedToCreateJob = "RebootScriptFailedToCreateJob"
 
 	// ReasonDPUClockUnsynchronized is set while a DPU is waiting for agent contact that a skewed DPU
 	// clock is preventing.

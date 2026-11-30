@@ -871,7 +871,7 @@ var _ = Describe("Phase Rebooting", func() {
 
 		It("should stay in DPURebooting for non-terminal script reasons", func() {
 			createScriptDPUNode()
-			for _, reason := range []string{cutil.ReasonRebootScriptFailedToFetchJob, cutil.ReasonRebootScriptWaiting} {
+			for _, reason := range []string{cutil.ReasonRebootScriptFailedToCreateJob, cutil.ReasonRebootScriptWaiting} {
 				dpu := rebootingDPU()
 				cutil.SetDPUCondition(&dpu.Status, cutil.NewCondition(provisioningv1.DPUCondRebooted.String(), fmt.Errorf("err"), reason, "details"))
 
