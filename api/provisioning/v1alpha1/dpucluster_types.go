@@ -17,6 +17,8 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"slices"
+
 	"github.com/nvidia/doca-platform/pkg/conditions"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -41,6 +43,9 @@ const (
 	ConditionCreated  ConditionType = "Created"
 	ConditionReady    ConditionType = "Ready"
 	ConditionUpgraded ConditionType = "Upgraded"
+	// ConditionKeepalivedReady indicates the keepalived instances of the
+	// cluster control-plane are deployed.
+	ConditionKeepalivedReady ConditionType = "KeepalivedReady"
 	// ConditionEtcdEncryptionRotationInProgress indicates static key rotation
 	// is in progress.
 	ConditionEtcdEncryptionRotationInProgress ConditionType = "EtcdEncryptionRotationInProgress"
@@ -61,6 +66,24 @@ const (
 	PhaseReady    ClusterPhase = "Ready"
 	PhaseNotReady ClusterPhase = "NotReady"
 	PhaseFailed   ClusterPhase = "Failed"
+)
+
+var (
+	// DPUClusterManagerConditions are seeded on every DPUCluster by the
+	// cluster manager.
+	DPUClusterManagerConditions = []conditions.ConditionType{
+		conditions.ConditionType(ConditionCreated),
+	}
+
+	// DPUClusterManagerOwnedConditions are all conditions the cluster manager
+	// is authoritative for. Ready is owned by the provisioning controller.
+	DPUClusterManagerOwnedConditions = append(
+		slices.Clone(DPUClusterManagerConditions),
+		conditions.ConditionType(ConditionUpgraded),
+		conditions.ConditionType(ConditionKeepalivedReady),
+		conditions.ConditionType(ConditionEtcdEncryptionRotationInProgress),
+		conditions.ConditionType(ConditionEtcdEncryptionRotationBlocked),
+	)
 )
 
 var _ conditions.GetSet = &DPUCluster{}

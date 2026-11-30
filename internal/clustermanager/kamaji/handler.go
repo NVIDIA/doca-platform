@@ -398,7 +398,7 @@ func (cm *clusterHandler) reconcileKeepalived(ctx context.Context, dc *provision
 			return nil, err
 		}
 	}
-	return cutil.NewCondition("KeepalivedReady", nil, "Deployed", ""), nil
+	return cutil.NewCondition(string(provisioningv1.ConditionKeepalivedReady), nil, "Deployed", ""), nil
 }
 
 func (cm *clusterHandler) reconcileKamaji(ctx context.Context, dc *provisioningv1.DPUCluster) (string, int32, *metav1.Condition, error) {

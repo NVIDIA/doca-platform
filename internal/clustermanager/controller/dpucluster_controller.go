@@ -19,19 +19,16 @@ package controller
 import (
 	"context"
 	"fmt"
-	"strconv"
-	"sync"
 
 	operatorv1 "github.com/nvidia/doca-platform/api/operator/v1alpha1"
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
-	cutil "github.com/nvidia/doca-platform/internal/provisioning/controllers/util"
+	"github.com/nvidia/doca-platform/pkg/conditions"
 
-	apiequality "k8s.io/apimachinery/pkg/api/equality"
+	"github.com/fluxcd/pkg/runtime/patch"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/types"
 	kerrors "k8s.io/apimachinery/pkg/util/errors"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -42,6 +39,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 )
+
+// dpuClusterManagerControllerName is the field owner of the cluster manager's patches.
+const dpuClusterManagerControllerName = "dpuclustermanager"
 
 var (
 	watches    []*watchItem
@@ -83,9 +83,6 @@ type DPUClusterReconciler struct {
 	client.Client
 	Scheme *runtime.Scheme
 	ClusterHandler
-
-	rvCacheLock sync.RWMutex
-	rvCache     map[types.NamespacedName]int64
 }
 
 // +kubebuilder:rbac:groups=provisioning.dpu.nvidia.com,resources=dpuclusters,verbs=get;list;watch;create;update;patch;delete
@@ -102,28 +99,16 @@ type DPUClusterReconciler struct {
 //
 // For more details, check Reconcile and its Result here:
 // - https://pkg.go.dev/sigs.k8s.io/controller-runtime@v0.16.3/pkg/reconcile
-func (r *DPUClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+func (r *DPUClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Result, reterr error) {
 	logger := log.FromContext(ctx)
 
 	dc := &provisioningv1.DPUCluster{}
 	if err := r.Client.Get(ctx, req.NamespacedName, dc); err != nil {
 		if apierrors.IsNotFound(err) {
-			r.deleteCachedRV(ctx, req.NamespacedName)
 			return ctrl.Result{}, nil
 		}
 		return ctrl.Result{}, err
 	}
-	// avoid reconciling old objects
-	curRV, err := strconv.ParseInt(dc.GetResourceVersion(), 10, 64)
-	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("failed to parse resource version, rv: %s, err: %v", dc.GetResourceVersion(), err)
-	}
-	cachedRV := r.getCachedRV(dc)
-	if curRV < cachedRV {
-		logger.Info(fmt.Sprintf("skip reconciling, curRV: %d, latestRV: %d", curRV, cachedRV))
-		return ctrl.Result{}, nil
-	}
-	defer r.updateCachedRV(ctx, dc)
 
 	if dc.Spec.Type != r.ClusterHandler.Type() {
 		logger.Info(fmt.Sprintf("skip non-match type %s, expect %s", dc.Spec.Type, r.ClusterHandler.Type()))
@@ -157,41 +142,39 @@ func (r *DPUClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 
 	switch dc.Status.Phase {
 	case provisioningv1.PhaseCreating, provisioningv1.PhaseReady, provisioningv1.PhaseNotReady:
-		var errList []error
-		originalStatus := dc.Status.DeepCopy()
+		// The finalizer above is written with Update on purpose: the provisioning controller adds
+		// its own finalizer to the same object, and a patch would replace the whole list.
+		patcher := patch.NewSerialPatcher(dc, r.Client)
+		defer func() {
+			if err := patcher.Patch(ctx, dc,
+				patch.WithFieldOwner(dpuClusterManagerControllerName),
+				patch.WithOwnedConditions{
+					Conditions: conditions.TypesAsStrings(provisioningv1.DPUClusterManagerOwnedConditions),
+				},
+			); err != nil {
+				reterr = kerrors.NewAggregate([]error{reterr, err})
+			}
+		}()
+		conditions.EnsureConditions(dc, provisioningv1.DPUClusterManagerConditions)
+
 		kubeconfig, conds, recErr := r.ClusterHandler.ReconcileCluster(ctx, dc)
 		if recErr != nil {
 			// For a better debugability, we will update the conditions even if the ReconcileCluster() returns an error
 			logger.Error(fmt.Errorf("failed to reconcile cluster, err: %v", recErr), "")
-			errList = append(errList, recErr)
 		}
-		// update kubeconfig first, because the Created condition indicates that the cluster has been created
 		if kubeconfig != "" && dc.Spec.Kubeconfig == "" {
+			// Setting the kubeconfig changes the generation. The conditions are published on the
+			// next reconcile, so they carry the generation they were evaluated for.
 			logger.V(3).Info(fmt.Sprintf("set kubeconfig as %s", kubeconfig))
-			desiredStatus := dc.Status.DeepCopy()
 			dc.Spec.Kubeconfig = kubeconfig
-			if err := r.Client.Update(ctx, dc); err != nil {
-				errList = append(errList, fmt.Errorf("failed to set kubeconfig, err: %v", err))
-				return ctrl.Result{}, kerrors.NewAggregate(errList)
-			}
-			dc.Status = *desiredStatus
+			return ctrl.Result{}, recErr
 		}
 
-		changed := false
 		for _, c := range conds {
-			if meta.SetStatusCondition(&dc.Status.Conditions, c) {
-				changed = true
-			}
+			c.ObservedGeneration = dc.Generation
+			meta.SetStatusCondition(&dc.Status.Conditions, c)
 		}
-		statusChanged := changed || !apiequality.Semantic.DeepEqual(*originalStatus, dc.Status)
-		if statusChanged {
-			logger.V(3).Info("update status")
-			if err := r.Client.Status().Update(ctx, dc); err != nil {
-				errList = append(errList, fmt.Errorf("failed to update status, err: %v", err))
-				return ctrl.Result{}, kerrors.NewAggregate(errList)
-			}
-		}
-		return ctrl.Result{}, kerrors.NewAggregate(errList)
+		return ctrl.Result{}, recErr
 	case "", provisioningv1.PhasePending, provisioningv1.PhaseFailed:
 		logger.Info(fmt.Sprintf("skip %s cluster", dc.Status.Phase))
 		return ctrl.Result{}, nil
@@ -201,11 +184,6 @@ func (r *DPUClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *DPUClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	r.rvCacheLock.Lock()
-	defer r.rvCacheLock.Unlock()
-	if r.rvCache == nil {
-		r.rvCache = make(map[types.NamespacedName]int64)
-	}
 	b := ctrl.NewControllerManagedBy(mgr).
 		For(&provisioningv1.DPUCluster{}).
 		Watches(&operatorv1.DPFOperatorConfig{},
@@ -217,33 +195,4 @@ func (r *DPUClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		b.WatchesRawSource(w.source)
 	}
 	return b.Complete(r)
-}
-
-func (r *DPUClusterReconciler) getCachedRV(dc *provisioningv1.DPUCluster) int64 {
-	r.rvCacheLock.RLock()
-	defer r.rvCacheLock.RUnlock()
-	return r.rvCache[cutil.GetNamespacedName(dc)]
-}
-
-func (r *DPUClusterReconciler) updateCachedRV(ctx context.Context, dc *provisioningv1.DPUCluster) {
-	r.rvCacheLock.Lock()
-	defer r.rvCacheLock.Unlock()
-	curRV, _ := strconv.ParseInt(dc.GetResourceVersion(), 10, 64)
-	if curRV == 0 {
-		return
-	}
-	cached, ok := r.rvCache[cutil.GetNamespacedName(dc)]
-	if !ok || (cached < curRV) {
-		r.rvCache[cutil.GetNamespacedName(dc)] = curRV
-		log.FromContext(ctx).V(3).Info(fmt.Sprintf("update cached RV to %d", curRV))
-	}
-}
-
-func (r *DPUClusterReconciler) deleteCachedRV(ctx context.Context, nn types.NamespacedName) {
-	r.rvCacheLock.Lock()
-	defer r.rvCacheLock.Unlock()
-	if cached, ok := r.rvCache[nn]; ok {
-		delete(r.rvCache, nn)
-		log.FromContext(ctx).V(3).Info(fmt.Sprintf("delete cached RV %d", cached))
-	}
 }
