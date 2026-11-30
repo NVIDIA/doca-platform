@@ -48,3 +48,31 @@ var _ = Describe("DPU Agent Identity", func() {
 		})
 	})
 })
+
+var _ = Describe("Host Agent Identity", func() {
+	Describe("HostAgentUsername", func() {
+		It("formats the username with the host agent prefix", func() {
+			Expect(HostAgentUsername("worker-01")).To(Equal("dpf:host-agent:worker-01"))
+		})
+	})
+
+	Describe("NodeNameFromHostAgentUsername", func() {
+		It("extracts the node name from a valid username", func() {
+			name, ok := NodeNameFromHostAgentUsername("dpf:host-agent:worker-01")
+			Expect(ok).To(BeTrue())
+			Expect(name).To(Equal("worker-01"))
+		})
+
+		It("returns false when the prefix is missing", func() {
+			name, ok := NodeNameFromHostAgentUsername("system:node:worker-01")
+			Expect(ok).To(BeFalse())
+			Expect(name).To(BeEmpty())
+		})
+
+		It("returns false when the username has no suffix", func() {
+			name, ok := NodeNameFromHostAgentUsername("dpf:host-agent:")
+			Expect(ok).To(BeFalse())
+			Expect(name).To(BeEmpty())
+		})
+	})
+})

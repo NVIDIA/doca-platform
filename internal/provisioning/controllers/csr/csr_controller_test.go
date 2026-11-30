@@ -35,6 +35,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
@@ -175,12 +176,100 @@ var _ = Describe("CSR Controller", func() {
 			expectValidationErrorContains(reconciler.validateDPUAgentCSR(ctx, csr), "DPU "+hostutil.DPFNamespace+"/dpu-01 not found")
 		})
 	})
+
+	Describe("validateHostAgentCSR", func() {
+		reconciler := &CSRReconciler{}
+
+		It("accepts valid host agent CSR", func() {
+			csr := newTestCSR(testCSRSpec{
+				commonName:   providentity.HostAgentUsername("worker-01"),
+				organization: []string{providentity.HostAgentOrganization},
+				signerName:   certmanager.KubeAPIServerClientSignerName,
+			})
+
+			Expect(reconciler.validateHostAgentCSR(ctx, csr)).To(Succeed())
+		})
+
+		It("reports an error for unsupported signer", func() {
+			csr := newTestCSR(testCSRSpec{
+				commonName:   providentity.HostAgentUsername("worker-01"),
+				organization: []string{providentity.HostAgentOrganization},
+				signerName:   certmanager.KubeletServingSignerName,
+			})
+
+			expectValidationErrorContains(reconciler.validateHostAgentCSR(ctx, csr), "unsupported signer")
+		})
+
+		It("reports an error for invalid CSR payload", func() {
+			csr := newTestCSR(testCSRSpec{
+				commonName:   providentity.HostAgentUsername("worker-01"),
+				organization: []string{providentity.HostAgentOrganization},
+				signerName:   certmanager.KubeAPIServerClientSignerName,
+			})
+			csr.Spec.Request = []byte("not a pem")
+
+			expectValidationErrorContains(reconciler.validateHostAgentCSR(ctx, csr), "invalid CSR PEM payload")
+		})
+
+		DescribeTable("reports an error for a common name other than the host agent identity",
+			func(commonName string) {
+				csr := newTestCSR(testCSRSpec{
+					commonName:   commonName,
+					organization: []string{providentity.HostAgentOrganization},
+					signerName:   certmanager.KubeAPIServerClientSignerName,
+				})
+
+				expectValidationErrorContains(reconciler.validateHostAgentCSR(ctx, csr), "must match dpf:host-agent:{node-name}")
+			},
+			Entry("kube-controller-manager", "system:kube-controller-manager"),
+			Entry("node identity", "system:node:worker-01"),
+			Entry("cluster admin user", "kubernetes-admin"),
+			Entry("empty node name", "dpf:host-agent:"),
+			Entry("empty common name", ""),
+		)
+
+		DescribeTable("reports an error for organizations other than the host agent group",
+			func(organization []string) {
+				csr := newTestCSR(testCSRSpec{
+					commonName:   providentity.HostAgentUsername("worker-01"),
+					organization: organization,
+					signerName:   certmanager.KubeAPIServerClientSignerName,
+				})
+
+				expectValidationErrorContains(reconciler.validateHostAgentCSR(ctx, csr), "organization must be")
+			},
+			Entry("system:masters", []string{"system:masters"}),
+			Entry("kubeadm cluster admins", []string{"kubeadm:cluster-admins"}),
+			Entry("system:nodes", []string{"system:nodes"}),
+			Entry("dpu agents", []string{providentity.DPUAgentOrganization}),
+			Entry("host agent plus a privileged group", []string{providentity.HostAgentOrganization, "system:masters"}),
+			Entry("no organization", nil),
+		)
+	})
+
+	Describe("Reconcile", func() {
+		It("leaves a forged host agent CSR pending", func() {
+			csr := newTestCSR(testCSRSpec{
+				commonName:   providentity.HostAgentUsername("worker-01"),
+				organization: []string{"kubeadm:cluster-admins"},
+				signerName:   certmanager.KubeAPIServerClientSignerName,
+				groups:       []string{hostAgentBootstrapGroup, "system:authenticated"},
+			})
+			// ClientSet is nil: reaching the approval call would panic.
+			reconciler := &CSRReconciler{RuntimeClient: newFakeRuntimeClient(csr)}
+
+			result, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(csr)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result).To(Equal(ctrl.Result{}))
+		})
+	})
 })
 
 type testCSRSpec struct {
 	commonName   string
 	organization []string
 	signerName   string
+	groups       []string
 }
 
 func newTestCSR(spec testCSRSpec) *certmanager.CertificateSigningRequest {
@@ -202,6 +291,7 @@ func newTestCSR(spec testCSRSpec) *certmanager.CertificateSigningRequest {
 		Spec: certmanager.CertificateSigningRequestSpec{
 			Request:    pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: requestDER}),
 			SignerName: spec.signerName,
+			Groups:     spec.groups,
 		},
 	}
 }
@@ -209,6 +299,7 @@ func newTestCSR(spec testCSRSpec) *certmanager.CertificateSigningRequest {
 func newFakeRuntimeClient(objects ...client.Object) client.Client {
 	scheme := runtime.NewScheme()
 	Expect(provisioningv1.AddToScheme(scheme)).To(Succeed())
+	Expect(certmanager.AddToScheme(scheme)).To(Succeed())
 
 	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build()
 }

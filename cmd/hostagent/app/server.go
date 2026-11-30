@@ -21,13 +21,13 @@ package app
 import (
 	"context"
 	"crypto/tls"
-	"fmt"
 	"strings"
 	"time"
 
 	"github.com/nvidia/doca-platform/cmd/hostagent/options"
 	provcertificate "github.com/nvidia/doca-platform/internal/provisioning/utils/certificate"
 	"github.com/nvidia/doca-platform/internal/provisioning/utils/certificate/bootstrap"
+	providentity "github.com/nvidia/doca-platform/internal/provisioning/utils/certificate/identity"
 
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -150,7 +150,7 @@ func buildClientCertificateManager(certConfig, clientConfig *restclient.Config, 
 		clientConfig.KeyFile,
 		newClientsetFn,
 		"host-agent-client",
-		fmt.Sprintf("dpf:host-agent:%s", nodeName),
-		[]string{"dpf:host-agent"},
+		providentity.HostAgentUsername(string(nodeName)),
+		[]string{providentity.HostAgentOrganization},
 	)
 }

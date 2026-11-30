@@ -97,6 +97,13 @@ func (r *CSRReconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl
 		}
 		approvalReason = dpuAgentApprovedReason
 		approvalLogMessage = "DPU agent CSR approved"
+	} else if err := r.validateHostAgentCSR(ctx, csr); err != nil {
+		var validationErr *csrValidationError
+		if errors.As(err, &validationErr) {
+			log.Info("Host agent CSR validation failed, leaving pending", "name", csr.Name, "error", validationErr.Error())
+			return ctrl.Result{}, nil
+		}
+		return ctrl.Result{}, err
 	}
 
 	if err := r.updateApprovalCondition(ctx, csr, certmanager.CertificateApproved, approvalReason, "approved by controller"); err != nil {
@@ -182,6 +189,37 @@ func (r *CSRReconciler) validateDPUAgentCSR(ctx context.Context, csr *certmanage
 		return fmt.Errorf("getting DPU %s/%s: %w", hostutil.DPFNamespace, dpuName, err)
 	}
 
+	return nil
+}
+
+// validateHostAgentCSR only accepts the exact identity the host agent requests, so a
+// bootstrap token holder cannot obtain a certificate for any other user or group.
+// The node is not looked up: the host agent creates its DPUNode only after it has
+// obtained this certificate.
+func (*CSRReconciler) validateHostAgentCSR(_ context.Context, csr *certmanager.CertificateSigningRequest) error {
+	if csr.Spec.SignerName != certmanager.KubeAPIServerClientSignerName {
+		return newCSRValidationError("unsupported signer %q", csr.Spec.SignerName)
+	}
+
+	block, _ := pem.Decode(csr.Spec.Request)
+	if block == nil {
+		return newCSRValidationError("invalid CSR PEM payload")
+	}
+
+	request, err := x509.ParseCertificateRequest(block.Bytes)
+	if err != nil {
+		return newCSRValidationError("parsing CSR request: %v", err)
+	}
+	if err := request.CheckSignature(); err != nil {
+		return newCSRValidationError("invalid CSR signature: %v", err)
+	}
+
+	if _, ok := providentity.NodeNameFromHostAgentUsername(request.Subject.CommonName); !ok {
+		return newCSRValidationError("common name %q must match %s", request.Subject.CommonName, providentity.HostAgentUsername("{node-name}"))
+	}
+	if len(request.Subject.Organization) != 1 || request.Subject.Organization[0] != providentity.HostAgentOrganization {
+		return newCSRValidationError("organization must be %q", providentity.HostAgentOrganization)
+	}
 	return nil
 }
 
