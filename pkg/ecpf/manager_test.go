@@ -243,7 +243,7 @@ var _ = Describe("ECPF Manager tests", func() {
 			Expect(err).To(MatchError(ContainSubstring("no ECPF candidates found")))
 		})
 
-		It("returns an error when no representor is found on any candidate", func() {
+		It("returns an error when the representor lookup fails on every candidate", func() {
 			mockNH.EXPECT().GetPfRepresentorFromPortParams(gomock.Any()).Return("", errTest).Times(2)
 
 			_, err := em.GetRepresentorForPFServiceInterface(&dpuservicev1.PF{
@@ -252,7 +252,23 @@ var _ = Describe("ECPF Manager tests", func() {
 					Type: dpuservicev1.NICSelectorTypeDPU,
 				},
 			})
-			Expect(err).To(MatchError(ContainSubstring("no representor found on ECPF candidates")))
+			Expect(err).To(MatchError(ContainSubstring("failed to look up representor on ECPF candidates")))
+			Expect(err).To(MatchError(ContainSubstring("0000:03:00.0,0000:04:00.0")))
+		})
+
+		It("returns ErrRepresentorNotFound when the PF representor does not exist on any candidate", func() {
+			mockNH.EXPECT().
+				GetPfRepresentorFromPortParams(gomock.Any()).
+				Return("", fmt.Errorf("lookup: %w", sriovnet.ErrRepresentorNotFound)).
+				Times(2)
+
+			_, err := em.GetRepresentorForPFServiceInterface(&dpuservicev1.PF{
+				ID: 1,
+				NICSelector: &dpuservicev1.NICSelectorSpec{
+					Type: dpuservicev1.NICSelectorTypeDPU,
+				},
+			})
+			Expect(err).To(MatchError(ErrRepresentorNotFound))
 			Expect(err).To(MatchError(ContainSubstring("0000:03:00.0,0000:04:00.0")))
 		})
 
@@ -344,7 +360,63 @@ var _ = Describe("ECPF Manager tests", func() {
 					Type: dpuservicev1.NICSelectorTypeDPU,
 				},
 			})
+			Expect(err).To(MatchError(ContainSubstring("failed to look up representor on ECPF candidates")))
+			Expect(err).NotTo(MatchError(ErrRepresentorNotFound), "a failed lookup must not look like a missing representor")
+		})
+
+		It("returns ErrRepresentorNotFound when the VF representor does not exist", func() {
+			mockNH.EXPECT().
+				GetVfRepresentorFromPortParams(gomock.Any(), gomock.Any()).
+				Return("", fmt.Errorf("lookup: %w", sriovnet.ErrRepresentorNotFound))
+
+			_, err := em.GetRepresentorForVFServiceInterface(&dpuservicev1.VF{
+				VFID: 1,
+				PFID: 1,
+				NICSelector: &dpuservicev1.NICSelectorSpec{
+					Type: dpuservicev1.NICSelectorTypeDPU,
+				},
+			})
+			Expect(err).To(MatchError(ErrRepresentorNotFound))
 			Expect(err).To(MatchError(ContainSubstring("no representor found on ECPF candidates")))
+			Expect(err).To(MatchError(ContainSubstring("errors: failed to get representor for ECPF")))
+		})
+
+		It("returns ErrRepresentorNotFound when the devlink port of the VF has no netdevice yet", func() {
+			// The text of the error that sriovnet returns for a devlink port without a netdevice.
+			mockNH.EXPECT().
+				GetVfRepresentorFromPortParams(gomock.Any(), gomock.Any()).
+				Return("", errors.New("unexpected result from netlink. devlink port of type 2 has no netdevice name. pci/0000:03:00.0/131073"))
+
+			_, err := em.GetRepresentorForVFServiceInterface(&dpuservicev1.VF{
+				VFID: 1,
+				PFID: 1,
+				NICSelector: &dpuservicev1.NICSelectorSpec{
+					Type: dpuservicev1.NICSelectorTypeDPU,
+				},
+			})
+			Expect(err).To(MatchError(ErrRepresentorNotFound))
+			Expect(err).To(MatchError(ContainSubstring("has no netdevice name")))
+		})
+
+		It("does not return ErrRepresentorNotFound when the lookup fails on one of the ECPF candidates", func() {
+			em.ecpfs = append(em.ecpfs, ecpfEntry{address: "0000:04:00.0", isDPU: true})
+			mockNH.EXPECT().
+				GetVfRepresentorFromPortParams(gomock.Any(), gomock.Any()).
+				Return("", fmt.Errorf("lookup: %w", sriovnet.ErrRepresentorNotFound))
+			mockNH.EXPECT().
+				GetVfRepresentorFromPortParams(gomock.Any(), gomock.Any()).
+				Return("", errTest)
+
+			_, err := em.GetRepresentorForVFServiceInterface(&dpuservicev1.VF{
+				VFID: 1,
+				PFID: 1,
+				NICSelector: &dpuservicev1.NICSelectorSpec{
+					Type: dpuservicev1.NICSelectorTypeDPU,
+				},
+			})
+			Expect(err).To(HaveOccurred())
+			Expect(err).NotTo(MatchError(ErrRepresentorNotFound))
+			Expect(err).NotTo(MatchError(sriovnet.ErrRepresentorNotFound), "the errors of the candidates must not be wrapped")
 		})
 	})
 })

@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	dpuservicev1 "github.com/nvidia/doca-platform/api/dpuservice/v1alpha1"
@@ -40,7 +41,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 )
 
-const NodeServiceInterfacesController = "nodeserviceinterfacescontroller"
+const (
+	NodeServiceInterfacesController = "nodeserviceinterfacescontroller"
+
+	// localControllerNumber is the controller number of the DPU itself. A VF with this controller number is a VF
+	// of the DPU, any other controller number selects a VF of the host.
+	localControllerNumber = 0
+)
 
 // NodeServiceInterfacesReconciler reconciles SFC-owned NodeServiceInterfaces objects.
 type NodeServiceInterfacesReconciler struct {
@@ -142,7 +149,14 @@ func (r *NodeServiceInterfacesReconciler) reconcileEntry(ctx context.Context, ns
 
 	if err := addInterfacesToOvsTraced(ctx, r.OVS, r.ECPFManager, entry, entry.Name, nsi.IsEntryReady(entry)); err != nil {
 		log.Error(err, "failed to reconcile interface", "entry", entry.Name)
-		conditions.AddFalse(condView, conditions.TypeReady, conditions.ReasonError, conditions.ConditionMessage(fmt.Sprintf("Error occurred: %v", err)))
+		message := conditions.ConditionMessage(fmt.Sprintf("Error occurred: %v", err))
+		if isHostVFMissing(entry, err) {
+			// The lookup error lists every ECPF candidate. It is logged above. The status tells what is missing
+			// and when it appears instead, in the entry and in the conditions of the NodeServiceInterfaces.
+			message = conditions.ConditionMessage(hostVFMissingMessage(entry.GetVF()))
+			err = fmt.Errorf("entry %s: %s", entry.Name, message)
+		}
+		conditions.AddFalse(condView, conditions.TypeReady, conditions.ReasonError, message)
 		entryStatus.SetObservedSpecHash(entry)
 		return err
 	}
@@ -247,4 +261,29 @@ func (r *NodeServiceInterfacesReconciler) SetupWithManager(mgr ctrl.Manager) err
 			builder.WithPredicates(nsiPredicate),
 		).
 		Complete(r)
+}
+
+// isHostInterface reports whether entry depends on the host, which is the case for a host VF.
+// Only a VF of the host is created later, by the host. A VF of the DPU itself is created by the DPF agent
+// at the end of the provisioning and at every reboot.
+func isHostInterface(entry *dpuservicev1.InterfaceEntry) bool {
+	if entry.GetInterfaceType() != dpuservicev1.InterfaceTypeVF {
+		return false
+	}
+	vf := entry.GetVF()
+	return vf != nil && vf.NICSelector.GetControllerNumber() != localControllerNumber
+}
+
+// hostVFMissingMessage returns the message of the Ready condition of a host VF entry whose representor does not
+// exist yet. It names the VF, because a wrong pfID, vfID or controllerNumber looks the same as a VF that the
+// host has not created yet.
+func hostVFMissingMessage(vf *dpuservicev1.VF) string {
+	return fmt.Sprintf("The VF representor (controller %d, PF %d, VF %d) does not exist on the DPU yet. It appears once the VF is created on the host.",
+		vf.NICSelector.GetControllerNumber(), vf.PFID, vf.VFID)
+}
+
+// isHostVFMissing reports whether err means that the representor of a host VF entry does not exist yet.
+// For every other entry a missing representor is an error.
+func isHostVFMissing(entry *dpuservicev1.InterfaceEntry, err error) bool {
+	return isHostInterface(entry) && errors.Is(err, ecpf.ErrRepresentorNotFound)
 }

@@ -24,6 +24,7 @@ import (
 	dpuservicev1 "github.com/nvidia/doca-platform/api/dpuservice/v1alpha1"
 	"github.com/nvidia/doca-platform/internal/utils"
 	"github.com/nvidia/doca-platform/pkg/conditions"
+	"github.com/nvidia/doca-platform/pkg/ecpf"
 	ecpfMock "github.com/nvidia/doca-platform/pkg/ecpf/mock"
 	"github.com/nvidia/doca-platform/pkg/ovsutils"
 	testutils "github.com/nvidia/doca-platform/test/utils"
@@ -34,6 +35,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -243,6 +245,136 @@ var _ = Describe("node service interfaces controller", func() {
 					ovsMock.EXPECT().SetIfaceExternalIDs(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 				}, true),
 		)
+	})
+
+	Context("reconcile a VF entry whose representor does not exist yet", func() {
+		vfEntry := func() dpuservicev1.InterfaceEntry {
+			return dpuservicev1.InterfaceEntry{
+				Name:          ns.Name + "_vf-entry",
+				InterfaceType: dpuservicev1.InterfaceTypeVF,
+				VF: &dpuservicev1.VF{
+					PFID: 0,
+					VFID: 3,
+				},
+			}
+		}
+		errMissing := fmt.Errorf("%w on ECPF candidates: 0000:03:00.0", ecpf.ErrRepresentorNotFound)
+
+		reconcileEntry := func(entry dpuservicev1.InterfaceEntry) (*dpuservicev1.NodeServiceInterfaces, ctrl.Result) {
+			nsi := newNSI(entry)
+			controllerutil.AddFinalizer(nsi, dpuservicev1.NodeServiceInterfacesFinalizer)
+			Expect(testClient.Create(ctx, nsi)).To(Succeed())
+			cleanupObjects = append(cleanupObjects, nsi)
+
+			result, err := nsir.Reconcile(ctx, reconcileReq(nsi))
+			Expect(err).To(Succeed())
+			Expect(testClient.Get(ctx, client.ObjectKeyFromObject(nsi), nsi)).To(Succeed())
+			return nsi, result
+		}
+
+		It("reports an error with a message that explains the missing host VF and keeps re-checking", func() {
+			entry := vfEntry()
+			ecpfManagerMock.EXPECT().GetRepresentorForVFServiceInterface(gomock.Any()).Return("", errMissing)
+
+			nsi, result := reconcileEntry(entry)
+			Expect(result.RequeueAfter).To(Equal(RequeueIntervalError))
+
+			storedEntry := findSpecEntry(nsi, entry.Name)
+			Expect(nsi.IsEntryReady(storedEntry)).To(BeFalse())
+			Expect(conditions.Get(nsi.GetEntryStatus(entry.Name), conditions.TypeReady)).To(And(
+				HaveField("Status", metav1.ConditionFalse),
+				HaveField("Reason", string(conditions.ReasonError)),
+				HaveField("Message", hostVFMissingMessage(entry.VF)),
+			))
+			// The condition of the NodeServiceInterfaces shows the same message, not the lookup error.
+			Expect(conditions.Get(nsi, dpuservicev1.NodeServiceInterfacesReconciled)).To(And(
+				HaveField("Status", metav1.ConditionFalse),
+				HaveField("Reason", string(conditions.ReasonError)),
+				HaveField("Message", ContainSubstring("entry "+entry.Name+": "+hostVFMissingMessage(entry.VF))),
+				HaveField("Message", Not(ContainSubstring("no representor found"))),
+			))
+		})
+
+		It("connects the VF and sets Ready once the representor exists", func() {
+			entry := vfEntry()
+			ecpfManagerMock.EXPECT().GetRepresentorForVFServiceInterface(gomock.Any()).Return("", errMissing)
+			nsi, _ := reconcileEntry(entry)
+
+			ecpfManagerMock.EXPECT().GetRepresentorForVFServiceInterface(gomock.Any()).Return("pf0vf3", nil)
+			ovsMock.EXPECT().AddPort(gomock.Any(), gomock.Any()).Return(nil)
+			ovsMock.EXPECT().SetIfaceExternalIDs(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+			ovsMock.EXPECT().SetPortExternalIDs(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+			result, err := nsir.Reconcile(ctx, reconcileReq(nsi))
+			Expect(err).To(Succeed())
+			Expect(result.RequeueAfter).To(Equal(RequeueIntervalSuccess))
+
+			Expect(testClient.Get(ctx, client.ObjectKeyFromObject(nsi), nsi)).To(Succeed())
+			storedEntry := findSpecEntry(nsi, entry.Name)
+			Expect(nsi.IsEntryReady(storedEntry)).To(BeTrue())
+			Expect(conditions.Get(nsi.GetEntryStatus(entry.Name), conditions.TypeReady)).To(And(
+				HaveField("Status", metav1.ConditionTrue),
+				HaveField("Reason", string(conditions.ReasonSuccess)),
+				HaveField("Message", BeEmpty()),
+			))
+			Expect(conditions.IsTrue(nsi, dpuservicev1.NodeServiceInterfacesReconciled)).To(BeTrue())
+		})
+
+		It("reports the error itself when the representor lookup fails", func() {
+			entry := vfEntry()
+			ecpfManagerMock.EXPECT().GetRepresentorForVFServiceInterface(gomock.Any()).Return("", errors.New("devlink failed"))
+
+			nsi, _ := reconcileEntry(entry)
+			Expect(conditions.Get(nsi.GetEntryStatus(entry.Name), conditions.TypeReady)).To(And(
+				HaveField("Reason", string(conditions.ReasonError)),
+				HaveField("Message", ContainSubstring("devlink failed")),
+			))
+			Expect(conditions.Get(nsi, dpuservicev1.NodeServiceInterfacesReconciled)).To(
+				HaveField("Reason", string(conditions.ReasonError)))
+		})
+
+		It("reports the error itself for a PF entry, which does not depend on the host", func() {
+			entry := pfEntry()
+			ecpfManagerMock.EXPECT().GetRepresentorForPFServiceInterface(gomock.Any()).Return("", errMissing)
+
+			nsi, _ := reconcileEntry(entry)
+			Expect(conditions.Get(nsi.GetEntryStatus(entry.Name), conditions.TypeReady)).To(And(
+				HaveField("Reason", string(conditions.ReasonError)),
+				HaveField("Message", ContainSubstring("no representor found")),
+			))
+		})
+
+		It("reports the error itself for a VF of the DPU itself, which the host does not create", func() {
+			entry := vfEntry()
+			entry.VF.NICSelector = &dpuservicev1.NICSelectorSpec{
+				Type:             dpuservicev1.NICSelectorTypeDPU,
+				ControllerNumber: ptr.To[int32](0),
+			}
+			ecpfManagerMock.EXPECT().GetRepresentorForVFServiceInterface(gomock.Any()).Return("", errMissing)
+
+			nsi, _ := reconcileEntry(entry)
+			Expect(conditions.Get(nsi.GetEntryStatus(entry.Name), conditions.TypeReady)).To(And(
+				HaveField("Reason", string(conditions.ReasonError)),
+				HaveField("Message", ContainSubstring("no representor found")),
+			))
+			Expect(conditions.Get(nsi, dpuservicev1.NodeServiceInterfacesReconciled)).To(
+				HaveField("Reason", string(conditions.ReasonError)))
+		})
+
+		It("explains the missing host VF for a host VF with an explicit controller number", func() {
+			entry := vfEntry()
+			entry.VF.NICSelector = &dpuservicev1.NICSelectorSpec{
+				Type:             dpuservicev1.NICSelectorTypeDPU,
+				ControllerNumber: ptr.To[int32](2),
+			}
+			ecpfManagerMock.EXPECT().GetRepresentorForVFServiceInterface(gomock.Any()).Return("", errMissing)
+
+			nsi, _ := reconcileEntry(entry)
+			Expect(conditions.Get(nsi.GetEntryStatus(entry.Name), conditions.TypeReady)).To(And(
+				HaveField("Reason", string(conditions.ReasonError)),
+				HaveField("Message", "The VF representor (controller 2, PF 0, VF 3) does not exist on the DPU yet. It appears once the VF is created on the host."),
+			))
+		})
+
 	})
 
 	Context("reconcile terminating entry", func() {

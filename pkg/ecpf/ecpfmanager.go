@@ -18,7 +18,15 @@ limitations under the License.
 
 package ecpf
 
-import dpuservicev1 "github.com/nvidia/doca-platform/api/dpuservice/v1alpha1"
+import (
+	"errors"
+
+	dpuservicev1 "github.com/nvidia/doca-platform/api/dpuservice/v1alpha1"
+)
+
+// ErrRepresentorNotFound is returned when the lookup itself worked, but no ECPF candidate has the requested
+// representor. For a VF this is the case as long as the VF was not created on the host.
+var ErrRepresentorNotFound = errors.New("no representor found")
 
 // ECPFManager is an interface for managing ECPF representors.
 type ECPFManager interface {

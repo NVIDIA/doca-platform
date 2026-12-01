@@ -186,7 +186,15 @@ func (em *ecpfManager) getRepresentorForEachECPF(nicSelector *dpuservicev1.NICSe
 
 	// return representor only if one found
 	if len(representors) == 0 {
-		return "", fmt.Errorf("no representor found on ECPF candidates: %s errors: %w", ecpfEntries(candidateECPFs).String(), errors.Join(errs...))
+		if allRepresentorNotFound(errs) {
+			// Every ECPF candidate was queried and none has the representor. The message is the same as
+			// before ErrRepresentorNotFound existed.
+			return "", fmt.Errorf("%w on ECPF candidates: %s errors: %w", ErrRepresentorNotFound, ecpfEntries(candidateECPFs).String(), errors.Join(errs...))
+		}
+		// The lookup itself failed on at least one ECPF candidate, so it is not known whether the representor exists.
+		// The errors of the candidates are not wrapped: one of them can be sriovnet.ErrRepresentorNotFound, and a
+		// failed lookup must not match it.
+		return "", fmt.Errorf("failed to look up representor on ECPF candidates: %s errors: %v", ecpfEntries(candidateECPFs).String(), errors.Join(errs...))
 	}
 	if len(representors) > 1 {
 		return "", fmt.Errorf("multiple representors found for ECPF candidates. ECPFs: %s representors: %s errors: %w",
@@ -194,6 +202,28 @@ func (em *ecpfManager) getRepresentorForEachECPF(nicSelector *dpuservicev1.NICSe
 	}
 
 	return representors[0], nil
+}
+
+// allRepresentorNotFound reports whether every error says that the representor does not exist. Any other
+// error, for example a failed devlink query, means that the lookup itself failed.
+func allRepresentorNotFound(errs []error) bool {
+	for _, err := range errs {
+		if !isRepresentorNotFound(err) {
+			return false
+		}
+	}
+	return len(errs) > 0
+}
+
+// devlinkPortWithoutNetdevice is the part of the sriovnet error for a devlink port that has no netdevice.
+// sriovnet has no sentinel error for it, so it is matched by its text.
+const devlinkPortWithoutNetdevice = "has no netdevice name"
+
+// isRepresentorNotFound reports whether err says that the representor does not exist. This is also the case
+// for a devlink port without a netdevice: while a VF is created, its devlink port exists before its
+// representor netdevice does.
+func isRepresentorNotFound(err error) bool {
+	return errors.Is(err, sriovnet.ErrRepresentorNotFound) || strings.Contains(err.Error(), devlinkPortWithoutNetdevice)
 }
 
 // getECPFCandidates returns the ECPF candidates that match the given NIC selector
