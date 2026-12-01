@@ -500,6 +500,24 @@ _Appears in:_
 | `security` _[SecurityStatus](#securitystatus)_ | Security records what the operator has rolled out for the<br />security-related components it manages. It is grouped the way<br />spec.security groups their configuration, so that what was asked for and<br />what is in effect are read at the same path. |  | Optional: \{\} <br /> |
 
 
+#### DPUAgentBootstrapCredential
+
+_Underlying type:_ _string_
+
+DPUAgentBootstrapCredential is the credential a DPU agent uses to request
+its first client certificate from the management cluster.
+
+
+
+_Appears in:_
+- [ProvisioningControllerConfiguration](#provisioningcontrollerconfiguration)
+
+| Field | Description |
+| --- | --- |
+| `BootstrapToken` | DPUAgentBootstrapCredentialBootstrapToken uses a kubeadm-style<br />bootstrap token.<br /> |
+| `ServiceAccountToken` | DPUAgentBootstrapCredentialServiceAccountToken uses a short-lived token<br />issued for a per-DPU ServiceAccount.<br /> |
+
+
 #### DPUClusterImagesConfiguration
 
 
@@ -1303,6 +1321,7 @@ _Appears in:_
 | `nodeEffectRemovalTimeout` _[Duration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.34/#duration-v1-meta)_ | NodeEffectRemovalTimeout is the maximum time allowed for the Node Effect<br />Removal phase. If the DPUNodeMaintenance CR still has requestors after<br />this timeout, the DPU will transition to an error state. When unset, the<br />provisioning controller defaults to 0s (timeout disabled). |  | Format: duration <br />Pattern: `^([0-9]+(h\|m\|s\|ms\|us\|µs\|ns))+$` <br />Type: string <br />Optional: \{\} <br /> |
 | `hostAgentDNSPolicy` _[DNSPolicy](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.34/#dnspolicy-v1-core)_ | HostAgentDNSPolicy sets the DNS policy for the hostagent pod. Valid<br />values are 'ClusterFirstWithHostNet', 'ClusterFirst', 'Default' or<br />'None'. Defaults to 'ClusterFirstWithHostNet'. |  | Enum: [ClusterFirstWithHostNet ClusterFirst Default None] <br />Optional: \{\} <br /> |
 | `bmcServerCertRenewBefore` _[Duration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.34/#duration-v1-meta)_ | BMCServerCertRenewBefore is how long before expiry DPF rotates the DPU<br />BMC mTLS server certificate. When unset, the provisioning controller<br />defaults to 720h (30 days). |  | Format: duration <br />Pattern: `^([0-9]+(h\|m\|s\|ms\|us\|µs\|ns))+$` <br />Type: string <br />Optional: \{\} <br /> |
+| `dpuAgentBootstrapCredential` _[DPUAgentBootstrapCredential](#dpuagentbootstrapcredential)_ | DPUAgentBootstrapCredential selects the credential the DPU agent uses to<br />request its first client certificate. Unset means BootstrapToken. Ignored<br />for DPUs in SPIFFE identity mode. See<br />docs/public/developer-guides/api/dpfoperatorconfig.md for the options,<br />lifecycle and security considerations. |  | Enum: [BootstrapToken ServiceAccountToken] <br />Optional: \{\} <br /> |
 
 
 #### ProvisioningInstallInterface

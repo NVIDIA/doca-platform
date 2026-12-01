@@ -232,6 +232,15 @@ type ProvisioningControllerConfiguration struct {
 	// +kubebuilder:validation:Format=duration
 	// +optional
 	BMCServerCertRenewBefore *metav1.Duration `json:"bmcServerCertRenewBefore,omitempty"`
+
+	// DPUAgentBootstrapCredential selects the credential the DPU agent uses to
+	// request its first client certificate. Unset means BootstrapToken. Ignored
+	// for DPUs in SPIFFE identity mode. See
+	// docs/public/developer-guides/api/dpfoperatorconfig.md for the options,
+	// lifecycle and security considerations.
+	// +kubebuilder:validation:Enum=BootstrapToken;ServiceAccountToken
+	// +optional
+	DPUAgentBootstrapCredential DPUAgentBootstrapCredential `json:"dpuAgentBootstrapCredential,omitempty"`
 }
 
 func (c *ProvisioningControllerConfiguration) Name() string {
@@ -260,6 +269,30 @@ func (c *ProvisioningControllerConfiguration) GetResources() map[ContainerName]*
 	return map[ContainerName]*corev1.ResourceRequirements{
 		ControllerManagerContainer: c.Controller.GetResource(),
 	}
+}
+
+// DPUAgentBootstrapCredential is the credential a DPU agent uses to request
+// its first client certificate from the management cluster.
+type DPUAgentBootstrapCredential string
+
+const (
+	// DPUAgentBootstrapCredentialBootstrapToken uses a kubeadm-style
+	// bootstrap token.
+	DPUAgentBootstrapCredentialBootstrapToken DPUAgentBootstrapCredential = "BootstrapToken"
+	// DPUAgentBootstrapCredentialServiceAccountToken uses a short-lived token
+	// issued for a per-DPU ServiceAccount.
+	DPUAgentBootstrapCredentialServiceAccountToken DPUAgentBootstrapCredential = "ServiceAccountToken"
+)
+
+// GetDPUAgentBootstrapCredential returns the configured DPU agent bootstrap
+// credential. An unset value, including on a nil configuration, means
+// BootstrapToken, so configs written before the field existed keep the
+// bootstrap-token behavior.
+func (c *ProvisioningControllerConfiguration) GetDPUAgentBootstrapCredential() DPUAgentBootstrapCredential {
+	if c == nil || c.DPUAgentBootstrapCredential == "" {
+		return DPUAgentBootstrapCredentialBootstrapToken
+	}
+	return c.DPUAgentBootstrapCredential
 }
 
 // ProvisioningInstallInterface is the interface used to install the BFB

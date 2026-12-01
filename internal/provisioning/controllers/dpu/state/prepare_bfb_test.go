@@ -18,9 +18,15 @@ package state_test
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	operatorv1 "github.com/nvidia/doca-platform/api/operator/v1alpha1"
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
@@ -28,11 +34,19 @@ import (
 	"github.com/nvidia/doca-platform/internal/provisioning/controllers/dpu/state"
 	dutil "github.com/nvidia/doca-platform/internal/provisioning/controllers/dpu/util"
 	cutil "github.com/nvidia/doca-platform/internal/provisioning/controllers/util"
+	hostutil "github.com/nvidia/doca-platform/internal/provisioning/hostagent/util"
+	providentity "github.com/nvidia/doca-platform/internal/provisioning/utils/certificate/identity"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	authenticationv1 "k8s.io/api/authentication/v1"
+	certificatesv1 "k8s.io/api/certificates/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -55,10 +69,12 @@ type mockDPUArtifactGenerator struct {
 	bf4    dutil.BF4Artifact
 	err    error
 	called string
+	got    dutil.DPUArtifactRequest
 }
 
 func (m *mockDPUArtifactGenerator) GenerateBF3(ctx context.Context, req dutil.DPUArtifactRequest) ([]byte, error) {
 	m.called = "bf3"
+	m.got = req
 	if m.err != nil {
 		return nil, m.err
 	}
@@ -67,6 +83,7 @@ func (m *mockDPUArtifactGenerator) GenerateBF3(ctx context.Context, req dutil.DP
 
 func (m *mockDPUArtifactGenerator) GenerateBF4(ctx context.Context, req dutil.DPUArtifactRequest) (dutil.BF4Artifact, error) {
 	m.called = "bf4"
+	m.got = req
 	if m.err != nil {
 		return dutil.BF4Artifact{}, m.err
 	}
@@ -548,6 +565,140 @@ var _ = Describe("DPU: PrepareBFB", func() {
 
 		_, err = os.Stat(status.BFCFGFile)
 		Expect(err).NotTo(HaveOccurred())
+	})
+
+	It("issues a ServiceAccount token when DPFOperatorConfig selects ServiceAccountToken", func() {
+		Expect(client.IgnoreAlreadyExists(k8sClient.Create(ctx, &rbacv1.ClusterRole{
+			ObjectMeta: metav1.ObjectMeta{Name: cutil.DefaultDPUAgentCSRClusterRole},
+			Rules: []rbacv1.PolicyRule{{
+				APIGroups: []string{"certificates.k8s.io"},
+				Resources: []string{"certificatesigningrequests"},
+				Verbs:     []string{"create", "get", "list", "watch"},
+			}},
+		}))).To(Succeed())
+		Expect(client.IgnoreAlreadyExists(k8sClient.Create(ctx, &corev1.Namespace{
+			ObjectMeta: metav1.ObjectMeta{Name: hostutil.DPFNamespace},
+		}))).To(Succeed())
+
+		node := nodeObj("node-sa-bootstrap")
+		createObject(node)
+
+		flavor := dpuFlavorObj("flavor-sa-bootstrap")
+		flavor.Namespace = hostutil.DPFNamespace
+		createObject(flavor)
+
+		cluster := dpuClusterObj("cluster-sa-bootstrap", string(provisioningv1.StaticCluster))
+		createObject(cluster)
+
+		dpuNode := dpuNodeObj("node-sa-bootstrap")
+		dpuNode.Namespace = hostutil.DPFNamespace
+		createObject(dpuNode)
+		nodePatch := client.MergeFrom(dpuNode.DeepCopy())
+		dpuNode.Status.KubeNodeRef = ptr.To(node.Name)
+		Expect(k8sClient.Status().Patch(ctx, dpuNode, nodePatch)).To(Succeed())
+
+		dpuDevice := dpuDeviceObj("device-sa-bootstrap")
+		dpuDevice.Namespace = hostutil.DPFNamespace
+		createObject(dpuDevice)
+
+		dpu := dpuObj("dpu-sa-bootstrap")
+		dpu.Namespace = hostutil.DPFNamespace
+		dpu.Spec.DPUFlavor = flavor.Name
+		dpu.Spec.Cluster = provisioningv1.K8sCluster{Name: cluster.Name, Namespace: cluster.Namespace}
+		dpu.Spec.DPUNodeName = dpuNode.Name
+		dpu.Spec.DPUDeviceName = dpuDevice.Name
+		dpu.Status.Phase = provisioningv1.DPUPrepareBFB
+
+		tempDir, err := os.MkdirTemp("", "bfb-sa-token")
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(func() { _ = os.RemoveAll(tempDir) })
+		originalBFBBaseDir := cutil.BFBBaseDir
+		cutil.BFBBaseDir = tempDir
+		DeferCleanup(func() { cutil.BFBBaseDir = originalBFBBaseDir })
+
+		artifacts := &mockDPUArtifactGenerator{bf3: []byte("bf.cfg")}
+		status, err := state.PrepareBFB(ctx, dpu, &dutil.ControllerContext{
+			Client:               k8sClient,
+			JoinCommandGenerator: &mockJoinCommandGenerator{},
+			DPUArtifactGenerator: artifacts,
+			Options: dutil.DPUOptions{
+				DPUInstallInterface: string(provisioningv1.InstallViaGNOI),
+			},
+			DPFOperatorConfig: &operatorv1.DPFOperatorConfig{
+				Spec: operatorv1.DPFOperatorConfigSpec{
+					ProvisioningController: &operatorv1.ProvisioningControllerConfiguration{
+						DPUAgentBootstrapCredential: operatorv1.DPUAgentBootstrapCredentialServiceAccountToken,
+					},
+				},
+			},
+		})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(status.Phase).To(Equal(provisioningv1.DPUOSInstalling))
+
+		saName := providentity.DPUAgentUsername(dpu.Name)
+		sa := &corev1.ServiceAccount{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: dpu.Namespace, Name: saName}, sa)).To(Succeed())
+		DeferCleanup(func() {
+			Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, sa))).To(Succeed())
+		})
+
+		crb := &rbacv1.ClusterRoleBinding{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: cutil.DPUAgentCSRClusterRoleBindingName(dpu.Name, dpu.Namespace)}, crb)).To(Succeed())
+		Expect(crb.RoleRef.Name).To(Equal(cutil.DefaultDPUAgentCSRClusterRole))
+		Expect(crb.Subjects).To(ConsistOf(rbacv1.Subject{
+			Kind:      rbacv1.ServiceAccountKind,
+			Name:      saName,
+			Namespace: dpu.Namespace,
+		}))
+
+		secrets := &corev1.SecretList{}
+		Expect(k8sClient.List(ctx, secrets, client.InNamespace("kube-system"), client.MatchingLabels{
+			cutil.LabelDPUName:      dpu.Name,
+			cutil.LabelDPUNamespace: dpu.Namespace,
+		})).To(Succeed())
+		Expect(secrets.Items).To(BeEmpty())
+
+		saUsername := "system:serviceaccount:" + dpu.Namespace + ":" + saName
+		Expect(artifacts.got.BootstrapToken).NotTo(BeEmpty())
+		saCfg := rest.AnonymousClientConfig(cfg)
+		saCfg.BearerToken = artifacts.got.BootstrapToken
+		cs, err := kubernetes.NewForConfig(saCfg)
+		Expect(err).NotTo(HaveOccurred())
+
+		review, err := cs.AuthenticationV1().SelfSubjectReviews().Create(ctx, &authenticationv1.SelfSubjectReview{}, metav1.CreateOptions{})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(review.Status.UserInfo.Username).To(Equal(saUsername))
+
+		key, err := rsa.GenerateKey(rand.Reader, 2048)
+		Expect(err).NotTo(HaveOccurred())
+		der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
+			Subject: pkix.Name{
+				CommonName:   saName,
+				Organization: []string{providentity.DPUAgentOrganization},
+			},
+		}, key)
+		Expect(err).NotTo(HaveOccurred())
+		csr, err := cs.CertificatesV1().CertificateSigningRequests().Create(ctx, &certificatesv1.CertificateSigningRequest{
+			ObjectMeta: metav1.ObjectMeta{GenerateName: "csr-"},
+			Spec: certificatesv1.CertificateSigningRequestSpec{
+				Request:    pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der}),
+				SignerName: certificatesv1.KubeAPIServerClientSignerName,
+				Usages:     []certificatesv1.KeyUsage{certificatesv1.UsageDigitalSignature, certificatesv1.UsageClientAuth},
+			},
+		}, metav1.CreateOptions{})
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(func() {
+			Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, csr))).To(Succeed())
+		})
+		Expect(csr.Spec.Username).To(Equal(saUsername))
+
+		Expect(cutil.DeleteDPUAgentBootstrapCredentials(ctx, k8sClient, dpu.Name, dpu.Namespace)).To(Succeed())
+		Eventually(func() bool {
+			_, err := cs.AuthenticationV1().SelfSubjectReviews().Create(ctx, &authenticationv1.SelfSubjectReview{}, metav1.CreateOptions{})
+			return apierrors.IsUnauthorized(err)
+		}).WithTimeout(30 * time.Second).WithPolling(500 * time.Millisecond).Should(BeTrue())
+		err = k8sClient.Get(ctx, client.ObjectKeyFromObject(crb), &rbacv1.ClusterRoleBinding{})
+		Expect(apierrors.IsNotFound(err)).To(BeTrue())
 	})
 
 	Describe("BlueField 4 ISO path", func() {

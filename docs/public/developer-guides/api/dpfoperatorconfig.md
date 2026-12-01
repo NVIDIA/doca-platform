@@ -366,6 +366,8 @@ spec:
 
 * `spec.provisioningController.nodeJoinTokenTTL`: Lifetime of the kubeadm bootstrap token created for a DPU node to join its DPUCluster. Long-running provisioning can exceed the token lifetime, causing kubeadm discovery to fail and leaving an otherwise provisioned DPU unable to join; raise this when provisioning routinely outlasts the token lifetime. The value must be greater than zero and is a duration string built from integer-and-unit segments (`h`, `m`, `s`, `ms`, `us`/`µs`, `ns`); fractional values such as `1.5h` are rejected (e.g. `3h`, `30m`).
 
+* `spec.provisioningController.dpuAgentBootstrapCredential`: Credential the DPU Agent uses to request its first client certificate from the management cluster. Valid values are `BootstrapToken` (default) and `ServiceAccountToken`. Ignored for DPUs in SPIFFE identity mode. See [DPU Agent Bootstrap Credential](#dpu-agent-bootstrap-credential) below.
+
 * `spec.provisioningController.hostAgentDNSPolicy`: DNS policy for the hostagent pod. Supported values are `ClusterFirstWithHostNet`, `ClusterFirst`, or `Default`. Defaults to `ClusterFirstWithHostNet`. Although the API accepts `None`, hostagent pod creation does not supply the `dnsConfig` required by Kubernetes, so that value cannot currently be used.
 
 * `spec.provisioningController.preInstallAgentRegistrationTimeout`: How long the `Initializing` phase waits for the in-band dpu-agent to set `preInstall.agentReported` on a DPU CR during initial provisioning or reprovisioning. When the timeout elapses, provisioning continues without agent-assisted pre-install for that cycle. The value is a duration string built from integer-and-unit segments (`h`, `m`, `s`, `ms`, `us`/`µs`, `ns`); fractional values such as `1.5h` are rejected (e.g. `30s`, `1m`).
@@ -428,6 +430,89 @@ spec:
         skipDPUNodeDiscovery: false
         discoveredDPUDeviceBMCFactoryResetPolicy: OnInitialization  # Set to Never for BMCs with a static IP address
 ```
+
+##### DPU Agent Bootstrap Credential
+
+This section explains how the DPU Agent gets its first client certificate from the management cluster, and how to
+choose between the two bootstrap credentials that `DPFOperatorConfig` supports.
+
+###### Overview
+
+When a DPU joins DPF, its DPU Agent needs a credential to request a client certificate from the
+management-cluster kube-apiserver. The credential is selected with
+`spec.provisioningController.dpuAgentBootstrapCredential`:
+
+* `BootstrapToken` (default): a kubeadm-style bootstrap token. This requires bootstrap-token
+  authentication to be enabled on the kube-apiserver.
+* `ServiceAccountToken`: a short-lived token issued for a per-DPU ServiceAccount. Use this on
+  clusters such as OpenShift that do not enable bootstrap-token authentication.
+
+An unset value means `BootstrapToken`.
+
+The setting is ignored for DPUs in SPIFFE identity mode. Those DPUs authenticate with a SPIRE-issued
+JWT-SVID instead; see [SPIFFE Workload Identity](../../advanced-configuration/spiffe-identity.md).
+
+###### Configuration
+
+```yaml
+apiVersion: operator.dpu.nvidia.com/v1alpha1
+kind: DPFOperatorConfig
+metadata:
+  name: dpfoperatorconfig
+  namespace: dpf-operator-system
+spec:
+  provisioningController:
+    dpuAgentBootstrapCredential: ServiceAccountToken
+```
+
+The provisioning controller reads the setting on each reconcile of a DPU in its `PrepareBFB` phase, so
+a change applies to DPUs that reach that phase afterwards. No controller restart is needed.
+
+###### ServiceAccountToken lifecycle
+
+With `ServiceAccountToken`, the provisioning controller does the following for each DPU during
+`PrepareBFB`:
+
+**1.** Creates a ServiceAccount named `da-<dpu-name>` in the DPU's namespace. Its owner is the DPUSet
+when the DPU belongs to one, otherwise the DPU.
+
+**2.** Requests a TokenRequest token for the ServiceAccount with a 4-hour lifetime. The API server must
+grant the full lifetime; a shorter token is refused so it is not embedded in the BFB.
+
+**3.** Creates a ClusterRoleBinding named `dpu-agent-csr-<dpu-namespace>.<dpu-name>`. It binds the
+ServiceAccount to the `dpf-provisioning-dpu-agent-csr-creator` ClusterRole, which allows creating
+CSRs. The binding is created only after a usable token exists, so a refused token never leaves a
+ServiceAccount that can create CSRs.
+
+**4.** Embeds the token in the DPU Agent's bootstrap kubeconfig.
+
+The DPU Agent uses the token to request its client certificate. The CSR approver accepts the request
+only if the ServiceAccount's namespace and name match the requested identity, and the token is not
+bound to a Pod or Node.
+
+Once the DPU joins its cluster, the controller deletes the ServiceAccount, its ClusterRoleBinding and
+any bootstrap-token Secrets for that DPU. This happens in the `DPUClusterReady` step, after the agent
+has its client certificate. Deleting the ServiceAccount invalidates its tokens.
+
+###### Security considerations
+
+With `ServiceAccountToken`, the per-DPU ServiceAccount exists in the DPU's namespace from `PrepareBFB`
+until the DPU joins its cluster. Anyone who can create Pods, ServiceAccount token Secrets or
+ServiceAccount tokens in that namespace can obtain a credential for it. Restrict those permissions in
+every namespace that holds DPUs.
+
+The provisioning controller's ClusterRole grants `serviceaccounts` and `serviceaccounts/token`
+cluster-wide, because DPUs can live in any namespace.
+
+###### Troubleshooting
+
+* Check that the ServiceAccount exists while the DPU is preparing:
+  `kubectl get sa da-<dpu-name> -n <dpu-namespace>`
+* Check the CSR for the DPU's agent identity. Its `spec.username` should be
+  `system:serviceaccount:<dpu-namespace>:da-<dpu-name>`:
+  `kubectl get csr`
+* After the DPU joins its cluster, the ServiceAccount and ClusterRoleBinding are removed by design.
+  Their absence on a `Ready` DPU is expected.
 
 ### Advanced Overrides
 

@@ -198,6 +198,31 @@ var _ = Describe("Operator API Validation", func() {
 			)
 		})
 
+		Context("Validate dpuAgentBootstrapCredential", func() {
+			DescribeTable("ProvisioningControllerConfiguration dpuAgentBootstrapCredential validation",
+				func(credential operatorv1.DPUAgentBootstrapCredential, expectError bool, errorMessage string) {
+					config := getMinimalDPFOperatorConfig(testNs.Name)
+					config.Spec.ProvisioningController.DPUAgentBootstrapCredential = credential
+					validateConfigCreation(config, expectError, errorMessage, &cleanupObjs)
+				},
+				Entry("valid - unset", operatorv1.DPUAgentBootstrapCredential(""), false, ""),
+				Entry("valid - BootstrapToken", operatorv1.DPUAgentBootstrapCredentialBootstrapToken, false, ""),
+				Entry("valid - ServiceAccountToken", operatorv1.DPUAgentBootstrapCredentialServiceAccountToken, false, ""),
+				Entry("invalid - unknown value", operatorv1.DPUAgentBootstrapCredential("Kubeconfig"), true, "Unsupported value"),
+			)
+
+			It("stores an unset credential unset, which means BootstrapToken", func() {
+				config := getMinimalDPFOperatorConfig(testNs.Name)
+				Expect(testClient.Create(ctx, config)).To(Succeed())
+				cleanupObjs = append(cleanupObjs, config)
+
+				got := &operatorv1.DPFOperatorConfig{}
+				Expect(testClient.Get(ctx, client.ObjectKeyFromObject(config), got)).To(Succeed())
+				Expect(got.Spec.ProvisioningController.DPUAgentBootstrapCredential).To(BeEmpty())
+				Expect(got.Spec.ProvisioningController.GetDPUAgentBootstrapCredential()).To(Equal(operatorv1.DPUAgentBootstrapCredentialBootstrapToken))
+			})
+		})
+
 		Context("Validate replicas configuration", func() {
 			DescribeTable("ProvisioningControllerConfiguration replicas validation",
 				func(replicas *int32, expectError bool, errorMessage string) {

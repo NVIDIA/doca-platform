@@ -21,6 +21,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"os"
 	"sort"
 	"time"
@@ -31,6 +32,7 @@ import (
 	"github.com/nvidia/doca-platform/internal/spire"
 	dpfutils "github.com/nvidia/doca-platform/internal/utils"
 
+	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -48,6 +50,10 @@ const (
 	ServiceAccountCAPath = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
 
 	bootstrapTokenExpiration = 4 * time.Hour
+	// tokenExpirationSkew is how far the API server's clock may lead this
+	// process before a token that was actually given the requested lifetime
+	// looks shorter than requested.
+	tokenExpirationSkew = time.Minute
 
 	LabelDPUName      = DPUProvisioningPrefix + "dpu-name"
 	LabelDPUNamespace = DPUProvisioningPrefix + "dpu-namespace"
@@ -56,6 +62,10 @@ const (
 	// for DPU agents. It must match the subject group in the ClusterRoleBinding
 	// deployed by the operator (config/provisioning/rbac/dpuagent_bootstrap.yaml).
 	DPUAgentBootstrapGroup = "system:bootstrappers:dpf:dpu-agent"
+
+	// DefaultDPUAgentCSRClusterRole is the deployed name of the ClusterRole that lets a DPU agent
+	// create its CSR; the kustomize namePrefix adds "dpf-provisioning-" to dpu-agent-csr-creator.
+	DefaultDPUAgentCSRClusterRole = "dpf-provisioning-dpu-agent-csr-creator"
 )
 
 // CreateDPUAgentRole creates or updates a per-DPU Role that restricts the DPU
@@ -460,9 +470,148 @@ func CreateDPUAgentBootstrapToken(ctx context.Context, client crclient.Client, d
 	return fmt.Sprintf("%s.%s", tokenID, tokenSecret), nil
 }
 
-// DeleteDPUAgentBootstrapTokens deletes all bootstrap token secrets in
+// DPUAgentCSRClusterRoleBindingName returns the name of the per-DPU ClusterRoleBinding that lets
+// the DPU agent's bootstrap ServiceAccount create CSRs. It includes the namespace because DPU names
+// are only unique per namespace. A namespace cannot contain a dot, so the dot separator keeps
+// distinct namespace and name pairs distinct.
+func DPUAgentCSRClusterRoleBindingName(dpuName, dpuNamespace string) string {
+	return fmt.Sprintf("dpu-agent-csr-%s.%s", dpuNamespace, dpuName)
+}
+
+// CreateDPUAgentServiceAccountToken ensures the per-DPU ServiceAccount da-<dpu> in the DPU's
+// namespace, mints a new token for it, and only then ensures its ClusterRoleBinding to
+// DefaultDPUAgentCSRClusterRole. Every call mints a new token. The API server must grant the full
+// bootstrapTokenExpiration; a shorter token is refused so it is not embedded in the BFB, and the
+// ServiceAccount is left unbound so it cannot create CSRs for a DPU that cannot be provisioned.
+func CreateDPUAgentServiceAccountToken(ctx context.Context, client crclient.Client, dpu *provisioningv1.DPU) (string, error) {
+	saName := providentity.DPUAgentUsername(dpu.Name)
+	dpuLabels := map[string]string{
+		LabelDPUName:      dpu.Name,
+		LabelDPUNamespace: dpu.Namespace,
+	}
+
+	ownerDPUSet, err := getDPUSetOwnerForAgentRBAC(ctx, client, dpu)
+	if err != nil {
+		return "", fmt.Errorf("resolve owner for service account %s: %w", saName, err)
+	}
+	sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: saName, Namespace: dpu.Namespace}}
+	if _, err := controllerutil.CreateOrPatch(ctx, client, sa, func() error {
+		if sa.Labels == nil {
+			sa.Labels = map[string]string{}
+		}
+		maps.Copy(sa.Labels, dpuLabels)
+		if ownerDPUSet != nil {
+			return controllerutil.SetOwnerReference(ownerDPUSet, sa, client.Scheme())
+		}
+		return controllerutil.SetOwnerReference(dpu, sa, client.Scheme())
+	}); err != nil {
+		return "", fmt.Errorf("creating or patching service account %s/%s: %w", dpu.Namespace, saName, err)
+	}
+
+	tokenRequest := &authenticationv1.TokenRequest{
+		Spec: authenticationv1.TokenRequestSpec{
+			ExpirationSeconds: ptr.To(int64(bootstrapTokenExpiration / time.Second)),
+		},
+	}
+	if err := client.SubResource("token").Create(ctx, sa, tokenRequest); err != nil {
+		return "", fmt.Errorf("requesting token for service account %s/%s: %w", dpu.Namespace, saName, err)
+	}
+	if err := validateIssuedTokenExpiration(tokenRequest.Status.ExpirationTimestamp, time.Now()); err != nil {
+		return "", fmt.Errorf("service account token for %s/%s: %w", dpu.Namespace, saName, err)
+	}
+
+	// Bind the ServiceAccount to the CSR-creator role only once a usable token exists. A refused
+	// token (for example a cluster capping token lifetime below bootstrapTokenExpiration) is
+	// typically a permanent failure, so binding earlier would leave the ServiceAccount able to
+	// create CSRs for as long as PrepareBFB keeps retrying a DPU that will never provision. A
+	// token minted before a failing binding update is simply dropped and expires.
+	crbName := DPUAgentCSRClusterRoleBindingName(dpu.Name, dpu.Namespace)
+	crbRoleRef := rbacv1.RoleRef{
+		APIGroup: rbacv1.GroupName,
+		Kind:     "ClusterRole",
+		Name:     DefaultDPUAgentCSRClusterRole,
+	}
+	// roleRef is immutable once the binding exists, so a binding that points at another role
+	// cannot be patched. Delete it so it is recreated below with the CSR-creator role.
+	if err := deleteClusterRoleBindingWithStaleRoleRef(ctx, client, crbName, crbRoleRef); err != nil {
+		return "", err
+	}
+	crb := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: crbName}}
+	if _, err := controllerutil.CreateOrPatch(ctx, client, crb, func() error {
+		if crb.Labels == nil {
+			crb.Labels = map[string]string{}
+		}
+		maps.Copy(crb.Labels, dpuLabels)
+		crb.Subjects = []rbacv1.Subject{{
+			Kind:      rbacv1.ServiceAccountKind,
+			Name:      saName,
+			Namespace: dpu.Namespace,
+		}}
+		crb.RoleRef = crbRoleRef
+		return nil
+	}); err != nil {
+		return "", fmt.Errorf("creating or patching cluster role binding %s: %w", crbName, err)
+	}
+	return tokenRequest.Status.Token, nil
+}
+
+// deleteClusterRoleBindingWithStaleRoleRef deletes the named ClusterRoleBinding if it exists and its
+// roleRef differs from want. A missing binding, or one that already matches, is left untouched.
+func deleteClusterRoleBindingWithStaleRoleRef(ctx context.Context, client crclient.Client, name string, want rbacv1.RoleRef) error {
+	existing := &rbacv1.ClusterRoleBinding{}
+	if err := client.Get(ctx, crclient.ObjectKey{Name: name}, existing); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		return fmt.Errorf("getting cluster role binding %s: %w", name, err)
+	}
+	if existing.RoleRef == want {
+		return nil
+	}
+	if err := client.Delete(ctx, existing); crclient.IgnoreNotFound(err) != nil {
+		return fmt.Errorf("deleting cluster role binding %s with stale roleRef: %w", name, err)
+	}
+	return nil
+}
+
+// validateIssuedTokenExpiration rejects a token the API server issued for less
+// than bootstrapTokenExpiration. ExpirationSeconds is only a request; the
+// server may cap it, for example with --service-account-max-token-expiration.
+func validateIssuedTokenExpiration(issued metav1.Time, now time.Time) error {
+	if issued.IsZero() {
+		return fmt.Errorf("response has no expiration")
+	}
+	earliest := now.Add(bootstrapTokenExpiration - tokenExpirationSkew)
+	if issued.Time.Before(earliest) {
+		return fmt.Errorf("expires at %s, shorter than the requested %s", issued.UTC().Format(time.RFC3339), bootstrapTokenExpiration)
+	}
+	return nil
+}
+
+// DeleteDPUAgentBootstrapCredentials revokes every bootstrap credential issued for the DPU agent of
+// the given DPU, whichever credential mode issued it: the labeled bootstrap-token Secrets in
+// kube-system, the da-<dpu> ServiceAccount (deleting it invalidates its tokens) and the per-DPU CSR
+// ClusterRoleBinding. Objects that do not exist are ignored.
+func DeleteDPUAgentBootstrapCredentials(ctx context.Context, client crclient.Client, dpuName, dpuNamespace string) error {
+	if err := deleteDPUAgentBootstrapTokens(ctx, client, dpuName, dpuNamespace); err != nil {
+		return err
+	}
+
+	sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: providentity.DPUAgentUsername(dpuName), Namespace: dpuNamespace}}
+	if err := client.Delete(ctx, sa); crclient.IgnoreNotFound(err) != nil {
+		return fmt.Errorf("deleting service account %s/%s: %w", dpuNamespace, sa.Name, err)
+	}
+
+	crb := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: DPUAgentCSRClusterRoleBindingName(dpuName, dpuNamespace)}}
+	if err := client.Delete(ctx, crb); crclient.IgnoreNotFound(err) != nil {
+		return fmt.Errorf("deleting cluster role binding %s: %w", crb.Name, err)
+	}
+	return nil
+}
+
+// deleteDPUAgentBootstrapTokens deletes all bootstrap token secrets in
 // kube-system that belong to the specified DPU (identified by labels).
-func DeleteDPUAgentBootstrapTokens(ctx context.Context, client crclient.Client, dpuName, dpuNamespace string) error {
+func deleteDPUAgentBootstrapTokens(ctx context.Context, client crclient.Client, dpuName, dpuNamespace string) error {
 	selector := labels.SelectorFromSet(labels.Set{
 		LabelDPUName:      dpuName,
 		LabelDPUNamespace: dpuNamespace,

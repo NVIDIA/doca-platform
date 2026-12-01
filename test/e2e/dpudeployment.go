@@ -785,6 +785,11 @@ func ValidateDPUDeploymentFullCreation(ctx context.Context, input *systemTestInp
 		dpuDeployment.Spec.DPUs.Flavor = ptr.To(createHostOSInitDefaultFlavor(ctx, input).Name)
 	}
 
+	// The DPUs deleted above were provisioned with the default bootstrap token. This second
+	// provisioning uses a per-DPU ServiceAccount token. PrepareBFB reads the setting from the
+	// DPFOperatorConfig on each reconcile, so no controller restart is involved.
+	useServiceAccountTokenForDPUAgentBootstrap(ctx, input.client)
+
 	// The DPUDeployment renders a per-DPU DPUFlavor from a template (against each DPUDevice.spec.values) instead of
 	// referencing a static DPUFlavor.
 	//  DPUSet coverage is transitive: the DPUDeployment generates DPUSets carrying the template.
@@ -2311,6 +2316,53 @@ func ValidateDPUDeploymentDPUServiceChainDisruptiveUpgradeBadConfigurationAndBac
 		g.Expect(foundNewReadyServiceChain).To(BeTrue(), "Expected to find the new ready ServiceChain on the previously drained node")
 		g.Expect(foundIntactServiceChain).To(BeTrue(), "Expected to find the intact ServiceChain on the non-drained node")
 	}).WithTimeout(15 * time.Minute).Should(Succeed())
+}
+
+// useServiceAccountTokenForDPUAgentBootstrap selects the ServiceAccountToken bootstrap credential for
+// DPUs provisioned from here on, and restores the previous value once this container finishes.
+func useServiceAccountTokenForDPUAgentBootstrap(ctx context.Context, c client.Client) {
+	By("Selecting a ServiceAccount token for the DPU agent's bootstrap credential")
+	cfg := &operatorv1.DPFOperatorConfig{}
+	Expect(c.Get(ctx, client.ObjectKey{Namespace: dpfOperatorSystemNamespace, Name: configName}, cfg)).To(Succeed())
+	original := cfg.DeepCopy()
+	if cfg.Spec.ProvisioningController.GetDPUAgentBootstrapCredential() == operatorv1.DPUAgentBootstrapCredentialServiceAccountToken {
+		return
+	}
+	if cfg.Spec.ProvisioningController == nil {
+		cfg.Spec.ProvisioningController = &operatorv1.ProvisioningControllerConfiguration{}
+	}
+	cfg.Spec.ProvisioningController.DPUAgentBootstrapCredential = operatorv1.DPUAgentBootstrapCredentialServiceAccountToken
+	Expect(c.Patch(ctx, cfg, client.MergeFrom(original))).To(Succeed())
+	DeferCleanup(func() {
+		revertDPUAgentBootstrapCredential(ctx, c, original)
+	})
+
+	By("Validating that the DPFOperatorConfig is ready for the current generation")
+	VerifyDPFOperatorConfigReady(ctx, c, 2*time.Minute)
+}
+
+// revertDPUAgentBootstrapCredential restores the bootstrap credential captured by
+// useServiceAccountTokenForDPUAgentBootstrap.
+func revertDPUAgentBootstrapCredential(ctx context.Context, c client.Client, original *operatorv1.DPFOperatorConfig) {
+	By("Restoring the DPU agent bootstrap credential")
+	// An empty value is the default and means BootstrapToken, but the field is omitempty, so a merge
+	// patch would drop it and leave ServiceAccountToken in place. Write BootstrapToken explicitly.
+	previous := operatorv1.DPUAgentBootstrapCredentialBootstrapToken
+	if original.Spec.ProvisioningController != nil && original.Spec.ProvisioningController.DPUAgentBootstrapCredential != "" {
+		previous = original.Spec.ProvisioningController.DPUAgentBootstrapCredential
+	}
+	Eventually(func(g Gomega) {
+		current := &operatorv1.DPFOperatorConfig{}
+		g.Expect(c.Get(ctx, client.ObjectKey{Namespace: dpfOperatorSystemNamespace, Name: configName}, current)).To(Succeed())
+		updated := current.DeepCopy()
+		if updated.Spec.ProvisioningController == nil {
+			updated.Spec.ProvisioningController = &operatorv1.ProvisioningControllerConfiguration{}
+		}
+		updated.Spec.ProvisioningController.DPUAgentBootstrapCredential = previous
+		g.Expect(c.Patch(ctx, updated, client.MergeFrom(current))).To(Succeed())
+	}).WithTimeout(30 * time.Second).Should(Succeed())
+
+	VerifyDPFOperatorConfigReady(ctx, c, 2*time.Minute)
 }
 
 // setMaxUnavailableDPUNodes patches the DPFOperatorConfig to set MaxUnavailableDPUNodes to 1 so that only

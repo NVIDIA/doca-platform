@@ -99,3 +99,43 @@ func TestServiceDaemonSetMaxUnavailableValue(t *testing.T) {
 		})
 	}
 }
+
+func TestGetDPUAgentBootstrapCredential(t *testing.T) {
+	tests := []struct {
+		name   string
+		config *operatorv1.ProvisioningControllerConfiguration
+		want   operatorv1.DPUAgentBootstrapCredential
+	}{
+		{
+			name:   "nil configuration defaults to BootstrapToken",
+			config: nil,
+			want:   operatorv1.DPUAgentBootstrapCredentialBootstrapToken,
+		},
+		{
+			name:   "unset defaults to BootstrapToken",
+			config: &operatorv1.ProvisioningControllerConfiguration{},
+			want:   operatorv1.DPUAgentBootstrapCredentialBootstrapToken,
+		},
+		{
+			name: "BootstrapToken",
+			config: &operatorv1.ProvisioningControllerConfiguration{
+				DPUAgentBootstrapCredential: operatorv1.DPUAgentBootstrapCredentialBootstrapToken,
+			},
+			want: operatorv1.DPUAgentBootstrapCredentialBootstrapToken,
+		},
+		{
+			name: "ServiceAccountToken",
+			config: &operatorv1.ProvisioningControllerConfiguration{
+				DPUAgentBootstrapCredential: operatorv1.DPUAgentBootstrapCredentialServiceAccountToken,
+			},
+			want: operatorv1.DPUAgentBootstrapCredentialServiceAccountToken,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.config.GetDPUAgentBootstrapCredential(); got != tt.want {
+				t.Fatalf("GetDPUAgentBootstrapCredential() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}

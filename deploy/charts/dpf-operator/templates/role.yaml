@@ -382,6 +382,14 @@ rules:
   - update
   - watch
 - apiGroups:
+  - rbac.authorization.k8s.io
+  resourceNames:
+  - dpf-provisioning-dpu-agent-csr-creator
+  resources:
+  - clusterroles
+  verbs:
+  - bind
+- apiGroups:
   - spire.spiffe.io
   resources:
   - clusterstaticentries

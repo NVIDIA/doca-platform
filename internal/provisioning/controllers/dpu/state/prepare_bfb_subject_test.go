@@ -18,13 +18,16 @@ package state
 
 import (
 	"context"
+	"strings"
 	"testing"
+	"time"
 
 	operatorv1 "github.com/nvidia/doca-platform/api/operator/v1alpha1"
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	dutil "github.com/nvidia/doca-platform/internal/provisioning/controllers/dpu/util"
 	cutil "github.com/nvidia/doca-platform/internal/provisioning/controllers/util"
 
+	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -34,6 +37,7 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
 // TestDPUAgentRoleBindingSubject covers the RBAC subject selection: bootstrap-token DPUs bind
@@ -176,5 +180,122 @@ func TestEnsureRBACSkipsBootstrapTokenForSPIFFEDPU(t *testing.T) {
 	}
 	if len(secrets.Items) != 0 {
 		t.Fatalf("bootstrap secrets = %#v, want none", secrets.Items)
+	}
+}
+
+func TestEnsureRBACBootstrapCredential(t *testing.T) {
+	scheme := runtime.NewScheme()
+	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
+	utilruntime.Must(operatorv1.AddToScheme(scheme))
+	utilruntime.Must(provisioningv1.AddToScheme(scheme))
+
+	configWith := func(credential operatorv1.DPUAgentBootstrapCredential) *operatorv1.DPFOperatorConfig {
+		return &operatorv1.DPFOperatorConfig{
+			ObjectMeta: metav1.ObjectMeta{Name: "cfg", Namespace: "dpf-operator-system"},
+			Spec: operatorv1.DPFOperatorConfigSpec{
+				ProvisioningController: &operatorv1.ProvisioningControllerConfiguration{
+					DPUAgentBootstrapCredential: credential,
+				},
+			},
+		}
+	}
+
+	tests := []struct {
+		name                  string
+		config                *operatorv1.DPFOperatorConfig
+		wantServiceAccount    bool
+		wantBootstrapSecrets  int
+		wantTokenFromTokenAPI bool
+	}{
+		{
+			name:                 "no DPFOperatorConfig uses a bootstrap token",
+			config:               nil,
+			wantBootstrapSecrets: 1,
+		},
+		{
+			name: "nil provisioningController uses a bootstrap token",
+			config: &operatorv1.DPFOperatorConfig{
+				ObjectMeta: metav1.ObjectMeta{Name: "cfg", Namespace: "dpf-operator-system"},
+			},
+			wantBootstrapSecrets: 1,
+		},
+		{
+			name:                 "unset uses a bootstrap token",
+			config:               configWith(""),
+			wantBootstrapSecrets: 1,
+		},
+		{
+			name:                 "BootstrapToken uses a bootstrap token",
+			config:               configWith(operatorv1.DPUAgentBootstrapCredentialBootstrapToken),
+			wantBootstrapSecrets: 1,
+		},
+		{
+			name:                  "ServiceAccountToken uses a ServiceAccount token",
+			config:                configWith(operatorv1.DPUAgentBootstrapCredentialServiceAccountToken),
+			wantServiceAccount:    true,
+			wantTokenFromTokenAPI: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dpu := &provisioningv1.DPU{ObjectMeta: metav1.ObjectMeta{Name: "dpu-01", Namespace: "dpf-operator-system"}}
+			device := &provisioningv1.DPUDevice{
+				ObjectMeta: metav1.ObjectMeta{Name: "device-01", Namespace: dpu.Namespace},
+				Spec:       provisioningv1.DPUDeviceSpec{SerialNumber: "SN123"},
+			}
+			fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(dpu).
+				WithInterceptorFuncs(interceptor.Funcs{
+					SubResourceCreate: func(ctx context.Context, c client.Client, subResourceName string, obj client.Object, subResource client.Object, opts ...client.SubResourceCreateOption) error {
+						err := c.SubResource(subResourceName).Create(ctx, obj, subResource, opts...)
+						if tr, ok := subResource.(*authenticationv1.TokenRequest); ok && subResourceName == "token" && err == nil {
+							tr.Status.ExpirationTimestamp = metav1.Time{Time: time.Now().Add(4 * time.Hour)}
+						}
+						return err
+					},
+				}).Build()
+			ctrlCtx := &dutil.ControllerContext{
+				Client:            fakeClient,
+				Scheme:            scheme,
+				DPFOperatorConfig: tt.config,
+			}
+
+			token, err := ensureRBAC(context.Background(), ctrlCtx, dpu, device)
+			if err != nil {
+				t.Fatalf("ensureRBAC() error = %v", err)
+			}
+
+			if tt.wantTokenFromTokenAPI {
+				// The controller-runtime fake client answers TokenRequests with this value.
+				if token != "fake-token" {
+					t.Fatalf("ensureRBAC() token = %q, want the TokenRequest token", token)
+				}
+			} else if !strings.Contains(token, ".") {
+				t.Fatalf("ensureRBAC() token = %q, want a <token-id>.<token-secret> bootstrap token", token)
+			}
+
+			secrets := &corev1.SecretList{}
+			if err := fakeClient.List(context.Background(), secrets, client.InNamespace("kube-system")); err != nil {
+				t.Fatalf("list bootstrap secrets: %v", err)
+			}
+			if len(secrets.Items) != tt.wantBootstrapSecrets {
+				t.Fatalf("bootstrap secrets = %d, want %d", len(secrets.Items), tt.wantBootstrapSecrets)
+			}
+
+			sa := &corev1.ServiceAccount{}
+			saErr := fakeClient.Get(context.Background(), client.ObjectKey{Namespace: dpu.Namespace, Name: "da-dpu-01"}, sa)
+			if tt.wantServiceAccount != (saErr == nil) {
+				t.Fatalf("ServiceAccount da-dpu-01 exists = %v, want %v (err %v)", saErr == nil, tt.wantServiceAccount, saErr)
+			}
+			if tt.wantServiceAccount {
+				crb := &rbacv1.ClusterRoleBinding{}
+				if err := fakeClient.Get(context.Background(), client.ObjectKey{Name: cutil.DPUAgentCSRClusterRoleBindingName("dpu-01", dpu.Namespace)}, crb); err != nil {
+					t.Fatalf("get ClusterRoleBinding: %v", err)
+				}
+				if crb.RoleRef.Name != cutil.DefaultDPUAgentCSRClusterRole {
+					t.Fatalf("ClusterRoleBinding roleRef = %q, want %q", crb.RoleRef.Name, cutil.DefaultDPUAgentCSRClusterRole)
+				}
+			}
+		})
 	}
 }

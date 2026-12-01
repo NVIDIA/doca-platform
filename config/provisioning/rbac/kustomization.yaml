@@ -15,3 +15,4 @@ resources:
 - dpuagent_service_account.yaml
 - dpuagent_token_secret.yaml
 - dpuagent_bootstrap.yaml
+- dpuagent_bootstrap_serviceaccount_role.yaml

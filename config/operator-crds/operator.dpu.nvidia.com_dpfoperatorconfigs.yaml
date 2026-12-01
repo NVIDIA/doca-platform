@@ -2004,6 +2004,17 @@ spec:
                       respond, 0 is unlimited
                     minimum: 1
                     type: integer
+                  dpuAgentBootstrapCredential:
+                    description: |-
+                      DPUAgentBootstrapCredential selects the credential the DPU agent uses to
+                      request its first client certificate. Unset means BootstrapToken. Ignored
+                      for DPUs in SPIFFE identity mode. See
+                      docs/public/developer-guides/api/dpfoperatorconfig.md for the options,
+                      lifecycle and security considerations.
+                    enum:
+                    - BootstrapToken
+                    - ServiceAccountToken
+                    type: string
                   dpuDeviceMaxConcurrentReconciles:
                     description: |-
                       DPUDeviceMaxConcurrentReconciles specifies the maximum number of

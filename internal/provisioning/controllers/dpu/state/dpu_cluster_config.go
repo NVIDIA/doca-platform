@@ -119,11 +119,11 @@ func ClusterConfig(ctx context.Context, dpu *provisioningv1.DPU, ctrlCtx *dutil.
 		return *state, err
 	}
 
-	// Agent has already exchanged the bootstrap token for a client certificate by
+	// Agent has already exchanged the bootstrap credential for a client certificate by
 	// this point (needed to read the join secret). Revoke the management-cluster
-	// token so it cannot be reused after the DPU is in the cluster.
-	if err := cutil.DeleteDPUAgentBootstrapTokens(ctx, ctrlCtx.Client, dpu.Name, dpu.Namespace); err != nil {
-		err = fmt.Errorf("failed to delete DPU agent bootstrap tokens: %w", err)
+	// credential so it cannot be reused after the DPU is in the cluster.
+	if err := cutil.DeleteDPUAgentBootstrapCredentials(ctx, ctrlCtx.Client, dpu.Name, dpu.Namespace); err != nil {
+		err = fmt.Errorf("failed to delete DPU agent bootstrap credentials: %w", err)
 		cutil.SetDPUCondition(state, cutil.NewCondition(provisioningv1.DPUCondDPUClusterReady.String(), err, "DeleteDPUAgentBootstrapTokensError", err.Error()))
 		return *state, err
 	}

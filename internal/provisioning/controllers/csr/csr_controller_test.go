@@ -35,6 +35,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apiserver/pkg/authentication/serviceaccount"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -77,6 +78,38 @@ var _ = Describe("CSR Controller", func() {
 		It("ignores non-CSR objects", func() {
 			Expect(shouldProcessCSRObject(&corev1.Secret{})).To(BeFalse())
 		})
+
+		It("selects a CSR requested by a DPU agent bootstrap ServiceAccount", func() {
+			Expect(shouldProcessCSRObject(&certmanager.CertificateSigningRequest{
+				Spec: certmanager.CertificateSigningRequestSpec{
+					Username: "system:serviceaccount:" + hostutil.DPFNamespace + ":da-dpu-01",
+					Groups:   []string{"system:serviceaccounts", "system:serviceaccounts:" + hostutil.DPFNamespace, "system:authenticated"},
+				},
+			})).To(BeTrue())
+		})
+
+		It("selects a DPU agent bootstrap ServiceAccount in any namespace", func() {
+			Expect(shouldProcessCSRObject(&certmanager.CertificateSigningRequest{
+				Spec: certmanager.CertificateSigningRequestSpec{
+					Username: "system:serviceaccount:other-namespace:da-dpu-01",
+					Groups:   []string{"system:serviceaccounts", "system:serviceaccounts:other-namespace", "system:authenticated"},
+				},
+			})).To(BeTrue())
+		})
+
+		It("ignores CSRs from unrelated ServiceAccounts", func() {
+			for _, username := range []string{
+				"system:serviceaccount:" + hostutil.DPFNamespace + ":some-controller",
+				"system:serviceaccount:other-namespace:some-controller",
+			} {
+				Expect(shouldProcessCSRObject(&certmanager.CertificateSigningRequest{
+					Spec: certmanager.CertificateSigningRequestSpec{
+						Username: username,
+						Groups:   []string{"system:serviceaccounts", "system:authenticated"},
+					},
+				})).To(BeFalse(), username)
+			}
+		})
 	})
 
 	Describe("isDPUAgentCSR", func() {
@@ -103,6 +136,41 @@ var _ = Describe("CSR Controller", func() {
 				},
 			})).To(BeFalse())
 		})
+
+		It("treats a DPU agent ServiceAccount csr as dpu-agent csr", func() {
+			Expect(isDPUAgentCSR(&certmanager.CertificateSigningRequest{
+				Spec: certmanager.CertificateSigningRequestSpec{
+					Username: "system:serviceaccount:" + hostutil.DPFNamespace + ":da-dpu-01",
+				},
+			})).To(BeTrue())
+		})
+
+		hostAgentGroupCSR := func(commonName string, organization ...string) *certmanager.CertificateSigningRequest {
+			csr := newTestCSR(testCSRSpec{
+				commonName:   commonName,
+				organization: organization,
+				signerName:   certmanager.KubeAPIServerClientSignerName,
+				username:     "system:bootstrap:abc123",
+			})
+			csr.Spec.Groups = []string{hostAgentBootstrapGroup}
+			return csr
+		}
+
+		It("treats a host-agent requester asking for a DPU agent identity as dpu-agent csr", func() {
+			Expect(isDPUAgentCSR(hostAgentGroupCSR("da-dpu-01", providentity.DPUAgentOrganization))).To(BeTrue())
+		})
+
+		It("treats a host-agent requester asking for the DPU agent organization as dpu-agent csr", func() {
+			Expect(isDPUAgentCSR(hostAgentGroupCSR("dpf:host-agent:node-1", providentity.DPUAgentOrganization))).To(BeTrue())
+		})
+
+		It("treats a host-agent requester asking for a DPU agent common name as dpu-agent csr", func() {
+			Expect(isDPUAgentCSR(hostAgentGroupCSR("da-dpu-01", "dpf:host-agent"))).To(BeTrue())
+		})
+
+		It("does not treat a host-agent csr as dpu-agent csr", func() {
+			Expect(isDPUAgentCSR(hostAgentGroupCSR("dpf:host-agent:node-1", "dpf:host-agent"))).To(BeFalse())
+		})
 	})
 
 	Describe("validateDPUAgentCSR", func() {
@@ -115,6 +183,7 @@ var _ = Describe("CSR Controller", func() {
 				commonName:   providentity.DPUAgentUsername("dpu-01"),
 				organization: []string{providentity.DPUAgentOrganization},
 				signerName:   certmanager.KubeAPIServerClientSignerName,
+				username:     providentity.DPUAgentUsername("dpu-01"),
 			})
 
 			Expect(reconciler.validateDPUAgentCSR(ctx, csr)).To(Succeed())
@@ -129,6 +198,7 @@ var _ = Describe("CSR Controller", func() {
 				commonName:   providentity.DPUAgentUsername("dpu-01"),
 				organization: []string{providentity.DPUAgentOrganization},
 				signerName:   "example.com/custom-signer",
+				username:     providentity.DPUAgentUsername("dpu-01"),
 			})
 
 			expectValidationErrorContains(reconciler.validateDPUAgentCSR(ctx, csr), "unsupported signer")
@@ -143,6 +213,7 @@ var _ = Describe("CSR Controller", func() {
 				commonName:   "not-a-dpu-agent",
 				organization: []string{providentity.DPUAgentOrganization},
 				signerName:   certmanager.KubeAPIServerClientSignerName,
+				username:     providentity.DPUAgentUsername("dpu-01"),
 			})
 
 			expectValidationErrorContains(reconciler.validateDPUAgentCSR(ctx, csr), "must match da-{dpu-name}")
@@ -157,6 +228,7 @@ var _ = Describe("CSR Controller", func() {
 				commonName:   providentity.DPUAgentUsername("dpu-01"),
 				organization: []string{"system:nodes"},
 				signerName:   certmanager.KubeAPIServerClientSignerName,
+				username:     providentity.DPUAgentUsername("dpu-01"),
 			})
 
 			expectValidationErrorContains(reconciler.validateDPUAgentCSR(ctx, csr), "organization must be")
@@ -171,9 +243,173 @@ var _ = Describe("CSR Controller", func() {
 				commonName:   providentity.DPUAgentUsername("dpu-01"),
 				organization: []string{providentity.DPUAgentOrganization},
 				signerName:   certmanager.KubeAPIServerClientSignerName,
+				username:     providentity.DPUAgentUsername("dpu-01"),
 			})
 
-			expectValidationErrorContains(reconciler.validateDPUAgentCSR(ctx, csr), "DPU "+hostutil.DPFNamespace+"/dpu-01 not found")
+			expectValidationErrorContains(reconciler.validateDPUAgentCSR(ctx, csr), "DPU dpu-01 not found")
+		})
+
+		It("accepts a renewal when the only DPU with the name is outside the DPF namespace", func() {
+			otherDPU := &provisioningv1.DPU{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "dpu-01",
+					Namespace: "other-namespace",
+				},
+			}
+			reconciler := &CSRReconciler{
+				RuntimeClient: newFakeRuntimeClient(otherDPU),
+			}
+			csr := newTestCSR(testCSRSpec{
+				commonName:   providentity.DPUAgentUsername("dpu-01"),
+				organization: []string{providentity.DPUAgentOrganization},
+				signerName:   certmanager.KubeAPIServerClientSignerName,
+				username:     providentity.DPUAgentUsername("dpu-01"),
+			})
+
+			Expect(reconciler.validateDPUAgentCSR(ctx, csr)).To(Succeed())
+		})
+
+		It("rejects a renewal when DPUs with the same name exist in two namespaces", func() {
+			dpfDPU := newTestDPU()
+			otherDPU := &provisioningv1.DPU{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "dpu-01",
+					Namespace: "other-namespace",
+				},
+			}
+			reconciler := &CSRReconciler{
+				RuntimeClient: newFakeRuntimeClient(dpfDPU, otherDPU),
+			}
+			csr := newTestCSR(testCSRSpec{
+				commonName:   providentity.DPUAgentUsername("dpu-01"),
+				organization: []string{providentity.DPUAgentOrganization},
+				signerName:   certmanager.KubeAPIServerClientSignerName,
+				username:     providentity.DPUAgentUsername("dpu-01"),
+			})
+
+			expectValidationErrorContains(reconciler.validateDPUAgentCSR(ctx, csr), `multiple DPUs named "dpu-01"`)
+		})
+	})
+
+	Describe("validateDPUAgentCSR requester check", func() {
+		bootstrapTokenSecret := func(dpuName, dpuNamespace string) *corev1.Secret {
+			labels := map[string]string{}
+			if dpuName != "" {
+				labels[cutil.LabelDPUName] = dpuName
+			}
+			if dpuNamespace != "" {
+				labels[cutil.LabelDPUNamespace] = dpuNamespace
+			}
+			return &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "bootstrap-token-abc123",
+					Namespace: "kube-system",
+					Labels:    labels,
+				},
+				Type: corev1.SecretTypeBootstrapToken,
+			}
+		}
+
+		validateWithExtra := func(username string, extra map[string]certmanager.ExtraValue, objects ...client.Object) error {
+			reconciler := &CSRReconciler{RuntimeClient: newFakeRuntimeClient(append([]client.Object{newTestDPU()}, objects...)...)}
+			csr := newTestCSR(testCSRSpec{
+				commonName:   providentity.DPUAgentUsername("dpu-01"),
+				organization: []string{providentity.DPUAgentOrganization},
+				signerName:   certmanager.KubeAPIServerClientSignerName,
+				username:     username,
+			})
+			csr.Spec.Extra = extra
+			return reconciler.validateDPUAgentCSR(ctx, csr)
+		}
+		validate := func(username string, objects ...client.Object) error {
+			return validateWithExtra(username, nil, objects...)
+		}
+		dpuServiceAccount := "system:serviceaccount:" + hostutil.DPFNamespace + ":da-dpu-01"
+
+		It("accepts the DPU's own ServiceAccount", func() {
+			Expect(validate(dpuServiceAccount)).To(Succeed())
+		})
+
+		It("rejects the DPU's ServiceAccount with a pod-bound token", func() {
+			expectValidationErrorContains(validateWithExtra(dpuServiceAccount, map[string]certmanager.ExtraValue{
+				serviceaccount.PodNameKey: {"p"},
+			}), "bound to a pod or node")
+		})
+
+		It("rejects the DPU's ServiceAccount with a node-bound token", func() {
+			expectValidationErrorContains(validateWithExtra(dpuServiceAccount, map[string]certmanager.ExtraValue{
+				serviceaccount.NodeNameKey: {"n"},
+			}), "bound to a pod or node")
+		})
+
+		It("accepts the DPU's ServiceAccount with unrelated token extras", func() {
+			Expect(validateWithExtra(dpuServiceAccount, map[string]certmanager.ExtraValue{
+				"authentication.kubernetes.io/credential-id": {"JTI=x"},
+			})).To(Succeed())
+		})
+
+		It("rejects a ServiceAccount with a different name", func() {
+			expectValidationErrorContains(validate("system:serviceaccount:"+hostutil.DPFNamespace+":da-dpu-02"), "may not request a certificate for")
+		})
+
+		It("rejects a ServiceAccount in a different namespace", func() {
+			expectValidationErrorContains(validate("system:serviceaccount:other-namespace:da-dpu-01"), "DPU other-namespace/dpu-01 not found")
+		})
+
+		It("accepts a ServiceAccount for a DPU outside the DPF namespace", func() {
+			dpu := newTestDPU()
+			dpu.Namespace = "other-namespace"
+			Expect(validateWithExtra("system:serviceaccount:other-namespace:da-dpu-01", nil, dpu)).To(Succeed())
+		})
+
+		It("accepts a bootstrap token issued for the DPU", func() {
+			Expect(validate("system:bootstrap:abc123", bootstrapTokenSecret("dpu-01", hostutil.DPFNamespace))).To(Succeed())
+		})
+
+		It("rejects a bootstrap token issued for another DPU", func() {
+			expectValidationErrorContains(validate("system:bootstrap:abc123", bootstrapTokenSecret("dpu-02", hostutil.DPFNamespace)), "was not issued for DPU")
+		})
+
+		It("rejects a bootstrap token labeled for another namespace", func() {
+			expectValidationErrorContains(validate("system:bootstrap:abc123", bootstrapTokenSecret("dpu-01", "other-namespace")), "DPU other-namespace/dpu-01 not found")
+		})
+
+		It("accepts a bootstrap token for a DPU outside the DPF namespace", func() {
+			dpu := newTestDPU()
+			dpu.Namespace = "other-namespace"
+			Expect(validateWithExtra("system:bootstrap:abc123", nil, dpu, bootstrapTokenSecret("dpu-01", "other-namespace"))).To(Succeed())
+		})
+
+		It("rejects an unlabelled bootstrap token", func() {
+			expectValidationErrorContains(validate("system:bootstrap:abc123", bootstrapTokenSecret("", "")), "was not issued for a DPU")
+		})
+
+		It("rejects a host-agent bootstrap token", func() {
+			hostAgentTokenSecret := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "bootstrap-token-abc123",
+					Namespace: "kube-system",
+				},
+				Type: corev1.SecretTypeBootstrapToken,
+				Data: map[string][]byte{"auth-extra-groups": []byte(hostAgentBootstrapGroup)},
+			}
+			expectValidationErrorContains(validate("system:bootstrap:abc123", hostAgentTokenSecret), "was not issued for a DPU")
+		})
+
+		It("rejects a bootstrap token whose Secret is missing", func() {
+			expectValidationErrorContains(validate("system:bootstrap:abc123"), "bootstrap token \"abc123\" not found")
+		})
+
+		It("rejects a malformed bootstrap token ID", func() {
+			expectValidationErrorContains(validate("system:bootstrap:../x"), "invalid bootstrap token ID")
+		})
+
+		It("accepts a renewal by the agent itself", func() {
+			Expect(validate(providentity.DPUAgentUsername("dpu-01"))).To(Succeed())
+		})
+
+		It("rejects a renewal by another identity", func() {
+			expectValidationErrorContains(validate(providentity.DPUAgentUsername("dpu-02")), "may not request a certificate for")
 		})
 	})
 
@@ -270,6 +506,7 @@ type testCSRSpec struct {
 	organization []string
 	signerName   string
 	groups       []string
+	username     string
 }
 
 func newTestCSR(spec testCSRSpec) *certmanager.CertificateSigningRequest {
@@ -292,6 +529,7 @@ func newTestCSR(spec testCSRSpec) *certmanager.CertificateSigningRequest {
 			Request:    pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: requestDER}),
 			SignerName: spec.signerName,
 			Groups:     spec.groups,
+			Username:   spec.username,
 		},
 	}
 }
@@ -300,6 +538,7 @@ func newFakeRuntimeClient(objects ...client.Object) client.Client {
 	scheme := runtime.NewScheme()
 	Expect(provisioningv1.AddToScheme(scheme)).To(Succeed())
 	Expect(certmanager.AddToScheme(scheme)).To(Succeed())
+	Expect(corev1.AddToScheme(scheme)).To(Succeed())
 
 	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build()
 }

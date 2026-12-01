@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 
+	operatorv1 "github.com/nvidia/doca-platform/api/operator/v1alpha1"
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	dutil "github.com/nvidia/doca-platform/internal/provisioning/controllers/dpu/util"
 	cutil "github.com/nvidia/doca-platform/internal/provisioning/controllers/util"
@@ -153,8 +154,9 @@ func prepareBF3BFB(ctx context.Context, dpu *provisioningv1.DPU, bfCFG []byte, s
 }
 
 // ensureRBAC creates the per-DPU Role and RoleBinding for the DPU agent and returns
-// the bootstrap token to embed in the agent kubeconfig. SPIFFE-mode DPUs authenticate
-// with a SPIRE-issued JWT-SVID rather than a bootstrap token, so they bind the literal
+// the bootstrap credential to embed in the agent kubeconfig: a bootstrap token, or a
+// ServiceAccount token when DPFOperatorConfig selects ServiceAccountToken. SPIFFE-mode
+// DPUs authenticate with a SPIRE-issued JWT-SVID instead, so they bind the literal
 // SPIFFE-ID subject and return an empty token (the cloud-init render then omits the
 // bootstrap kubeconfig).
 func ensureRBAC(ctx context.Context, ctrlCtx *dutil.ControllerContext, dpu *provisioningv1.DPU, dpuDevice *provisioningv1.DPUDevice) (string, error) {
@@ -164,6 +166,18 @@ func ensureRBAC(ctx context.Context, ctrlCtx *dutil.ControllerContext, dpu *prov
 
 	if cutil.IsSpiffeDPU(dpu) {
 		return "", nil
+	}
+
+	var provCfg *operatorv1.ProvisioningControllerConfiguration
+	if ctrlCtx.DPFOperatorConfig != nil {
+		provCfg = ctrlCtx.DPFOperatorConfig.Spec.ProvisioningController
+	}
+	if provCfg.GetDPUAgentBootstrapCredential() == operatorv1.DPUAgentBootstrapCredentialServiceAccountToken {
+		token, err := cutil.CreateDPUAgentServiceAccountToken(ctx, ctrlCtx.Client, dpu)
+		if err != nil {
+			return "", fmt.Errorf("creating DPU agent ServiceAccount token: %w", err)
+		}
+		return token, nil
 	}
 
 	token, err := cutil.CreateDPUAgentBootstrapToken(ctx, ctrlCtx.Client, dpu)

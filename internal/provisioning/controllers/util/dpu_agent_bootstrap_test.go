@@ -18,6 +18,7 @@ package util
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -25,9 +26,11 @@ import (
 
 	operatorv1 "github.com/nvidia/doca-platform/api/operator/v1alpha1"
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
+	hostutil "github.com/nvidia/doca-platform/internal/provisioning/hostagent/util"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -49,10 +52,35 @@ func newTestScheme() *runtime.Scheme {
 	return s
 }
 
-func newTestDPU(name, namespace string) *provisioningv1.DPU {
+// fullLifetimeTokenClient is a fake client whose TokenRequests report the full
+// bootstrap lifetime. The controller-runtime fake leaves ExpirationTimestamp empty.
+func fullLifetimeTokenClient(scheme *runtime.Scheme, objects ...client.Object) client.Client {
+	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).
+		WithInterceptorFuncs(interceptor.Funcs{SubResourceCreate: stampTokenLifetime(bootstrapTokenExpiration)}).Build()
+}
+
+// stampTokenLifetime returns a fake-client callback that sets the issued token's lifetime.
+func stampTokenLifetime(lifetime time.Duration) func(context.Context, client.Client, string, client.Object, client.Object, ...client.SubResourceCreateOption) error {
+	return func(ctx context.Context, c client.Client, subResourceName string, obj client.Object, subResource client.Object, opts ...client.SubResourceCreateOption) error {
+		err := c.SubResource(subResourceName).Create(ctx, obj, subResource, opts...)
+		if tr, ok := subResource.(*authenticationv1.TokenRequest); ok && subResourceName == "token" && err == nil {
+			tr.Status.ExpirationTimestamp = metav1.Time{Time: time.Now().Add(lifetime)}
+		}
+		return err
+	}
+}
+
+// expectNoCSRClusterRoleBinding asserts the DPU's CSR-creator ClusterRoleBinding does not exist.
+func expectNoCSRClusterRoleBinding(c client.Client, dpuName, dpuNamespace string) {
+	GinkgoHelper()
+	err := c.Get(context.Background(), client.ObjectKey{Name: DPUAgentCSRClusterRoleBindingName(dpuName, dpuNamespace)}, &rbacv1.ClusterRoleBinding{})
+	Expect(apierrors.IsNotFound(err)).To(BeTrue(), "expected no CSR ClusterRoleBinding, got err=%v", err)
+}
+
+func newTestDPU(namespace string) *provisioningv1.DPU {
 	return &provisioningv1.DPU{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
+			Name:      "dpu-01",
 			Namespace: namespace,
 			UID:       types.UID("test-uid-12345"),
 		},
@@ -69,7 +97,7 @@ var _ = Describe("ZT Bootstrap", func() {
 	BeforeEach(func() {
 		ctx = context.Background()
 		scheme = newTestScheme()
-		dpu = newTestDPU("dpu-01", "dpf-operator-system")
+		dpu = newTestDPU("dpf-operator-system")
 		dpu.Spec.DPUFlavor = "dpf-provisioning-hbn"
 	})
 
@@ -505,8 +533,214 @@ var _ = Describe("ZT Bootstrap", func() {
 		})
 	})
 
-	Describe("DeleteDPUAgentBootstrapTokens", func() {
-		It("should delete bootstrap tokens matching the DPU labels", func() {
+	Describe("DPUAgentCSRClusterRoleBindingName", func() {
+		It("joins the namespace and the DPU name with a dot", func() {
+			Expect(DPUAgentCSRClusterRoleBindingName("dpu-01", "dpf-operator-system")).To(Equal("dpu-agent-csr-dpf-operator-system.dpu-01"))
+		})
+
+		It("gives distinct names to DPUs whose namespace and name concatenate to the same string", func() {
+			Expect(DPUAgentCSRClusterRoleBindingName("c", "a-b")).NotTo(Equal(DPUAgentCSRClusterRoleBindingName("b-c", "a")))
+		})
+	})
+
+	Describe("CreateDPUAgentServiceAccountToken", func() {
+		It("creates the ServiceAccount, the CSR ClusterRoleBinding and returns a token", func() {
+			dpu := newTestDPU("dpf-operator-system")
+			fakeClient := fullLifetimeTokenClient(scheme, dpu)
+
+			token, err := CreateDPUAgentServiceAccountToken(ctx, fakeClient, dpu)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(token).To(Equal("fake-token"))
+
+			sa := &corev1.ServiceAccount{}
+			Expect(fakeClient.Get(ctx, client.ObjectKey{Namespace: "dpf-operator-system", Name: "da-dpu-01"}, sa)).To(Succeed())
+			Expect(sa.Labels).To(HaveKeyWithValue(LabelDPUName, "dpu-01"))
+			Expect(sa.Labels).To(HaveKeyWithValue(LabelDPUNamespace, "dpf-operator-system"))
+			Expect(sa.OwnerReferences).To(HaveLen(1))
+			Expect(sa.OwnerReferences[0].Kind).To(Equal("DPU"))
+			Expect(sa.OwnerReferences[0].Name).To(Equal("dpu-01"))
+
+			crb := &rbacv1.ClusterRoleBinding{}
+			Expect(fakeClient.Get(ctx, client.ObjectKey{Name: "dpu-agent-csr-dpf-operator-system.dpu-01"}, crb)).To(Succeed())
+			Expect(crb.Labels).To(HaveKeyWithValue(LabelDPUName, "dpu-01"))
+			Expect(crb.Labels).To(HaveKeyWithValue(LabelDPUNamespace, "dpf-operator-system"))
+			Expect(crb.OwnerReferences).To(BeEmpty())
+			Expect(crb.Subjects).To(Equal([]rbacv1.Subject{{
+				Kind:      rbacv1.ServiceAccountKind,
+				Name:      "da-dpu-01",
+				Namespace: "dpf-operator-system",
+			}}))
+			Expect(crb.RoleRef).To(Equal(rbacv1.RoleRef{
+				APIGroup: rbacv1.GroupName,
+				Kind:     "ClusterRole",
+				Name:     DefaultDPUAgentCSRClusterRole,
+			}))
+		})
+
+		It("owns the ServiceAccount by the DPUSet when the DPU belongs to one", func() {
+			dpuSet := &provisioningv1.DPUSet{ObjectMeta: metav1.ObjectMeta{Name: "dpuset-a", Namespace: "dpf-operator-system", UID: "dpuset-uid"}}
+			dpu := newTestDPU("dpf-operator-system")
+			dpu.Labels = map[string]string{DPUSetNameLabel: "dpuset-a", DPUSetNamespaceLabel: "dpf-operator-system"}
+			fakeClient := fullLifetimeTokenClient(scheme, dpu, dpuSet)
+
+			_, err := CreateDPUAgentServiceAccountToken(ctx, fakeClient, dpu)
+			Expect(err).NotTo(HaveOccurred())
+
+			sa := &corev1.ServiceAccount{}
+			Expect(fakeClient.Get(ctx, client.ObjectKey{Namespace: "dpf-operator-system", Name: "da-dpu-01"}, sa)).To(Succeed())
+			Expect(sa.OwnerReferences).To(HaveLen(1))
+			Expect(sa.OwnerReferences[0].Kind).To(Equal("DPUSet"))
+			Expect(sa.OwnerReferences[0].Name).To(Equal("dpuset-a"))
+		})
+
+		It("is idempotent and mints a token on every call", func() {
+			dpu := newTestDPU("dpf-operator-system")
+			fakeClient := fullLifetimeTokenClient(scheme, dpu)
+
+			_, err := CreateDPUAgentServiceAccountToken(ctx, fakeClient, dpu)
+			Expect(err).NotTo(HaveOccurred())
+			token, err := CreateDPUAgentServiceAccountToken(ctx, fakeClient, dpu)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(token).To(Equal("fake-token"))
+		})
+
+		It("requests a token that expires after the bootstrap token lifetime", func() {
+			dpu := newTestDPU("dpf-operator-system")
+			var gotExpiration *int64
+			var gotAudiences []string
+			fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(dpu).
+				WithInterceptorFuncs(interceptor.Funcs{
+					SubResourceCreate: func(ctx context.Context, c client.Client, subResourceName string, obj client.Object, subResource client.Object, opts ...client.SubResourceCreateOption) error {
+						if tr, ok := subResource.(*authenticationv1.TokenRequest); ok && subResourceName == "token" {
+							gotExpiration = tr.Spec.ExpirationSeconds
+							gotAudiences = tr.Spec.Audiences
+						}
+						return stampTokenLifetime(bootstrapTokenExpiration)(ctx, c, subResourceName, obj, subResource, opts...)
+					},
+				}).Build()
+
+			_, err := CreateDPUAgentServiceAccountToken(ctx, fakeClient, dpu)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(gotExpiration).To(HaveValue(Equal(int64(14400))))
+			Expect(gotAudiences).To(BeEmpty())
+		})
+
+		It("refuses a token response with no expiration", func() {
+			dpu := newTestDPU("dpf-operator-system")
+			fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(dpu).
+				WithInterceptorFuncs(interceptor.Funcs{
+					SubResourceCreate: func(ctx context.Context, c client.Client, subResourceName string, obj client.Object, subResource client.Object, opts ...client.SubResourceCreateOption) error {
+						err := c.SubResource(subResourceName).Create(ctx, obj, subResource, opts...)
+						if tr, ok := subResource.(*authenticationv1.TokenRequest); ok && subResourceName == "token" {
+							tr.Status.ExpirationTimestamp = metav1.Time{}
+						}
+						return err
+					},
+				}).Build()
+
+			_, err := CreateDPUAgentServiceAccountToken(ctx, fakeClient, dpu)
+			Expect(err).To(MatchError(ContainSubstring("response has no expiration")))
+			expectNoCSRClusterRoleBinding(fakeClient, "dpu-01", "dpf-operator-system")
+		})
+
+		It("refuses a token the API server issued for less than the requested lifetime", func() {
+			dpu := newTestDPU("dpf-operator-system")
+			fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(dpu).
+				WithInterceptorFuncs(interceptor.Funcs{SubResourceCreate: stampTokenLifetime(time.Minute)}).Build()
+
+			_, err := CreateDPUAgentServiceAccountToken(ctx, fakeClient, dpu)
+			Expect(err).To(MatchError(ContainSubstring("shorter than the requested")))
+			expectNoCSRClusterRoleBinding(fakeClient, "dpu-01", "dpf-operator-system")
+		})
+
+		It("patches an existing ServiceAccount and ClusterRoleBinding instead of updating them", func() {
+			dpu := newTestDPU("dpf-operator-system")
+			existingSA := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{
+				Name:      "da-dpu-01",
+				Namespace: "dpf-operator-system",
+				Labels:    map[string]string{"unrelated": "kept"},
+			}}
+			existingCRB := &rbacv1.ClusterRoleBinding{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:              "dpu-agent-csr-dpf-operator-system.dpu-01",
+					Labels:            map[string]string{"unrelated": "kept"},
+					CreationTimestamp: metav1.Now(),
+				},
+				RoleRef: rbacv1.RoleRef{
+					APIGroup: rbacv1.GroupName,
+					Kind:     "ClusterRole",
+					Name:     DefaultDPUAgentCSRClusterRole,
+				},
+			}
+			fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(dpu, existingSA, existingCRB).
+				WithInterceptorFuncs(interceptor.Funcs{
+					SubResourceCreate: stampTokenLifetime(bootstrapTokenExpiration),
+					Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+						return fmt.Errorf("unexpected full update of %T %s", obj, obj.GetName())
+					},
+				}).Build()
+
+			token, err := CreateDPUAgentServiceAccountToken(ctx, fakeClient, dpu)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(token).To(Equal("fake-token"))
+
+			sa := &corev1.ServiceAccount{}
+			Expect(fakeClient.Get(ctx, client.ObjectKey{Namespace: "dpf-operator-system", Name: "da-dpu-01"}, sa)).To(Succeed())
+			Expect(sa.Labels).To(HaveKeyWithValue("unrelated", "kept"))
+			Expect(sa.Labels).To(HaveKeyWithValue(LabelDPUName, "dpu-01"))
+
+			crb := &rbacv1.ClusterRoleBinding{}
+			Expect(fakeClient.Get(ctx, client.ObjectKey{Name: "dpu-agent-csr-dpf-operator-system.dpu-01"}, crb)).To(Succeed())
+			Expect(crb.Labels).To(HaveKeyWithValue("unrelated", "kept"))
+			Expect(crb.Subjects).To(HaveLen(1))
+			Expect(crb.RoleRef.Name).To(Equal(DefaultDPUAgentCSRClusterRole))
+		})
+
+		It("recreates an existing ClusterRoleBinding whose roleRef points at another role", func() {
+			dpu := newTestDPU("dpf-operator-system")
+			staleCRB := &rbacv1.ClusterRoleBinding{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:              "dpu-agent-csr-dpf-operator-system.dpu-01",
+					CreationTimestamp: metav1.Now(),
+				},
+				RoleRef: rbacv1.RoleRef{
+					APIGroup: rbacv1.GroupName,
+					Kind:     "ClusterRole",
+					Name:     "some-other-role",
+				},
+			}
+			fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(dpu, staleCRB).
+				WithInterceptorFuncs(interceptor.Funcs{SubResourceCreate: stampTokenLifetime(bootstrapTokenExpiration)}).Build()
+
+			token, err := CreateDPUAgentServiceAccountToken(ctx, fakeClient, dpu)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(token).To(Equal("fake-token"))
+
+			crb := &rbacv1.ClusterRoleBinding{}
+			Expect(fakeClient.Get(ctx, client.ObjectKey{Name: "dpu-agent-csr-dpf-operator-system.dpu-01"}, crb)).To(Succeed())
+			Expect(crb.RoleRef.Name).To(Equal(DefaultDPUAgentCSRClusterRole))
+			Expect(crb.Subjects).To(HaveLen(1))
+		})
+
+		It("creates the ServiceAccount in the DPU namespace", func() {
+			dpu := newTestDPU("other-namespace")
+			Expect(dpu.Namespace).NotTo(Equal(hostutil.DPFNamespace))
+			fakeClient := fullLifetimeTokenClient(scheme, dpu)
+
+			token, err := CreateDPUAgentServiceAccountToken(ctx, fakeClient, dpu)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(token).To(Equal("fake-token"))
+
+			sa := &corev1.ServiceAccount{}
+			Expect(fakeClient.Get(ctx, client.ObjectKey{Namespace: "other-namespace", Name: "da-dpu-01"}, sa)).To(Succeed())
+			crb := &rbacv1.ClusterRoleBinding{}
+			Expect(fakeClient.Get(ctx, client.ObjectKey{Name: DPUAgentCSRClusterRoleBindingName("dpu-01", "other-namespace")}, crb)).To(Succeed())
+			Expect(crb.Subjects[0].Namespace).To(Equal("other-namespace"))
+		})
+	})
+
+	Describe("DeleteDPUAgentBootstrapCredentials", func() {
+		It("deletes the DPU's bootstrap tokens, ServiceAccount and CSR ClusterRoleBinding", func() {
 			matchingSecret := &corev1.Secret{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "bootstrap-token-abc123",
@@ -529,22 +763,64 @@ var _ = Describe("ZT Bootstrap", func() {
 				},
 				Type: corev1.SecretTypeBootstrapToken,
 			}
-			fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(matchingSecret, otherSecret).Build()
+			sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "da-dpu-01", Namespace: "dpf-operator-system"}}
+			otherSA := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "da-dpu-02", Namespace: "dpf-operator-system"}}
+			crb := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "dpu-agent-csr-dpf-operator-system.dpu-01"}}
+			otherCRB := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "dpu-agent-csr-dpf-operator-system.dpu-02"}}
+			fakeClient := fake.NewClientBuilder().WithScheme(scheme).
+				WithObjects(matchingSecret, otherSecret, sa, otherSA, crb, otherCRB).Build()
 
-			err := DeleteDPUAgentBootstrapTokens(ctx, fakeClient, "dpu-01", "dpf-operator-system")
-			Expect(err).NotTo(HaveOccurred())
+			Expect(DeleteDPUAgentBootstrapCredentials(ctx, fakeClient, "dpu-01", "dpf-operator-system")).To(Succeed())
 
 			secretList := &corev1.SecretList{}
 			Expect(fakeClient.List(ctx, secretList, client.InNamespace("kube-system"))).To(Succeed())
 			Expect(secretList.Items).To(HaveLen(1))
 			Expect(secretList.Items[0].Name).To(Equal("bootstrap-token-xyz789"))
+
+			err := fakeClient.Get(ctx, client.ObjectKeyFromObject(sa), &corev1.ServiceAccount{})
+			Expect(apierrors.IsNotFound(err)).To(BeTrue())
+			Expect(fakeClient.Get(ctx, client.ObjectKeyFromObject(otherSA), &corev1.ServiceAccount{})).To(Succeed())
+
+			err = fakeClient.Get(ctx, client.ObjectKeyFromObject(crb), &rbacv1.ClusterRoleBinding{})
+			Expect(apierrors.IsNotFound(err)).To(BeTrue())
+			Expect(fakeClient.Get(ctx, client.ObjectKeyFromObject(otherCRB), &rbacv1.ClusterRoleBinding{})).To(Succeed())
 		})
 
-		It("should not fail when no tokens exist", func() {
+		It("succeeds when none of the credentials exist", func() {
 			fakeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
 
-			err := DeleteDPUAgentBootstrapTokens(ctx, fakeClient, "dpu-01", "dpf-operator-system")
-			Expect(err).NotTo(HaveOccurred())
+			Expect(DeleteDPUAgentBootstrapCredentials(ctx, fakeClient, "dpu-01", "dpf-operator-system")).To(Succeed())
+		})
+
+		It("deletes the Secret, ServiceAccount and ClusterRoleBinding for a DPU outside the DPF namespace", func() {
+			const otherNamespace = "other-namespace"
+			Expect(otherNamespace).NotTo(Equal(hostutil.DPFNamespace))
+
+			secret := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "bootstrap-token-other",
+					Namespace: "kube-system",
+					Labels: map[string]string{
+						LabelDPUName:      "dpu-01",
+						LabelDPUNamespace: otherNamespace,
+					},
+				},
+				Type: corev1.SecretTypeBootstrapToken,
+			}
+			sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "da-dpu-01", Namespace: otherNamespace}}
+			crb := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "dpu-agent-csr-other-namespace.dpu-01"}}
+			fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(secret, sa, crb).Build()
+
+			Expect(DeleteDPUAgentBootstrapCredentials(ctx, fakeClient, "dpu-01", otherNamespace)).To(Succeed())
+
+			secretList := &corev1.SecretList{}
+			Expect(fakeClient.List(ctx, secretList, client.InNamespace("kube-system"))).To(Succeed())
+			Expect(secretList.Items).To(BeEmpty())
+
+			err := fakeClient.Get(ctx, client.ObjectKeyFromObject(crb), &rbacv1.ClusterRoleBinding{})
+			Expect(apierrors.IsNotFound(err)).To(BeTrue())
+			err = fakeClient.Get(ctx, client.ObjectKeyFromObject(sa), &corev1.ServiceAccount{})
+			Expect(apierrors.IsNotFound(err)).To(BeTrue())
 		})
 	})
 
