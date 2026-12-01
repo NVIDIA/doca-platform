@@ -39,7 +39,6 @@ import (
 	dutil "github.com/nvidia/doca-platform/internal/provisioning/controllers/dpu/util"
 	cutil "github.com/nvidia/doca-platform/internal/provisioning/controllers/util"
 	"github.com/nvidia/doca-platform/internal/provisioning/dpuflavortemplate"
-	"github.com/nvidia/doca-platform/internal/utils"
 	"github.com/nvidia/doca-platform/internal/utils/tracing"
 	"github.com/nvidia/doca-platform/pkg/certmanager"
 	"github.com/nvidia/doca-platform/pkg/conditions"
@@ -287,7 +286,8 @@ func (r *DPUDeviceReconciler) reconcileDelete(ctx context.Context, dpuDevice *pr
 	return ctrl.Result{}, nil
 }
 
-// reconcile handles the main reconciliation logic for DPUDevice
+// reconcile handles the main reconciliation logic for DPUDevice. It runs the steps returned by
+// reconcileSteps in order, and returns early when a step asks to stop or returns an error.
 func (r *DPUDeviceReconciler) reconcile(ctx context.Context, dpuDevice *provisioningv1.DPUDevice) (ctrl.Result, error) {
 	log := log.FromContext(ctx)
 
@@ -304,160 +304,13 @@ func (r *DPUDeviceReconciler) reconcile(ctx context.Context, dpuDevice *provisio
 		}
 	}()
 
-	if dpuDevice.Labels == nil {
-		dpuDevice.Labels = make(map[string]string)
-	}
-
-	// Discovery does not run again once the device is Discovered, so a CMX
-	// device found before the hostless label existed is corrected here, before
-	// node attachment creates the synthetic DPUNode.
-	backfillCMXDevice(dpuDevice)
-
-	// 1. Check if the DPUDevice is attached to a DpuNode
-	shouldContinue, result, err := r.checkDPUNodeAttachment(ctx, dpuDevice)
-	if !shouldContinue {
-		return result, err
-	}
-
-	dpfOperatorConfig, err := utils.GetDPFOperatorConfig(ctx, r.Client)
-	if err != nil {
-		log.Error(err, "Failed to get operator config")
-		return ctrl.Result{}, err
-	}
-
-	// Reconcile the per-DPU SPIRE ClusterStaticEntry for SPIFFE-mode DPUs. No-op otherwise.
-	if err := r.reconcileSPIFFEEntry(ctx, dpuDevice, dpfOperatorConfig); err != nil {
-		log.Error(err, "Failed to reconcile SPIFFE ClusterStaticEntry")
-		return ctrl.Result{}, err
-	}
-
-	// 2. For GNOI case skip reconsiliation for now
-	dpuInstallInterface := dpfOperatorConfig.Spec.ProvisioningController.InstallInterface
-
-	//nolint:staticcheck // SA1019: InstallViaGNOI is deprecated but still supported for backward compatibility
-	usesRedfish := dpuInstallInterface != nil && dpuInstallInterface.InstallViaHostAgent == nil && dpuInstallInterface.InstallViaGNOI == nil
-	skipHWProvisioning := dpuDevice.Labels[provisioningv1.DPUDeviceLabelSkipHWProvisioning] == labelValueTrue
-
-	// copy spec IP/Port to status but keep certificate lifecycle off devices that skipHWProvisioning
-	syncObservedBMCAddress(dpuDevice, usesRedfish && !skipHWProvisioning)
-
-	if !usesRedfish {
-		reconcileNonRedfish(dpuDevice)
-		return ctrl.Result{}, nil
-	}
-
-	// Redfish install interface
-
-	if skipHWProvisioning {
-		// until redfish support is implemented, skip hardware provisioning
-		log.Info("skip-hw-provisioning label set - skipping DPUDevice initialization and discovery")
-		conditions.AddTrue(dpuDevice, provisioningv1.ConditionDpuDeviceInitialized)
-		conditions.AddTrue(dpuDevice, provisioningv1.ConditionDpuDeviceDiscovered)
-		conditions.AddTrue(dpuDevice, provisioningv1.ConditionDpuDeviceReady)
-		setDPUDeviceLabels(dpuDevice)
-		return ctrl.Result{}, nil
-	}
-
-	// Check if BMCIP and Port are set, provide defaults if not
-	if dpuDevice.Status.BMCIP == nil {
-		err := fmt.Errorf("BMCIP for DPUDevice %s is required but not set", dpuDevice.Name)
-		conditions.AddTrue(dpuDevice, provisioningv1.ConditionDpuDeviceError)
-		conditions.AddFalse(dpuDevice, provisioningv1.ConditionDpuDeviceReady,
-			conditions.ReasonError,
-			conditions.ConditionMessage(err.Error()))
-		return ctrl.Result{}, err
-	}
-
-	bmcCertAddressStale, err := r.reconcileBMCIPChange(ctx, dpuDevice)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-
-	// Check for disallowed mode switch (per-device → shared)
-	if !r.isModeSwitchAllowed(dpuDevice) {
-		conditions.AddFalse(dpuDevice, provisioningv1.ConditionBMCCredentialsReady,
-			conditions.ConditionReason(provisioningv1.ReasonModeSwitchNotAllowed),
-			conditions.ConditionMessage("Switching from per-device to shared credentials is not allowed. Delete and recreate the DPUDevice to use shared mode."))
-		return ctrl.Result{}, nil
-	}
-
-	if result, stop, err := r.checkBMCCredentialSecretUniqueness(ctx, dpuDevice); stop || err != nil {
-		return result, err
-	}
-
-	result, stop, err := r.ensureDPUDeviceInitialized(ctx, dpuDevice, bmcCertAddressStale, dpfOperatorConfig)
-	if stop || err != nil {
-		return result, err
-	}
-
-	if !meta.IsStatusConditionTrue(dpuDevice.Status.Conditions, string(provisioningv1.ConditionDpuDeviceDiscovered)) {
-		err = r.discoverDPUDevice(ctx, dpuDevice)
-		if err != nil {
-			if errors.Is(err, errChassisNotPublished) {
-				// Poll at a fixed interval rather than returning the error, whose workqueue
-				// backoff would keep growing while the BMC finishes publishing the DPU.
-				conditions.AddFalse(dpuDevice, provisioningv1.ConditionDpuDeviceDiscovered,
-					conditions.ReasonPending,
-					conditions.ConditionMessage(err.Error()))
-				return ctrl.Result{RequeueAfter: discoveryRetryInterval}, nil
-			}
-			log.Error(err, "Failed to discover DPUDevice")
-			conditions.AddFalse(dpuDevice, provisioningv1.ConditionDpuDeviceDiscovered,
-				conditions.ReasonError,
-				conditions.ConditionMessage(err.Error()))
-			return ctrl.Result{}, err
-		}
-	}
-
-	conditions.AddTrue(dpuDevice, provisioningv1.ConditionDpuDeviceReady)
-
-	// Rotate the BMC mTLS server certificate before it expires (time-based) or on manual request.
-	result, err = r.reconcileServerCertRotation(ctx, dpuDevice, bmcServerCertRenewBefore(dpfOperatorConfig))
-	if err != nil {
-		log.Error(err, "Failed to reconcile BMC server certificate rotation")
-		return result, err
-	}
-
-	// Skip the success log when the server-certificate rotation is still in progress or has failed
-	// (without a returned error, e.g. a backoff requeue).
-	if cond := conditions.Get(dpuDevice, provisioningv1.ConditionDpuDeviceBMCServerCertificateReady); cond != nil && cond.Status != metav1.ConditionTrue {
-		// BMC IP change makes the configured endpoint unusable so DPUDevice is not ready anymore.
-		if bmcCertAddressStale {
-			conditions.AddFalse(dpuDevice, provisioningv1.ConditionDpuDeviceReady,
-				conditions.ConditionReason(cond.Reason),
-				conditions.ConditionMessage(cond.Message))
-		}
-		return result, nil
-	}
-
-	caResult, err := r.reconcileCATrustBundle(ctx, dpuDevice)
-	if err != nil {
-		return caResult, err
-	}
-	result = soonestRequeue(result, caResult)
-
-	// Runs last so that a BMC that is only reachable after certificate recovery is not blocked by it.
-	if err := r.reconcileDynamicFields(ctx, dpuDevice); err != nil {
-		// This is the only steady-state path that opens a verified mTLS connection, so a certificate
-		// trust failure surfaces here rather than in reconcileServerCertRotation, which short-circuits
-		// without contacting the BMC while the recorded expiry is outside the renew window. Route it
-		// to the handlers that own recovery; returning a bare error would leave
-		// BMCServerCertificateReady reporting True while verified mTLS is broken.
-		if rfclient.IsBMCServerCertUntrusted(err) {
-			if dpuDevice.Status.BMCServerCertificate == nil {
-				dpuDevice.Status.BMCServerCertificate = &provisioningv1.CertificateStatus{}
-			}
-			return r.recoverServerCert(ctx, dpuDevice, dpuDevice.Status.BMCServerCertificate, err)
-		}
-		if rfclient.IsRedfishClientCertStale(err) {
-			return r.recoverRedfishClientCert(ctx, dpuDevice, err)
-		}
-		log.Error(err, "Failed to reconcile dynamic fields")
+	state := &reconcileState{}
+	if result, stopped, err := runReconcileSteps(ctx, dpuDevice, state, r.reconcileSteps()); stopped {
 		return result, err
 	}
 
 	log.Info("DPUDevice reconciled successfully", "dpuDevice", dpuDevice.Name)
-	return result, nil
+	return state.result, nil
 }
 
 // reconcileNonRedfish handles a DPUDevice whose install interface is not Redfish, where DPF does not
