@@ -37,13 +37,23 @@ import (
 )
 
 const (
-	waitingForBMCRShimReason  = "WaitingForBMCRShim"
-	bmcRShimWaitTimeoutReason = "BMCRShimWaitTimeout"
-	armPowerOnTimeoutReason   = "DPUArmPowerOnTimeout"
-	lowPowerStandbyReason     = "BMCRShimUnavailableLowPowerStandby"
+	waitingForBMCRShimReason      = "WaitingForBMCRShim"
+	bmcRShimWaitTimeoutReason     = "BMCRShimWaitTimeout"
+	armPowerOnTimeoutReason       = "DPUArmPowerOnTimeout"
+	lowPowerStandbyReason         = "BMCRShimUnavailableLowPowerStandby"
+	waitingForHostPrivilegeReason = "WaitingForHostPrivilegeVerification"
 
-	armPowerOnWaitTimeout = 5 * time.Minute
-	bmcRShimWaitTimeout   = 10 * time.Minute
+	armPowerOnWaitTimeout         = 5 * time.Minute
+	bmcRShimWaitTimeout           = 10 * time.Minute
+	hostPrivilegeMaxRetries int32 = 2
+)
+
+var (
+	// hostPrivilegeVerifyDelay is how long we wait after an accepted HostPrivilegeConfig PATCH
+	// before reading the pending value back. The BMC samples the NIC every 30s, so an earlier
+	// read can still return the old value; 40s gives a safety buffer.
+	hostPrivilegeVerifyDelay = 40 * time.Second
+	hostPrivilegeNow         = time.Now
 )
 
 func ConfigFWParameters(ctx context.Context, dpu *provisioningv1.DPU, ctrlCtx *dutil.ControllerContext) (provisioningv1.DPUStatus, error) {
@@ -95,29 +105,7 @@ func ConfigFWParameters(ctx context.Context, dpu *provisioningv1.DPU, ctrlCtx *d
 	}
 
 	if dpu.Status.DPUType == provisioningv1.DPUTypeBlueField4 {
-		resp, _, err := client.SetHostPrivilegeRestricted(ctx)
-		if err != nil {
-			err = fmt.Errorf("failed to set host privilege to restricted: %w", err)
-			cutil.SetDPUCondition(state, cutil.NewCondition(provisioningv1.DPUCondFWConfigured.String(), err, "FailedToSetHostPrivilege", err.Error()))
-			return *state, err
-		} else if resp.StatusCode() != http.StatusOK {
-			err = fmt.Errorf("status code: %d is not OK", resp.StatusCode())
-			cutil.SetDPUCondition(state, cutil.NewCondition(provisioningv1.DPUCondFWConfigured.String(), err, "FailedToSetHostPrivilege", err.Error()))
-			return *state, err
-		}
-		logger.Info("successfully set host privilege to restricted via BMC")
-
-		state.Phase = provisioningv1.DPUUpdateFirmware
-		// The PLDM submit gate treats any RedfishTaskID as an accepted update; only IDs
-		// checkpointed inside DPUUpdateFirmware may count. Drop this run's per-update markers too,
-		// so a stale Submitted cannot skip the submit and a stale Activated cannot skip activating
-		// the new bundle.
-		state.RedfishTaskID = nil
-		removeCondition(state, provisioningv1.DPUCondFwBundleSubmitted)
-		removeCondition(state, provisioningv1.DPUCondFwBundleArmShutdown)
-		removeCondition(state, provisioningv1.DPUCondFwBundleActivated)
-		cutil.SetDPUCondition(state, cutil.DPUCondition(provisioningv1.DPUCondFWConfigured, "", ""))
-		return *state, nil
+		return configureBF4HostPrivilege(ctx, client, state)
 	}
 
 	flavor := &provisioningv1.DPUFlavor{}
@@ -252,4 +240,91 @@ func markStalled(ctx context.Context, state *provisioningv1.DPUStatus, dpu *prov
 			ctrlCtx.Recorder.Event(dpu, corev1.EventTypeWarning, reason, msg)
 		}
 	}
+}
+
+// setHostPrivilegeWaitingCondition reports on FWConfigured that the handler waits to verify
+// the given HostPrivilegeConfig PATCH attempt.
+func setHostPrivilegeWaitingCondition(state *provisioningv1.DPUStatus, attempt int32) {
+	msg := fmt.Sprintf("waiting %s to verify host privilege mode is %s (attempt %d/%d)",
+		hostPrivilegeVerifyDelay, rc.HostPrivilegeModeRestricted, attempt, hostPrivilegeMaxRetries+1)
+	cutil.SetDPUCondition(state, cutil.NewCondition(
+		provisioningv1.DPUCondFWConfigured.String(),
+		errors.New(msg),
+		waitingForHostPrivilegeReason,
+		msg))
+}
+
+// configureBF4HostPrivilege sets the pending BF4 host privilege mode to Restricted and advances
+// to Update Firmware once the BMC reports it. The BMC can answer the PATCH with HTTP 200 and
+// still store only part of the mode, so each PATCH is verified after hostPrivilegeVerifyDelay
+// and repeated up to hostPrivilegeMaxRetries times. The retry state is cleared on leaving the
+// phase.
+func configureBF4HostPrivilege(ctx context.Context, client *rc.Client, state *provisioningv1.DPUStatus) (provisioningv1.DPUStatus, error) {
+	logger := log.FromContext(ctx)
+	hp := state.HostPrivilegeConfig
+
+	if hp != nil && hp.LastPatchTime != nil && hostPrivilegeNow().Sub(hp.LastPatchTime.Time) < hostPrivilegeVerifyDelay {
+		setHostPrivilegeWaitingCondition(state, hp.Attempts)
+		return *state, nil
+	}
+
+	// If we have a pending PATCH whose verification delay has elapsed, verify it via GET.
+	if hp != nil && hp.LastPatchTime != nil {
+		_, cfg, err := client.GetHostPrivilegeConfigSettings(ctx)
+		if err != nil {
+			err = fmt.Errorf("failed to get host privilege config: %w", err)
+			cutil.SetDPUCondition(state, cutil.NewCondition(provisioningv1.DPUCondFWConfigured.String(), err, "FailedToGetHostPrivilege", err.Error()))
+			return *state, err
+		}
+		if cfg.PrivilegeMode == rc.HostPrivilegeModeRestricted {
+			logger.Info("successfully verified host privilege is restricted via BMC", "attempts", hp.Attempts)
+			state.Phase = provisioningv1.DPUUpdateFirmware
+			state.HostPrivilegeConfig = nil
+			// The PLDM submit gate treats any RedfishTaskID as an accepted update; only IDs
+			// checkpointed inside DPUUpdateFirmware may count. Drop this run's per-update markers too,
+			// so a stale Submitted cannot skip the submit and a stale Activated cannot skip activating
+			// the new bundle.
+			state.RedfishTaskID = nil
+			removeCondition(state, provisioningv1.DPUCondFwBundleSubmitted)
+			removeCondition(state, provisioningv1.DPUCondFwBundleArmShutdown)
+			removeCondition(state, provisioningv1.DPUCondFwBundleActivated)
+			cutil.SetDPUCondition(state, cutil.DPUCondition(provisioningv1.DPUCondFWConfigured, "", ""))
+			return *state, nil
+		}
+
+		if hp.Attempts > hostPrivilegeMaxRetries {
+			err := fmt.Errorf("host privilege mode remained %q after %d attempts", cfg.PrivilegeMode, hp.Attempts)
+			logger.Error(err, "failed to verify host privilege restricted after max retries")
+			cutil.SetDPUCondition(state, cutil.NewCondition(provisioningv1.DPUCondFWConfigured.String(), err, "FailedToSetHostPrivilege", err.Error()))
+			state.Phase = provisioningv1.DPUError
+			state.HostPrivilegeConfig = nil
+			return *state, nil
+		}
+
+		logger.Info("host privilege mode not restricted after verification delay, retrying immediately",
+			"privilegeMode", cfg.PrivilegeMode, "attempt", hp.Attempts, "maxAttempts", hostPrivilegeMaxRetries+1)
+	}
+
+	resp, _, err := client.SetHostPrivilegeRestricted(ctx)
+	if err != nil {
+		err = fmt.Errorf("failed to set host privilege to restricted: %w", err)
+		cutil.SetDPUCondition(state, cutil.NewCondition(provisioningv1.DPUCondFWConfigured.String(), err, "FailedToSetHostPrivilege", err.Error()))
+		return *state, err
+	} else if resp.StatusCode() != http.StatusOK {
+		err = fmt.Errorf("status code: %d is not OK", resp.StatusCode())
+		cutil.SetDPUCondition(state, cutil.NewCondition(provisioningv1.DPUCondFWConfigured.String(), err, "FailedToSetHostPrivilege", err.Error()))
+		return *state, err
+	}
+
+	if hp == nil {
+		hp = &provisioningv1.HostPrivilegeConfigStatus{}
+		state.HostPrivilegeConfig = hp
+	}
+	hp.Attempts++
+	now := metav1.NewTime(hostPrivilegeNow())
+	hp.LastPatchTime = &now
+	logger.Info("set host privilege to restricted via BMC; waiting before verifying",
+		"attempt", hp.Attempts, "maxAttempts", hostPrivilegeMaxRetries+1, "verifyDelay", hostPrivilegeVerifyDelay)
+	setHostPrivilegeWaitingCondition(state, hp.Attempts)
+	return *state, nil
 }

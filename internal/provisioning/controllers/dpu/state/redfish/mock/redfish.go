@@ -90,9 +90,13 @@ type RedfishMockServer struct {
 	taskHTTPStatus                  int                      // Override HTTP status returned by GET task; 0 means default 200
 	taskHTTPBody                    string                   // Override raw body when taskHTTPStatus != 0
 	selEntries                      []client.SELEntry        // System Event Log entries returned by GET SEL/Entries
-	hostPrivilegeError              bool                     // Simulate HostPrivilegeConfig endpoint error for testing
+	hostPrivilegeError              bool                     // Simulate HostPrivilegeConfig PATCH endpoint error for testing
+	hostPrivilegeGetError           bool                     // Simulate HostPrivilegeConfig GET endpoint error for testing
+	hostPrivilegeIgnorePatchCount   int                      // Number of PATCH calls that return 200 without updating hostPrivilegeMode
+	hostPrivilegePatchCount         atomic.Int32             // Number of HostPrivilegeConfig/Settings PATCHes received
+	hostPrivilegeGetCount           atomic.Int32             // Number of HostPrivilegeConfig GETs received
 	replaceCertError                bool                     // Simulate CertificateService.ReplaceCertificate returning 500 (BMC key mismatch)
-	hostPrivilegeMode               string                   // Current host privilege mode: "Privileged" or "Restricted"
+	hostPrivilegeMode               string                   // Current host privilege mode: "Custom", "Privileged", or "Restricted"
 	bootSourceOverrideTarget        string                   // BootSourceOverrideTarget returned by GET Settings
 	bootSourceOverrideEnabled       string                   // BootSourceOverrideEnabled returned by GET Settings
 	virtualMediaInserted            map[string]bool          // Inserted state per VirtualMedia ID (IMAGE, CONFIG)
@@ -1711,13 +1715,50 @@ func (r *RedfishMockServer) SetSELEntries(entries []client.SELEntry) {
 	r.selEntries = entries
 }
 
-// SetHostPrivilegeError enables or disables HostPrivilegeConfig endpoint error simulation for testing
+// SetHostPrivilegeError enables or disables HostPrivilegeConfig PATCH endpoint error simulation for testing
 func (r *RedfishMockServer) SetHostPrivilegeError(simulateError bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	r.hostPrivilegeError = simulateError
+}
+
+// SetHostPrivilegeGetError enables or disables HostPrivilegeConfig GET endpoint error simulation for testing
+func (r *RedfishMockServer) SetHostPrivilegeGetError(simulateError bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.hostPrivilegeGetError = simulateError
+}
+
+// SetHostPrivilegeIgnorePatchCount makes the next n HostPrivilegeConfig PATCH requests return HTTP 200
+// without updating hostPrivilegeMode, simulating the BMC bug where the setting does not take effect.
+func (r *RedfishMockServer) SetHostPrivilegeIgnorePatchCount(n int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.hostPrivilegeIgnorePatchCount = n
+}
+
+// GetHostPrivilegePatchCount returns how many HostPrivilegeConfig/Settings PATCHes the mock received.
+func (r *RedfishMockServer) GetHostPrivilegePatchCount() int {
+	return int(r.hostPrivilegePatchCount.Load())
+}
+
+// GetHostPrivilegeGetCount returns how many HostPrivilegeConfig GETs the mock received.
+func (r *RedfishMockServer) GetHostPrivilegeGetCount() int {
+	return int(r.hostPrivilegeGetCount.Load())
+}
+
+// SetHostPrivilegeMode sets the host privilege mode that GET returns, simulating a change made
+// outside of Redfish (for example the DPU agent resetting the host privilege NV parameters).
+func (r *RedfishMockServer) SetHostPrivilegeMode(mode string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.hostPrivilegeMode = mode
 }
 
 // GetHostPrivilegeMode returns the current host privilege mode
 func (r *RedfishMockServer) GetHostPrivilegeMode() string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	return r.hostPrivilegeMode
 }
 
@@ -1790,14 +1831,45 @@ func (r *RedfishMockServer) handleBMCRShimOem(w http.ResponseWriter, req *http.R
 	}
 }
 
-// handleHostPrivilegeConfigSettings handles PATCH requests to the HostPrivilegeConfig/Settings endpoint
+// handleHostPrivilegeConfigSettings handles GET and PATCH requests to the HostPrivilegeConfig/Settings endpoint
 func (r *RedfishMockServer) handleHostPrivilegeConfigSettings(w http.ResponseWriter, req *http.Request) {
-	if req.Method != http.MethodPatch {
+	switch req.Method {
+	case http.MethodGet:
+		r.hostPrivilegeGetCount.Add(1)
+
+		r.mu.RLock()
+		getErr := r.hostPrivilegeGetError
+		mode := r.hostPrivilegeMode
+		r.mu.RUnlock()
+
+		if getErr {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusInternalServerError)
+			writeJSONResponse(w, map[string]interface{}{"error": "HostPrivilegeConfig GET endpoint unavailable"})
+			return
+		}
+
+		writeJSONResponse(w, map[string]interface{}{
+			"@odata.id":     req.URL.Path,
+			"@odata.type":   "#NvidiaHostPrivilegeConfig.v1_0_0.NvidiaHostPrivilegeConfig",
+			"Id":            "Settings",
+			"Name":          "Host Privilege Configuration Settings",
+			"PrivilegeMode": mode,
+		})
+		return
+	case http.MethodPatch:
+	default:
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 
-	if r.hostPrivilegeError {
+	r.hostPrivilegePatchCount.Add(1)
+
+	r.mu.RLock()
+	patchErr := r.hostPrivilegeError
+	r.mu.RUnlock()
+
+	if patchErr {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusInternalServerError)
 		writeJSONResponse(w, map[string]interface{}{"error": "HostPrivilegeConfig endpoint unavailable"})
@@ -1811,7 +1883,13 @@ func (r *RedfishMockServer) handleHostPrivilegeConfigSettings(w http.ResponseWri
 	}
 
 	if mode, ok := body["PrivilegeMode"].(string); ok {
-		r.hostPrivilegeMode = mode
+		r.mu.Lock()
+		if r.hostPrivilegeIgnorePatchCount > 0 {
+			r.hostPrivilegeIgnorePatchCount--
+		} else {
+			r.hostPrivilegeMode = mode
+		}
+		r.mu.Unlock()
 	}
 
 	w.WriteHeader(http.StatusOK)

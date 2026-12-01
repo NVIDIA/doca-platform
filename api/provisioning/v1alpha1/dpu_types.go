@@ -568,6 +568,28 @@ type DPUStatus struct {
 	// that the restart has completed.
 	// +optional
 	BMCLastResetTimeBeforeRestart *string `json:"bmcLastResetTimeBeforeRestart,omitempty"`
+
+	// HostPrivilegeConfig tracks BF4 HostPrivilegeConfig PATCH verification
+	// and retry progress during Config FW Parameters. It is cleared when the
+	// DPU leaves that phase.
+	// +optional
+	HostPrivilegeConfig *HostPrivilegeConfigStatus `json:"hostPrivilegeConfig,omitempty"`
+}
+
+// HostPrivilegeConfigStatus tracks BF4 HostPrivilegeConfig PATCH verification
+// and retry progress while the DPU is in Config FW Parameters.
+type HostPrivilegeConfigStatus struct {
+	// Attempts is the number of HostPrivilegeConfig PATCH requests accepted
+	// (HTTP 200) by the BMC during the current Config FW Parameters pass.
+	// +optional
+	// +kubebuilder:validation:Minimum=1
+	Attempts int32 `json:"attempts,omitempty"`
+
+	// LastPatchTime is when the last accepted HostPrivilegeConfig PATCH was
+	// sent. The controller waits before reading the pending value back,
+	// because the BMC samples the NIC only every 30 seconds.
+	// +optional
+	LastPatchTime *metav1.Time `json:"lastPatchTime,omitempty"`
 }
 
 type Firmware struct {

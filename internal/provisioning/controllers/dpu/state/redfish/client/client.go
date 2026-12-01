@@ -990,6 +990,24 @@ func (c *Client) DisableHostRshim(ctx context.Context) (*resty.Response, *Extend
 	})
 }
 
+const (
+	// HostPrivilegeModeRestricted is the PrivilegeMode value for restricted host privilege.
+	HostPrivilegeModeRestricted = "Restricted"
+)
+
+// HostPrivilegeConfig represents the Redfish HostPrivilegeConfig(/Settings) resource.
+type HostPrivilegeConfig struct {
+	PrivilegeMode string `json:"PrivilegeMode"`
+}
+
+// GetHostPrivilegeConfigSettings GETs the pending HostPrivilegeConfig/Settings resource.
+// Currently only BF4 is supported. BF3 uses a different path:
+//
+//	redfish/v1/Chassis/Card1/NetworkAdapters/NvidiaNetworkAdapter/Oem/Nvidia/HostPrivilegeConfig/Settings
+func (c *Client) GetHostPrivilegeConfigSettings(ctx context.Context) (*resty.Response, *HostPrivilegeConfig, error) {
+	return read[HostPrivilegeConfig](ctx, c, RedfishAPIs.Path("APIHostPrivilegeConfigSettings"))
+}
+
 // SetHostPrivilegeRestricted sets PrivilegeMode to Restricted via the HostPrivilegeConfig/Settings resource.
 // Currently only BF4 is supported. BF3 uses a different path:
 //
@@ -999,7 +1017,7 @@ func (c *Client) SetHostPrivilegeRestricted(ctx context.Context) (*resty.Respons
 		return cmxSkippedAction("SetHostPrivilegeRestricted")
 	}
 	payload := map[string]interface{}{
-		"PrivilegeMode": "Restricted",
+		"PrivilegeMode": HostPrivilegeModeRestricted,
 	}
 	return do[ExtendedInfo](func() (*resty.Response, error) {
 		return c.Client.R().SetContext(ctx).
