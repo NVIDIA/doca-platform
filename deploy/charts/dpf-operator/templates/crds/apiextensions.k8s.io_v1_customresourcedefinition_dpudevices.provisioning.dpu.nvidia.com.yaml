@@ -356,6 +356,42 @@ spec:
                 - BlueField4
                 - BlueField4CMX
                 type: string
+              nics:
+                description: |-
+                  NICs is one entry per ConnectX chassis on the node, ordered by
+                  LocationOrdinalValue. A BlueField4CMX node reports both CX9s here.
+                  Firmware versions are stored on the DPU, not on these entries.
+                  Optional, so BlueField3 and BlueField4 objects are unchanged.
+                items:
+                  description: DPUDeviceNIC is one ConnectX on the node.
+                  properties:
+                    id:
+                      description: |-
+                        ID is the Redfish chassis id, for example CX_0. A BlueField chassis id
+                        is Card1 or BlueField_0.
+                      minLength: 1
+                      type: string
+                    model:
+                      description: |-
+                        Model is the ConnectX product name, for example
+                        "ConnectX-9 800GE 2P NIC".
+                      minLength: 1
+                      type: string
+                    opn:
+                      description: OPN is the Ordering Part Number of the ConnectX.
+                      minLength: 1
+                      type: string
+                    serialNumber:
+                      description: SerialNumber is the serial number of the ConnectX.
+                      minLength: 1
+                      type: string
+                  required:
+                  - id
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - id
+                x-kubernetes-list-type: map
               opn:
                 description: |-
                   OPN is the Ordering Part Number of the device. It's used to track the

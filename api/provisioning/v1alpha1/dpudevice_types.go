@@ -441,6 +441,15 @@ type DPUDeviceStatus struct {
 	// +optional
 	DPUType DPUType `json:"dpuType,omitempty"`
 
+	// NICs is one entry per ConnectX chassis on the node, ordered by
+	// LocationOrdinalValue. A BlueField4CMX node reports both CX9s here.
+	// Firmware versions are stored on the DPU, not on these entries.
+	// Optional, so BlueField3 and BlueField4 objects are unchanged.
+	// +listType=map
+	// +listMapKey=id
+	// +optional
+	NICs []DPUDeviceNIC `json:"nics,omitempty"`
+
 	// DPUMode is the mode of the DPU.
 	// +kubebuilder:default=dpu
 	// +optional
@@ -519,6 +528,31 @@ type SecureBootStatus struct {
 	// the DPU.
 	// +optional
 	Enabled *bool `json:"enabled,omitempty"`
+}
+
+// DPUDeviceNIC is one ConnectX on the node.
+type DPUDeviceNIC struct {
+	// ID is the Redfish chassis id, for example CX_0. A BlueField chassis id
+	// is Card1 or BlueField_0.
+	// +kubebuilder:validation:MinLength=1
+	// +required
+	ID string `json:"id,omitempty"`
+
+	// SerialNumber is the serial number of the ConnectX.
+	// +kubebuilder:validation:MinLength=1
+	// +optional
+	SerialNumber string `json:"serialNumber,omitempty"`
+
+	// OPN is the Ordering Part Number of the ConnectX.
+	// +kubebuilder:validation:MinLength=1
+	// +optional
+	OPN string `json:"opn,omitempty"`
+
+	// Model is the ConnectX product name, for example
+	// "ConnectX-9 800GE 2P NIC".
+	// +kubebuilder:validation:MinLength=1
+	// +optional
+	Model string `json:"model,omitempty"`
 }
 
 type DPUType string

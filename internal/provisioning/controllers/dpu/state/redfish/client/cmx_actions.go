@@ -23,6 +23,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/go-resty/resty/v2"
@@ -60,14 +61,11 @@ type CMXNIC struct {
 	Version      string
 }
 
-// ListCMXNICs returns every CX chassis. The count is not fixed: the chassis collection is walked
-// and any member whose id starts with "CX_" is read.
-func (c *Client) ListCMXNICs(ctx context.Context) ([]CMXNIC, error) {
+// ListCMXNICChassis returns every CX chassis, ordered by LocationOrdinalValue.
+// The count is not fixed: the chassis collection is walked and any member whose
+// id starts with "CX_" is read. Firmware versions are not included.
+func (c *Client) ListCMXNICChassis(ctx context.Context) ([]CMXNIC, error) {
 	_, collection, err := read[collectionBody](ctx, c, RedfishAPIs.Path("APIGetChassisCollection"))
-	if err != nil {
-		return nil, err
-	}
-	firmware, err := c.ListFirmwareInventory(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -91,14 +89,36 @@ func (c *Client) ListCMXNICs(ctx context.Context) ([]CMXNIC, error) {
 			nic.ServiceLabel = chassis.Location.PartLocation.ServiceLabel
 			nic.Ordinal = chassis.Location.PartLocation.LocationOrdinalValue
 		}
+		nics = append(nics, nic)
+	}
+	slices.SortFunc(nics, func(a, b CMXNIC) int {
+		if a.Ordinal != b.Ordinal {
+			return a.Ordinal - b.Ordinal
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
+	return nics, nil
+}
+
+// ListCMXNICs returns every CX chassis with the firmware member RelatedItem
+// points at.
+func (c *Client) ListCMXNICs(ctx context.Context) ([]CMXNIC, error) {
+	nics, err := c.ListCMXNICChassis(ctx)
+	if err != nil {
+		return nil, err
+	}
+	firmware, err := c.ListFirmwareInventory(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for i := range nics {
 		for _, member := range firmware {
-			if firmwareRelatedChassis(member, id) {
-				nic.FirmwareID = member.ID
-				nic.Version = member.Version
+			if firmwareRelatedChassis(member, nics[i].ID) {
+				nics[i].FirmwareID = member.ID
+				nics[i].Version = member.Version
 				break
 			}
 		}
-		nics = append(nics, nic)
 	}
 	return nics, nil
 }

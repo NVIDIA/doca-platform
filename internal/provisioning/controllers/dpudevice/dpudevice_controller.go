@@ -630,16 +630,14 @@ func isHostlessDPUDevice(dpuDevice *provisioningv1.DPUDevice) bool {
 	return dpuDevice.Labels[cutil.DPUDeviceHostlessLabel] == labelValueTrue
 }
 
-// backfillCMXDevice drops NIC identity recorded for an already identified CMX
-// device. It sets the hostless label only when the device is not already
-// attached to a DPUNode, so an existing attachment is not replaced by the
-// synthetic hostless node. A device whose type is not yet BlueField4CMX is
-// left alone.
+// backfillCMXDevice sets the hostless label on an already identified CMX
+// device. It sets the label only when the device is not already attached to a
+// DPUNode, so an existing attachment is not replaced by the synthetic hostless
+// node. A device whose type is not yet BlueField4CMX is left alone.
 func backfillCMXDevice(dpuDevice *provisioningv1.DPUDevice) {
 	if dpuDevice.Status.DPUType != provisioningv1.DPUTypeBlueField4CMX {
 		return
 	}
-	clearCMXNICIdentity(dpuDevice)
 	if cmxAttachedToExternalNode(dpuDevice) {
 		return
 	}
@@ -654,15 +652,6 @@ func cmxAttachedToExternalNode(dpuDevice *provisioningv1.DPUDevice) bool {
 		return false
 	}
 	return dpuDevice.Labels[provisioningv1.DPUNodeNameLabel] != hostlessDPUNodeName(dpuDevice.Name)
-}
-
-// clearCMXNICIdentity drops the NIC serial, OPN and PF0 MAC. On a CMX node
-// those values belong to the chassis, and the OPN label selects DPUSets.
-func clearCMXNICIdentity(dpuDevice *provisioningv1.DPUDevice) {
-	dpuDevice.Status.SerialNumber = nil
-	dpuDevice.Status.OPN = nil
-	dpuDevice.Status.PF0MAC = nil
-	delete(dpuDevice.Labels, cutil.DPUDeviceOPNLabel)
 }
 
 // nonHostlessCMXError reports that dpuDevice is a CMX node without the
@@ -1133,11 +1122,9 @@ func (r *DPUDeviceReconciler) discoverDPUDevice(ctx context.Context, dpuDevice *
 		log.Error(err, "Serial number mismatch", "expected", dpuDevice.Spec.SerialNumber, "actual", chassisInfo.SerialNumber)
 		return err
 	}
-	if client.IsCMX() {
-		// The CMX chassis serial is the node's, not a NIC serial, so a
-		// value recorded earlier is dropped.
-		clearCMXNICIdentity(dpuDevice)
-	} else {
+	// On a CMX node the chassis serial is the node's, not a NIC serial, so it
+	// is not recorded. backfillCMXDevice clears a value an earlier build stored.
+	if !client.IsCMX() {
 		dpuDevice.Status.SerialNumber = ptr.To(chassisInfo.SerialNumber)
 	}
 
@@ -1172,10 +1159,12 @@ func (r *DPUDeviceReconciler) discoverDPUDevice(ctx context.Context, dpuDevice *
 		log.Error(err, "Failed to get PSID", "address", bmcAddress)
 	}
 
-	// The CMX node chassis is not a NIC: its part number is the node's, and it reports no PF0 MAC.
-	// Clear identity recorded on an earlier pass so it is not republished.
+	// The CMX node chassis is not a NIC: it reports no PF0 MAC and its part
+	// number is the node's.
 	if client.IsCMX() {
-		clearCMXNICIdentity(dpuDevice)
+		if err := r.discoverCMXNICs(ctx, dpuDevice, client); err != nil {
+			return err
+		}
 	} else {
 		dpuDevice.Status.OPN = ptr.To(chassisInfo.PartNumber)
 
@@ -1205,6 +1194,26 @@ func (r *DPUDeviceReconciler) discoverDPUDevice(ctx context.Context, dpuDevice *
 
 	conditions.AddTrue(dpuDevice, provisioningv1.ConditionDpuDeviceDiscovered)
 	log.Info("DPUDevice discovered successfully", "dpuDevice", dpuDevice.Name)
+	return nil
+}
+
+// discoverCMXNICs records status.nics from the CX chassis on a CMX node.
+// The entries are ordered by LocationOrdinalValue.
+func (r *DPUDeviceReconciler) discoverCMXNICs(ctx context.Context, dpuDevice *provisioningv1.DPUDevice, client *rfclient.Client) error {
+	foundNICs, err := client.ListCMXNICChassis(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to list CMX NICs: %w", err)
+	}
+	nics := make([]provisioningv1.DPUDeviceNIC, 0, len(foundNICs))
+	for _, nic := range foundNICs {
+		nics = append(nics, provisioningv1.DPUDeviceNIC{
+			ID:           nic.ID,
+			SerialNumber: nic.SerialNumber,
+			OPN:          nic.PartNumber,
+			Model:        nic.Model,
+		})
+	}
+	dpuDevice.Status.NICs = nics
 	return nil
 }
 
@@ -1238,7 +1247,13 @@ func (r *DPUDeviceReconciler) discoverPF0MAC(ctx context.Context, dpuDevice *pro
 }
 
 // refreshDPUMode records the mode (DPU or NIC) the BMC currently reports.
+// A CMX BMC has no Mode property, so the read is skipped and the device
+// stays in DPU mode.
 func (r *DPUDeviceReconciler) refreshDPUMode(ctx context.Context, dpuDevice *provisioningv1.DPUDevice, client *rfclient.Client) error {
+	if client.IsCMX() {
+		dpuDevice.Status.DPUMode = provisioningv1.DpuMode
+		return nil
+	}
 	_, productDescription, err := client.GetProductDescription(ctx)
 	if err != nil {
 		log.FromContext(ctx).Error(err, "Failed to get product description", "address", dpuDevice.BMCAddress())
@@ -1308,6 +1323,17 @@ func (r *DPUDeviceReconciler) reconcileDynamicFields(ctx context.Context, dpuDev
 
 	if err := checkBMCManagerDateTimeSync(ctx, client); err != nil {
 		return err
+	}
+
+	// Discovery does not run again once a device is Discovered. Refresh the CMX
+	// list on every reconcile, so a device discovered before status.nics
+	// existed gets it, and a partial list left by a CX chassis that was not
+	// ready yet is repaired.
+	if client.IsCMX() {
+		if err := r.discoverCMXNICs(readCtx, dpuDevice, client); err != nil {
+			log.Error(err, "Failed to refresh CMX NICs", "address", bmcAddress)
+			return err
+		}
 	}
 
 	return nil

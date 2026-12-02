@@ -2703,6 +2703,25 @@ DPUDeviceList contains a list of DPUDevices
 | `items` _[DPUDevice](#dpudevice) array_ |  |  |  |
 
 
+#### DPUDeviceNIC
+
+
+
+DPUDeviceNIC is one ConnectX on the node.
+
+
+
+_Appears in:_
+- [DPUDeviceStatus](#dpudevicestatus)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `id` _string_ | ID is the Redfish chassis id, for example CX_0. A BlueField chassis id<br />is Card1 or BlueField_0. |  | MinLength: 1 <br />Required: \{\} <br /> |
+| `serialNumber` _string_ | SerialNumber is the serial number of the ConnectX. |  | MinLength: 1 <br />Optional: \{\} <br /> |
+| `opn` _string_ | OPN is the Ordering Part Number of the ConnectX. |  | MinLength: 1 <br />Optional: \{\} <br /> |
+| `model` _string_ | Model is the ConnectX product name, for example<br />"ConnectX-9 800GE 2P NIC". |  | MinLength: 1 <br />Optional: \{\} <br /> |
+
+
 #### DPUDeviceSpec
 
 
@@ -2752,6 +2771,7 @@ _Appears in:_
 | `pf0Name` _string_ | PF0Name is the name of the PF0 on the device.<br />Example: "eth0" |  | Optional: \{\} <br /> |
 | `pf0Mac` _string_ | PF0MAC is the MAC address of the PF0 on the device.<br />Example: "00:00:00:00:00:00" |  | Pattern: `^([0-9A-Fa-f]\{2\}[:-])\{5\}([0-9A-Fa-f]\{2\})$` <br />Optional: \{\} <br /> |
 | `dpuType` _[DPUType](#dputype)_ | DPUType is the type of the DPU. | Unknown | Enum: [Unknown BlueField2 BlueField3 BlueField4 BlueField4CMX] <br />Optional: \{\} <br /> |
+| `nics` _[DPUDeviceNIC](#dpudevicenic) array_ | NICs is one entry per ConnectX chassis on the node, ordered by<br />LocationOrdinalValue. A BlueField4CMX node reports both CX9s here.<br />Firmware versions are stored on the DPU, not on these entries.<br />Optional, so BlueField3 and BlueField4 objects are unchanged. |  | Optional: \{\} <br /> |
 | `dpuMode` _[DpuModeType](#dpumodetype)_ | DPUMode is the mode of the DPU. | dpu | Enum: [dpu zero-trust nic] <br />Optional: \{\} <br /> |
 | `secureBoot` _[SecureBootStatus](#securebootstatus)_ | SecureBoot indicates the current UEFI Secure Boot state. |  | Optional: \{\} <br /> |
 | `bmcCredentialSecretName` _string_ | BMCCredentialSecretName is the name of the Secret last used successfully<br />for BMC authentication. |  | Optional: \{\} <br /> |

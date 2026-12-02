@@ -72,6 +72,7 @@ type RedfishMockServer struct {
 	productDescriptionError         bool                     // Simulate GetProductDescription endpoint error for testing
 	taskProgressError               bool                     // Simulate CheckTaskProgress endpoint error for testing
 	chassisError                    bool                     // Simulate GetChassis endpoint error for testing
+	cxChassisError                  bool                     // Simulate GetChassis endpoint error for CX chassis on CMX
 	chassisStatus                   int                      // Optional GetChassis HTTP status override; zero uses 200.
 	erotChassisError                bool                     // Simulate GetErotChassis endpoint error for testing
 	erotChassisOemPresent           bool                     // Include Oem.Nvidia in ERoT chassis response
@@ -192,9 +193,12 @@ func NewRedfishMockServer(bmcVersion, password string) *RedfishMockServer {
 	mux.HandleFunc("/redfish/v1/", mock.handleRootService)
 
 	// Chassis
+	mux.HandleFunc("/redfish/v1/Chassis", mock.handleGetChassisCollection)
 	mux.HandleFunc("/redfish/v1/Chassis/Card1", mock.handleGetChassis)
 	mux.HandleFunc("/redfish/v1/Chassis/BlueField_0", mock.handleGetChassis)
 	mux.HandleFunc("/redfish/v1/Chassis/Chassis_0", mock.handleGetChassis)
+	mux.HandleFunc("/redfish/v1/Chassis/CX_0", mock.handleGetCXChassis)
+	mux.HandleFunc("/redfish/v1/Chassis/CX_1", mock.handleGetCXChassis)
 	mux.HandleFunc("/redfish/v1/Chassis/BlueField_ERoT_BMC_0", mock.handleGetErotChassis)
 
 	// UpdateService
@@ -518,6 +522,64 @@ func (r *RedfishMockServer) handleGetSystems(w http.ResponseWriter, req *http.Re
 	}
 
 	writeJSONResponse(w, response)
+}
+
+// handleGetChassisCollection returns the chassis collection. A CMX BMC lists
+// Chassis_0 and both CX chassis, with CX_1 first so callers must sort.
+func (r *RedfishMockServer) handleGetChassisCollection(w http.ResponseWriter, req *http.Request) {
+	if req.Method != http.MethodGet {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	members := []map[string]string{{"@odata.id": "/redfish/v1/Chassis/Card1"}}
+	if r.dpuVersion == BF4 {
+		members = []map[string]string{{"@odata.id": "/redfish/v1/Chassis/BlueField_0"}}
+	}
+	if r.dpuVersion == CMX {
+		members = []map[string]string{
+			{"@odata.id": "/redfish/v1/Chassis/Chassis_0"},
+			{"@odata.id": "/redfish/v1/Chassis/CX_1"},
+			{"@odata.id": "/redfish/v1/Chassis/CX_0"},
+		}
+	}
+	writeJSONResponse(w, map[string]interface{}{
+		"@odata.id": "/redfish/v1/Chassis",
+		"Members":   members,
+	})
+}
+
+// handleGetCXChassis returns one ConnectX chassis on a CMX node.
+func (r *RedfishMockServer) handleGetCXChassis(w http.ResponseWriter, req *http.Request) {
+	if req.Method != http.MethodGet {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if r.cxChassisError {
+		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+		return
+	}
+	id := req.URL.Path[strings.LastIndex(req.URL.Path, "/")+1:]
+	label := "NIC 0"
+	ordinal := 0
+	serial := "MT2510CX0"
+	if id == "CX_1" {
+		label = "NIC 1"
+		ordinal = 1
+		serial = "MT2510CX1"
+	}
+	writeJSONResponse(w, map[string]interface{}{
+		"@odata.id":    "/redfish/v1/Chassis/" + id,
+		"Id":           id,
+		"Model":        "ConnectX-9 800GE 2P NIC",
+		"PartNumber":   "900-9X9CX-00CX-ST0",
+		"SerialNumber": serial,
+		"Location": map[string]interface{}{
+			"PartLocation": map[string]interface{}{
+				"ServiceLabel":         label,
+				"LocationOrdinalValue": ordinal,
+			},
+		},
+	})
 }
 
 // handleGetChassis handles chassis information requests
@@ -1585,6 +1647,11 @@ func (r *RedfishMockServer) SetTaskProgressError(simulateError bool) {
 // SetChassisError enables or disables GetChassis endpoint error simulation for testing
 func (r *RedfishMockServer) SetChassisError(simulateError bool) {
 	r.chassisError = simulateError
+}
+
+// SetCXChassisError enables or disables GetChassis error simulation for the ConnectX chassis on a CMX node.
+func (r *RedfishMockServer) SetCXChassisError(simulateError bool) {
+	r.cxChassisError = simulateError
 }
 
 // SetChassisStatus overrides the GetChassis HTTP status; zero restores the default 200.

@@ -87,33 +87,20 @@ func caTrustBundleWithClientCA(serverCertPEM []byte) string {
 }
 
 // TestBackfillCMXDevice checks that an already identified CMX device gains the
-// hostless label and loses NIC identity, and that another DPU type is unchanged.
+// hostless label, and that another DPU type is unchanged.
 func TestBackfillCMXDevice(t *testing.T) {
 	serial := "MT25066004C7"
-	opn := "900-9D3B6-00CV-AA0"
-	mac := "00:1B:21:C0:8F:32"
 	cmx := &provisioningv1.DPUDevice{
 		ObjectMeta: metav1.ObjectMeta{
-			Labels: map[string]string{
-				cutil.DPUDeviceOPNLabel: opn,
-			},
+			Labels: map[string]string{},
 		},
 		Status: provisioningv1.DPUDeviceStatus{
-			DPUType:      provisioningv1.DPUTypeBlueField4CMX,
-			SerialNumber: &serial,
-			OPN:          &opn,
-			PF0MAC:       &mac,
+			DPUType: provisioningv1.DPUTypeBlueField4CMX,
 		},
 	}
 	backfillCMXDevice(cmx)
 	if cmx.Labels[cutil.DPUDeviceHostlessLabel] != labelValueTrue {
 		t.Fatalf("hostless label = %q", cmx.Labels[cutil.DPUDeviceHostlessLabel])
-	}
-	if cmx.Status.SerialNumber != nil || cmx.Status.OPN != nil || cmx.Status.PF0MAC != nil {
-		t.Fatalf("NIC identity still set: serial=%v opn=%v mac=%v", cmx.Status.SerialNumber, cmx.Status.OPN, cmx.Status.PF0MAC)
-	}
-	if _, ok := cmx.Labels[cutil.DPUDeviceOPNLabel]; ok {
-		t.Fatal("OPN label still set")
 	}
 
 	bf := &provisioningv1.DPUDevice{
@@ -1097,29 +1084,7 @@ var _ = Describe("DPUDeviceController Non exported", func() {
 			Expect(dpuDevice.Status.DPUType).To(Equal(provisioningv1.DPUTypeBlueField4CMX))
 			Expect(dpuDevice.Status.PSID).To(BeNil())
 			Expect(dpuDevice.Labels).NotTo(HaveKey("provisioning.dpu.nvidia.com/dpudevice-psid"))
-		})
-
-		It("clears a stored serial number, OPN, and PF0 MAC on a CMX node", func() {
-			ctx := context.Background()
-			mockServer, reconciler := setupDiscoveryTest()
-			defer mockServer.Stop()
-
-			mockServer.SetDpuVersion(mock.CMX)
-			dpuDevice := createTestDPUDevice(mockServer, "test-dpudevice-cmx-stale-nic")
-			staleSerial := "MT25066004C7"
-			staleOPN := "900-9D3B6-00CV-AA0"
-			staleMAC := "00:1B:21:C0:8F:32"
-			dpuDevice.Status.SerialNumber = &staleSerial
-			dpuDevice.Status.OPN = &staleOPN
-			dpuDevice.Status.PF0MAC = &staleMAC
-			dpuDevice.Labels = map[string]string{cutil.DPUDeviceOPNLabel: staleOPN}
-
-			Expect(reconciler.discoverDPUDevice(ctx, dpuDevice)).To(Succeed())
-			Expect(dpuDevice.Status.DPUType).To(Equal(provisioningv1.DPUTypeBlueField4CMX))
-			Expect(dpuDevice.Status.SerialNumber).To(BeNil())
-			Expect(dpuDevice.Status.OPN).To(BeNil())
-			Expect(dpuDevice.Status.PF0MAC).To(BeNil())
-			Expect(dpuDevice.Labels).NotTo(HaveKey(cutil.DPUDeviceOPNLabel))
+			Expect(dpuDevice.Status.NICs).To(Equal(expectedCMXNICs()))
 		})
 
 		It("should discover a BF4-CMX node without serial number, OPN, PSID or PF0 MAC", func() {
@@ -1139,6 +1104,78 @@ var _ = Describe("DPUDeviceController Non exported", func() {
 			Expect(dpuDevice.Status.PF0MAC).To(BeNil())
 			Expect(dpuDevice.Labels).NotTo(HaveKey("provisioning.dpu.nvidia.com/dpudevice-psid"))
 			Expect(dpuDevice.Labels).NotTo(HaveKey("provisioning.dpu.nvidia.com/dpudevice-opn"))
+			Expect(dpuDevice.Status.NICs).To(Equal(expectedCMXNICs()))
+			Expect(dpuDevice.Status.DPUMode).To(Equal(provisioningv1.DpuMode))
+		})
+
+		It("should backfill status.nics on a CMX device discovered before the list existed", func() {
+			ctx := context.Background()
+			mockServer, reconciler := setupDiscoveryTest()
+			defer mockServer.Stop()
+
+			mockServer.SetDpuVersion(mock.CMX)
+			dpuDevice := createTestDPUDevice(mockServer, "test-dpudevice-cmx-backfill")
+			dpuDevice.Status.DPUType = provisioningv1.DPUTypeBlueField4CMX
+			Expect(dpuDevice.Status.NICs).To(BeEmpty())
+
+			Expect(reconciler.reconcileDynamicFields(ctx, dpuDevice)).To(Succeed())
+			Expect(dpuDevice.Status.NICs).To(Equal(expectedCMXNICs()))
+		})
+
+		It("should repair a partial status.nics list on a CMX device", func() {
+			ctx := context.Background()
+			mockServer, reconciler := setupDiscoveryTest()
+			defer mockServer.Stop()
+
+			mockServer.SetDpuVersion(mock.CMX)
+			dpuDevice := createTestDPUDevice(mockServer, "test-dpudevice-cmx-partial")
+			dpuDevice.Status.DPUType = provisioningv1.DPUTypeBlueField4CMX
+			dpuDevice.Status.NICs = expectedCMXNICs()[:1]
+
+			Expect(reconciler.reconcileDynamicFields(ctx, dpuDevice)).To(Succeed())
+			Expect(dpuDevice.Status.NICs).To(Equal(expectedCMXNICs()))
+		})
+
+		It("keeps the previous status.nics, refreshes Secure Boot and returns an error when the CX read fails", func() {
+			ctx := context.Background()
+			mockServer, reconciler := setupDiscoveryTest()
+			defer mockServer.Stop()
+
+			mockServer.SetDpuVersion(mock.CMX)
+			mockServer.SetSecureBootEnable(false)
+			mockServer.ApplySecureBootAfterReboot()
+			dpuDevice := createTestDPUDevice(mockServer, "test-dpudevice-cmx-nic-read-error")
+			dpuDevice.Status.DPUType = provisioningv1.DPUTypeBlueField4CMX
+			dpuDevice.Status.NICs = expectedCMXNICs()
+			mockServer.SetCXChassisError(true)
+
+			Expect(reconciler.reconcileDynamicFields(ctx, dpuDevice)).NotTo(Succeed())
+			Expect(dpuDevice.Status.NICs).To(Equal(expectedCMXNICs()))
+			Expect(dpuDevice.Status.SecureBoot).NotTo(BeNil())
+			Expect(*dpuDevice.Status.SecureBoot.Enabled).To(BeFalse())
+		})
+
+		It("should not read CMX NICs on a BlueField 4 device", func() {
+			ctx := context.Background()
+			mockServer, reconciler := setupDiscoveryTest()
+			defer mockServer.Stop()
+
+			mockServer.SetDpuVersion(mock.BF4)
+			dpuDevice := createTestDPUDevice(mockServer, "test-dpudevice-bf4-no-nics")
+
+			Expect(reconciler.reconcileDynamicFields(ctx, dpuDevice)).To(Succeed())
+			Expect(dpuDevice.Status.NICs).To(BeNil())
+		})
+
+		It("should not read CMX NICs on a BlueField 3 device", func() {
+			ctx := context.Background()
+			mockServer, reconciler := setupDiscoveryTest()
+			defer mockServer.Stop()
+
+			dpuDevice := createTestDPUDevice(mockServer, "test-dpudevice-bf3-no-nics")
+
+			Expect(reconciler.reconcileDynamicFields(ctx, dpuDevice)).To(Succeed())
+			Expect(dpuDevice.Status.NICs).To(BeNil())
 		})
 
 		It("should detect Secure Boot disabled state", func() {
@@ -4366,6 +4403,25 @@ type retireRecorder struct {
 func (r *retireRecorder) RetireEndpoint(endpoint string) {
 	r.retired = append(r.retired, endpoint)
 	r.ClientProvider.RetireEndpoint(endpoint)
+}
+
+// expectedCMXNICs returns the status.nics the CMX mock BMC produces, ordered
+// by LocationOrdinalValue.
+func expectedCMXNICs() []provisioningv1.DPUDeviceNIC {
+	return []provisioningv1.DPUDeviceNIC{
+		{
+			ID:           "CX_0",
+			SerialNumber: "MT2510CX0",
+			OPN:          "900-9X9CX-00CX-ST0",
+			Model:        "ConnectX-9 800GE 2P NIC",
+		},
+		{
+			ID:           "CX_1",
+			SerialNumber: "MT2510CX1",
+			OPN:          "900-9X9CX-00CX-ST0",
+			Model:        "ConnectX-9 800GE 2P NIC",
+		},
+	}
 }
 
 func setupDiscoveryTest() (*mock.RedfishMockServer, *DPUDeviceReconciler) {
