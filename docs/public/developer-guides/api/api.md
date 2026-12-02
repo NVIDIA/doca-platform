@@ -3484,6 +3484,7 @@ _Appears in:_
 | `identityMode` _[IdentityMode](#identitymode)_ | IdentityMode records which authentication mechanism the DPU Agent uses to<br />reach the management-cluster kube-apiserver. Stamped exactly once by<br />the DPU controller during phase Initializing (nil guard); immutable<br />thereafter. Pre-SPIFFE legacy DPUs have IdentityMode unset (nil) which<br />consumers MUST treat semantically as bootstrap-token. |  | Enum: [spiffe bootstrap-token] <br />Optional: \{\} <br /> |
 | `redfishTaskId` _string_ | The task ID of the last task performed on the DPU BMC |  | Optional: \{\} <br /> |
 | `bmcLastResetTimeBeforeRestart` _string_ | BMCLastResetTimeBeforeRestart is the Manager LastResetTime the BMC<br />Force Restart phase read right before the BMC accepted the restart<br />request. It is set only once the request is accepted, so a set value<br />means the restart was requested. It is not kept up to date; the<br />controller treats a different value reported by the BMC as the sign<br />that the restart has completed. |  | Optional: \{\} <br /> |
+| `hostPrivilegeConfig` _[HostPrivilegeConfigStatus](#hostprivilegeconfigstatus)_ | HostPrivilegeConfig tracks BF4 HostPrivilegeConfig PATCH verification<br />and retry progress during Config FW Parameters. It is cleared when the<br />DPU leaves that phase. |  | Optional: \{\} <br /> |
 
 
 #### DPUTemplate
@@ -3753,6 +3754,24 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `gate` _[ServiceReadinessGate](#servicereadinessgate)_ | gate echoes the effective gate used for release. |  | Enum: [DPUServiceCriticalPodsReady OperationalReady] <br />Optional: \{\} <br /> |
+
+
+#### HostPrivilegeConfigStatus
+
+
+
+HostPrivilegeConfigStatus tracks BF4 HostPrivilegeConfig PATCH verification
+and retry progress while the DPU is in Config FW Parameters.
+
+
+
+_Appears in:_
+- [DPUStatus](#dpustatus)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `attempts` _integer_ | Attempts is the number of HostPrivilegeConfig PATCH requests accepted<br />(HTTP 200) by the BMC during the current Config FW Parameters pass. |  | Minimum: 1 <br />Optional: \{\} <br /> |
+| `lastPatchTime` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.34/#time-v1-meta)_ | LastPatchTime is when the last accepted HostPrivilegeConfig PATCH was<br />sent. The controller waits before reading the pending value back,<br />because the BMC samples the NIC only every 30 seconds. |  | Optional: \{\} <br /> |
 
 
 #### IPRange

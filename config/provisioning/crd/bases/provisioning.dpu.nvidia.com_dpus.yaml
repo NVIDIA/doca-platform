@@ -841,6 +841,27 @@ spec:
                     description: UEFI is the used UEFI firmware version
                     type: string
                 type: object
+              hostPrivilegeConfig:
+                description: |-
+                  HostPrivilegeConfig tracks BF4 HostPrivilegeConfig PATCH verification
+                  and retry progress during Config FW Parameters. It is cleared when the
+                  DPU leaves that phase.
+                properties:
+                  attempts:
+                    description: |-
+                      Attempts is the number of HostPrivilegeConfig PATCH requests accepted
+                      (HTTP 200) by the BMC during the current Config FW Parameters pass.
+                    format: int32
+                    minimum: 1
+                    type: integer
+                  lastPatchTime:
+                    description: |-
+                      LastPatchTime is when the last accepted HostPrivilegeConfig PATCH was
+                      sent. The controller waits before reading the pending value back,
+                      because the BMC samples the NIC only every 30 seconds.
+                    format: date-time
+                    type: string
+                type: object
               hostless:
                 description: |-
                   Hostless indicates that the DPU is attached to a system-managed synthetic

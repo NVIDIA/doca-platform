@@ -42,6 +42,17 @@ var _ = Describe("ConfigFWParameters", func() {
 		defaultDPUDeviceName = "dpu-device-config-fw-test"
 	)
 
+	var fakeNow time.Time
+
+	BeforeEach(func() {
+		fakeNow = time.Now().Truncate(time.Second)
+		origNow := hostPrivilegeNow
+		hostPrivilegeNow = func() time.Time { return fakeNow }
+		DeferCleanup(func() {
+			hostPrivilegeNow = origNow
+		})
+	})
+
 	createMockRedfishServer := func(version redfishmock.DpuVersion) *redfishmock.RedfishMockServer {
 		bmcVersion := "BF-24.10-17"
 		if version == redfishmock.BF4 {
@@ -104,6 +115,17 @@ var _ = Describe("ConfigFWParameters", func() {
 		return mockServer, dpu
 	}
 
+	prepareBF4Fixture := func() (*redfishmock.RedfishMockServer, *provisioningv1.DPU) {
+		mockServer := createMockRedfishServer(redfishmock.BF4)
+		createBMCAndMTLSSecrets(mockServer, "dpf-provisioning-redfish-client-secret-bf4")
+		dpuDevice := prepareDPUDevice(mockServer, provisioningv1.DPUTypeBlueField4)
+		dpu := dpuObj(defaultDPUName)
+		dpu.Spec.DPUDeviceName = dpuDevice.Name
+		dpu.Status.Phase = provisioningv1.DPUConfigFWParameters
+		dpu.Status.DPUType = provisioningv1.DPUTypeBlueField4
+		return mockServer, dpu
+	}
+
 	It("should transition to DPUDeleting when DPU is being deleted", func() {
 		now := metav1.Now()
 		dpu := dpuObj(defaultDPUName)
@@ -116,41 +138,82 @@ var _ = Describe("ConfigFWParameters", func() {
 		Expect(status.Phase).To(Equal(provisioningv1.DPUDeleting))
 	})
 
-	It("should set host privilege to restricted for BF4 and advance to Firmware Update", func() {
-		mockServer := createMockRedfishServer(redfishmock.BF4)
+	It("should set host privilege to restricted for BF4 and advance to Firmware Update after verification delay", func() {
+		mockServer, dpu := prepareBF4Fixture()
 		defer mockServer.Stop()
-		createBMCAndMTLSSecrets(mockServer, "dpf-provisioning-redfish-client-secret-bf4")
-		dpuDevice := prepareDPUDevice(mockServer, provisioningv1.DPUTypeBlueField4)
 
-		dpu := dpuObj(defaultDPUName)
-		dpu.Spec.DPUDeviceName = dpuDevice.Name
-		dpu.Status.Phase = provisioningv1.DPUConfigFWParameters
-		dpu.Status.DPUType = provisioningv1.DPUTypeBlueField4
-
+		// First reconcile sends PATCH and waits 40s before verifying via GET.
 		status, err := ConfigFWParameters(ctx, dpu, &dutil.ControllerContext{Client: k8sClient})
 		Expect(err).NotTo(HaveOccurred())
-		Expect(status.Phase).To(Equal(provisioningv1.DPUUpdateFirmware))
-		Expect(status.Conditions).To(ContainElement(
-			HaveField("Type", provisioningv1.DPUCondFWConfigured.String()),
-		))
+		Expect(status.Phase).To(Equal(provisioningv1.DPUConfigFWParameters))
+		Expect(status.HostPrivilegeConfig).NotTo(BeNil())
+		Expect(status.HostPrivilegeConfig.Attempts).To(Equal(int32(1)))
+		Expect(status.HostPrivilegeConfig.LastPatchTime).NotTo(BeNil())
+		Expect(status.HostPrivilegeConfig.LastPatchTime.Time).To(Equal(fakeNow))
+		Expect(mockServer.GetHostPrivilegePatchCount()).To(Equal(1))
+		Expect(mockServer.GetHostPrivilegeGetCount()).To(Equal(0))
 		Expect(mockServer.GetHostPrivilegeMode()).To(Equal("Restricted"))
+		_, cond := cutil.GetDPUCondition(&status, provisioningv1.DPUCondFWConfigured.String())
+		Expect(cond).NotTo(BeNil())
+		Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+		Expect(cond.Reason).To(Equal(waitingForHostPrivilegeReason))
+
+		// Within the 40s wait window, reconciles make no BMC calls.
+		fakeNow = fakeNow.Add(hostPrivilegeVerifyDelay - time.Second)
+		dpu.Status = status
+		status, err = ConfigFWParameters(ctx, dpu, &dutil.ControllerContext{Client: k8sClient})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(status.Phase).To(Equal(provisioningv1.DPUConfigFWParameters))
+		Expect(mockServer.GetHostPrivilegePatchCount()).To(Equal(1))
+		Expect(mockServer.GetHostPrivilegeGetCount()).To(Equal(0))
+
+		// Once 40s have elapsed, GET verifies Restricted and advances to Firmware Update.
+		fakeNow = fakeNow.Add(time.Second)
+		dpu.Status = status
+		status, err = ConfigFWParameters(ctx, dpu, &dutil.ControllerContext{Client: k8sClient})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(status.Phase).To(Equal(provisioningv1.DPUUpdateFirmware))
+		Expect(mockServer.GetHostPrivilegePatchCount()).To(Equal(1))
+		Expect(mockServer.GetHostPrivilegeGetCount()).To(Equal(1))
+		_, cond = cutil.GetDPUCondition(&status, provisioningv1.DPUCondFWConfigured.String())
+		Expect(cond).NotTo(BeNil())
+		Expect(cond.Status).To(Equal(metav1.ConditionTrue))
+	})
+
+	It("should clear a left-over Redfish task ID and PLDM update markers when advancing BF4 to Firmware Update", func() {
+		mockServer, dpu := prepareBF4Fixture()
+		defer mockServer.Stop()
+		dpu.Status.RedfishTaskID = ptr.To("stale-task")
+		cutil.SetDPUCondition(&dpu.Status, cutil.NewCondition(provisioningv1.DPUCondFwBundleSubmitted.String(), nil, "Submitting", "Submitting PLDM Firmware"))
+		cutil.SetDPUCondition(&dpu.Status, cutil.NewCondition(provisioningv1.DPUCondFwBundleArmShutdown.String(), nil, "ArmShutdown", "Arming DPU for shutdown"))
+		cutil.SetDPUCondition(&dpu.Status, cutil.NewCondition(provisioningv1.DPUCondFwBundleActivated.String(), nil, "Activated", "Activated Pending Bundle"))
+
+		// The PATCH reconcile stays in the phase; the verify reconcile advances.
+		status, err := ConfigFWParameters(ctx, dpu, &dutil.ControllerContext{Client: k8sClient})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(status.Phase).To(Equal(provisioningv1.DPUConfigFWParameters))
+		fakeNow = fakeNow.Add(hostPrivilegeVerifyDelay)
+		dpu.Status = status
+		status, err = ConfigFWParameters(ctx, dpu, &dutil.ControllerContext{Client: k8sClient})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(status.Phase).To(Equal(provisioningv1.DPUUpdateFirmware))
+		Expect(status.RedfishTaskID).To(BeNil(), "PLDM gate must not inherit a task ID from an earlier phase")
+		Expect(status.Conditions).NotTo(ContainElement(HaveField("Type", provisioningv1.DPUCondFwBundleSubmitted.String())),
+			"a stale Submitted would skip the PLDM submit")
+		Expect(status.Conditions).NotTo(ContainElement(HaveField("Type", provisioningv1.DPUCondFwBundleArmShutdown.String())))
+		Expect(status.Conditions).NotTo(ContainElement(HaveField("Type", provisioningv1.DPUCondFwBundleActivated.String())),
+			"a stale Activated would skip activating the new bundle")
 	})
 
 	It("should fail when BF4 host privilege endpoint returns error", func() {
-		mockServer := createMockRedfishServer(redfishmock.BF4)
+		mockServer, dpu := prepareBF4Fixture()
 		defer mockServer.Stop()
 		mockServer.SetHostPrivilegeError(true)
-		createBMCAndMTLSSecrets(mockServer, "dpf-provisioning-redfish-client-secret-bf4")
-		dpuDevice := prepareDPUDevice(mockServer, provisioningv1.DPUTypeBlueField4)
-
-		dpu := dpuObj(defaultDPUName)
-		dpu.Spec.DPUDeviceName = dpuDevice.Name
-		dpu.Status.Phase = provisioningv1.DPUConfigFWParameters
-		dpu.Status.DPUType = provisioningv1.DPUTypeBlueField4
 
 		status, err := ConfigFWParameters(ctx, dpu, &dutil.ControllerContext{Client: k8sClient})
 		Expect(err).To(HaveOccurred())
-		Expect(status.Phase).NotTo(Equal(provisioningv1.DPUPrepareBFB))
+		Expect(status.Phase).To(Equal(provisioningv1.DPUConfigFWParameters))
+		Expect(status.HostPrivilegeConfig).To(BeNil())
 		Expect(status.Conditions).To(ContainElement(
 			And(
 				HaveField("Type", provisioningv1.DPUCondFWConfigured.String()),
@@ -376,6 +439,222 @@ var _ = Describe("ConfigFWParameters", func() {
 			_, cond := cutil.GetDPUCondition(&status, provisioningv1.DPUCondFWConfigured.String())
 			Expect(cond).NotTo(BeNil())
 			Expect(cond.Reason).To(Equal("FailedToGetBMCRShim"))
+		})
+	})
+
+	Context("BF4 HostPrivilege verification and retry", func() {
+		It("retries PATCH immediately after verification mismatch up to max retries and advances on the 3rd attempt", func() {
+			mockServer, dpu := prepareBF4Fixture()
+			defer mockServer.Stop()
+			mockServer.SetHostPrivilegeIgnorePatchCount(2)
+
+			// Attempt 1 PATCH returns 200 but does not take effect.
+			status, err := ConfigFWParameters(ctx, dpu, &dutil.ControllerContext{Client: k8sClient})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(status.Phase).To(Equal(provisioningv1.DPUConfigFWParameters))
+			Expect(status.HostPrivilegeConfig).NotTo(BeNil())
+			Expect(status.HostPrivilegeConfig.Attempts).To(Equal(int32(1)))
+			Expect(status.HostPrivilegeConfig.LastPatchTime.Time).To(Equal(fakeNow))
+			Expect(mockServer.GetHostPrivilegePatchCount()).To(Equal(1))
+			Expect(mockServer.GetHostPrivilegeGetCount()).To(Equal(0))
+
+			// Verify 1 fails (mode still Privileged) -> immediately retries PATCH 2 in the same reconcile.
+			fakeNow = fakeNow.Add(hostPrivilegeVerifyDelay)
+			dpu.Status = status
+			status, err = ConfigFWParameters(ctx, dpu, &dutil.ControllerContext{Client: k8sClient})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(status.Phase).To(Equal(provisioningv1.DPUConfigFWParameters))
+			Expect(status.HostPrivilegeConfig).NotTo(BeNil())
+			Expect(status.HostPrivilegeConfig.Attempts).To(Equal(int32(2)))
+			Expect(status.HostPrivilegeConfig.LastPatchTime).NotTo(BeNil())
+			Expect(status.HostPrivilegeConfig.LastPatchTime.Time).To(Equal(fakeNow))
+			Expect(mockServer.GetHostPrivilegePatchCount()).To(Equal(2))
+			Expect(mockServer.GetHostPrivilegeGetCount()).To(Equal(1))
+			_, cond := cutil.GetDPUCondition(&status, provisioningv1.DPUCondFWConfigured.String())
+			Expect(cond).NotTo(BeNil())
+			Expect(cond.Reason).To(Equal(waitingForHostPrivilegeReason))
+
+			// Within the second 40s wait window, reconciles make zero BMC calls.
+			fakeNow = fakeNow.Add(hostPrivilegeVerifyDelay - time.Second)
+			dpu.Status = status
+			status, err = ConfigFWParameters(ctx, dpu, &dutil.ControllerContext{Client: k8sClient})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(status.Phase).To(Equal(provisioningv1.DPUConfigFWParameters))
+			Expect(mockServer.GetHostPrivilegePatchCount()).To(Equal(2))
+			Expect(mockServer.GetHostPrivilegeGetCount()).To(Equal(1))
+
+			// Verify 2 fails -> immediately retries PATCH 3 (final allowed retry).
+			fakeNow = fakeNow.Add(time.Second)
+			dpu.Status = status
+			status, err = ConfigFWParameters(ctx, dpu, &dutil.ControllerContext{Client: k8sClient})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(status.Phase).To(Equal(provisioningv1.DPUConfigFWParameters))
+			Expect(status.HostPrivilegeConfig).NotTo(BeNil())
+			Expect(status.HostPrivilegeConfig.Attempts).To(Equal(int32(3)))
+			Expect(status.HostPrivilegeConfig.LastPatchTime.Time).To(Equal(fakeNow))
+			Expect(mockServer.GetHostPrivilegePatchCount()).To(Equal(3))
+			Expect(mockServer.GetHostPrivilegeGetCount()).To(Equal(2))
+
+			// Verify 3 succeeds -> advance to Firmware Update.
+			fakeNow = fakeNow.Add(hostPrivilegeVerifyDelay)
+			dpu.Status = status
+			status, err = ConfigFWParameters(ctx, dpu, &dutil.ControllerContext{Client: k8sClient})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(status.Phase).To(Equal(provisioningv1.DPUUpdateFirmware))
+			Expect(mockServer.GetHostPrivilegePatchCount()).To(Equal(3))
+			Expect(mockServer.GetHostPrivilegeGetCount()).To(Equal(3))
+		})
+
+		// Every pass through the phase must send its own PATCH: after an install the DPU agent
+		// resets the host privilege NV parameters, so the pending mode reads Custom again. Retry
+		// state left over from an earlier pass would be verified without a new PATCH and would
+		// use up the retry budget across passes.
+		It("starts every pass with a new PATCH and a full retry budget", func() {
+			mockServer, dpu := prepareBF4Fixture()
+			defer mockServer.Stop()
+
+			for pass := 1; pass <= int(hostPrivilegeMaxRetries)+2; pass++ {
+				mockServer.SetHostPrivilegeMode("Custom")
+				dpu.Status.Phase = provisioningv1.DPUConfigFWParameters
+
+				status, err := ConfigFWParameters(ctx, dpu, &dutil.ControllerContext{Client: k8sClient})
+				Expect(err).NotTo(HaveOccurred())
+				Expect(status.Phase).To(Equal(provisioningv1.DPUConfigFWParameters))
+				Expect(status.HostPrivilegeConfig).NotTo(BeNil())
+				Expect(status.HostPrivilegeConfig.Attempts).To(Equal(int32(1)))
+				Expect(status.HostPrivilegeConfig.LastPatchTime.Time).To(Equal(fakeNow))
+				Expect(mockServer.GetHostPrivilegePatchCount()).To(Equal(pass))
+
+				fakeNow = fakeNow.Add(hostPrivilegeVerifyDelay)
+				dpu.Status = status
+				status, err = ConfigFWParameters(ctx, dpu, &dutil.ControllerContext{Client: k8sClient})
+				Expect(err).NotTo(HaveOccurred())
+				Expect(status.Phase).To(Equal(provisioningv1.DPUUpdateFirmware))
+				Expect(status.HostPrivilegeConfig).To(BeNil())
+				Expect(mockServer.GetHostPrivilegeGetCount()).To(Equal(pass))
+
+				// The next pass comes much later than the verify delay.
+				fakeNow = fakeNow.Add(time.Hour)
+				dpu.Status = status
+			}
+		})
+
+		It("transitions to DPUError when all 3 attempts fail verification", func() {
+			mockServer, dpu := prepareBF4Fixture()
+			defer mockServer.Stop()
+			mockServer.SetHostPrivilegeIgnorePatchCount(3)
+
+			// Attempt 1 PATCH.
+			status, err := ConfigFWParameters(ctx, dpu, &dutil.ControllerContext{Client: k8sClient})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(status.Phase).To(Equal(provisioningv1.DPUConfigFWParameters))
+
+			// Verify 1 fails -> PATCH 2.
+			fakeNow = fakeNow.Add(hostPrivilegeVerifyDelay)
+			dpu.Status = status
+			status, err = ConfigFWParameters(ctx, dpu, &dutil.ControllerContext{Client: k8sClient})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(status.Phase).To(Equal(provisioningv1.DPUConfigFWParameters))
+
+			// Verify 2 fails -> PATCH 3.
+			fakeNow = fakeNow.Add(hostPrivilegeVerifyDelay)
+			dpu.Status = status
+			status, err = ConfigFWParameters(ctx, dpu, &dutil.ControllerContext{Client: k8sClient})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(status.Phase).To(Equal(provisioningv1.DPUConfigFWParameters))
+
+			// Verify 3 fails -> exhausted -> DPUError with nil error.
+			fakeNow = fakeNow.Add(hostPrivilegeVerifyDelay)
+			dpu.Status = status
+			status, err = ConfigFWParameters(ctx, dpu, &dutil.ControllerContext{Client: k8sClient})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(status.Phase).To(Equal(provisioningv1.DPUError))
+			Expect(status.HostPrivilegeConfig).To(BeNil(), "a later pass must start with a full retry budget")
+			Expect(mockServer.GetHostPrivilegePatchCount()).To(Equal(3))
+			Expect(mockServer.GetHostPrivilegeGetCount()).To(Equal(3))
+			_, cond := cutil.GetDPUCondition(&status, provisioningv1.DPUCondFWConfigured.String())
+			Expect(cond).NotTo(BeNil())
+			Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+			Expect(cond.Reason).To(Equal("FailedToSetHostPrivilege"))
+		})
+
+		It("does not consume retry budget or add another 40s wait when verification GET fails", func() {
+			mockServer, dpu := prepareBF4Fixture()
+			defer mockServer.Stop()
+
+			// Attempt 1 PATCH succeeds.
+			initialPatchTime := fakeNow
+			status, err := ConfigFWParameters(ctx, dpu, &dutil.ControllerContext{Client: k8sClient})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(status.Phase).To(Equal(provisioningv1.DPUConfigFWParameters))
+
+			// After 40s, GET returns 500.
+			fakeNow = fakeNow.Add(hostPrivilegeVerifyDelay)
+			mockServer.SetHostPrivilegeGetError(true)
+			dpu.Status = status
+			status, err = ConfigFWParameters(ctx, dpu, &dutil.ControllerContext{Client: k8sClient})
+			Expect(err).To(HaveOccurred())
+			Expect(status.Phase).To(Equal(provisioningv1.DPUConfigFWParameters))
+			Expect(status.HostPrivilegeConfig).NotTo(BeNil())
+			Expect(status.HostPrivilegeConfig.Attempts).To(Equal(int32(1)))
+			Expect(status.HostPrivilegeConfig.LastPatchTime).NotTo(BeNil())
+			Expect(status.HostPrivilegeConfig.LastPatchTime.Time).To(Equal(initialPatchTime))
+			Expect(mockServer.GetHostPrivilegePatchCount()).To(Equal(1))
+			Expect(mockServer.GetHostPrivilegeGetCount()).To(Equal(1))
+			_, cond := cutil.GetDPUCondition(&status, provisioningv1.DPUCondFWConfigured.String())
+			Expect(cond).NotTo(BeNil())
+			Expect(cond.Reason).To(Equal("FailedToGetHostPrivilege"))
+
+			// Once GET recovers, next reconcile immediately verifies without another 40s wait or re-PATCH.
+			mockServer.SetHostPrivilegeGetError(false)
+			dpu.Status = status
+			status, err = ConfigFWParameters(ctx, dpu, &dutil.ControllerContext{Client: k8sClient})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(status.Phase).To(Equal(provisioningv1.DPUUpdateFirmware))
+			Expect(mockServer.GetHostPrivilegePatchCount()).To(Equal(1))
+			Expect(mockServer.GetHostPrivilegeGetCount()).To(Equal(2))
+		})
+
+		It("does not consume retry budget when immediate retry PATCH fails", func() {
+			mockServer, dpu := prepareBF4Fixture()
+			defer mockServer.Stop()
+			mockServer.SetHostPrivilegeIgnorePatchCount(1)
+
+			// Attempt 1 PATCH returns 200 but does not take effect.
+			initialPatchTime := fakeNow
+			status, err := ConfigFWParameters(ctx, dpu, &dutil.ControllerContext{Client: k8sClient})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(status.Phase).To(Equal(provisioningv1.DPUConfigFWParameters))
+
+			// After 40s, GET returns Privileged and immediate retry PATCH returns 500.
+			fakeNow = fakeNow.Add(hostPrivilegeVerifyDelay)
+			mockServer.SetHostPrivilegeError(true)
+			dpu.Status = status
+			status, err = ConfigFWParameters(ctx, dpu, &dutil.ControllerContext{Client: k8sClient})
+			Expect(err).To(HaveOccurred())
+			Expect(status.Phase).To(Equal(provisioningv1.DPUConfigFWParameters))
+			Expect(status.HostPrivilegeConfig).NotTo(BeNil())
+			Expect(status.HostPrivilegeConfig.Attempts).To(Equal(int32(1)))
+			Expect(status.HostPrivilegeConfig.LastPatchTime).NotTo(BeNil())
+			Expect(status.HostPrivilegeConfig.LastPatchTime.Time).To(Equal(initialPatchTime))
+			Expect(mockServer.GetHostPrivilegePatchCount()).To(Equal(2))
+			Expect(mockServer.GetHostPrivilegeGetCount()).To(Equal(1))
+			_, cond := cutil.GetDPUCondition(&status, provisioningv1.DPUCondFWConfigured.String())
+			Expect(cond).NotTo(BeNil())
+			Expect(cond.Reason).To(Equal("FailedToSetHostPrivilege"))
+
+			// Once PATCH recovers, next reconcile re-verifies via GET and retries PATCH without another 40s wait.
+			mockServer.SetHostPrivilegeError(false)
+			dpu.Status = status
+			status, err = ConfigFWParameters(ctx, dpu, &dutil.ControllerContext{Client: k8sClient})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(status.Phase).To(Equal(provisioningv1.DPUConfigFWParameters))
+			Expect(status.HostPrivilegeConfig).NotTo(BeNil())
+			Expect(status.HostPrivilegeConfig.Attempts).To(Equal(int32(2)))
+			Expect(status.HostPrivilegeConfig.LastPatchTime).NotTo(BeNil())
+			Expect(status.HostPrivilegeConfig.LastPatchTime.Time).To(Equal(fakeNow))
+			Expect(mockServer.GetHostPrivilegePatchCount()).To(Equal(3))
+			Expect(mockServer.GetHostPrivilegeGetCount()).To(Equal(2))
 		})
 	})
 })

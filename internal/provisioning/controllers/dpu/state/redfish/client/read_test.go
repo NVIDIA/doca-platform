@@ -872,3 +872,38 @@ func TestSharedClientMutationJoinsCallerSpan(t *testing.T) {
 	}
 	t.Fatalf("missing dpu.redfish.APIInstallBFB span")
 }
+
+func TestGetHostPrivilegeConfigSettings(t *testing.T) {
+	const expectedPath = "/redfish/v1/Chassis/BlueField_0/NetworkAdapters/BlueField_NIC_0/Oem/Nvidia/HostPrivilegeConfig/Settings"
+
+	c := testReadClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Errorf("method = %s, want GET", r.Method)
+		}
+		if r.URL.Path != expectedPath {
+			t.Errorf("path = %s, want %s", r.URL.Path, expectedPath)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{
+			"@odata.id": "%s",
+			"@odata.type": "#NvidiaHostPrivilegeConfig.v1_0_0.NvidiaHostPrivilegeConfig",
+			"Id": "Settings",
+			"Name": "Host Privilege Configuration Settings",
+			"PrivilegeMode": "Restricted",
+			"PrivilegeSettings": {
+				"HostPrivilegeLevel": "Privileged"
+			}
+		}`, expectedPath)
+	})
+
+	resp, cfg, err := c.GetHostPrivilegeConfigSettings(context.Background())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if resp == nil || resp.StatusCode() != http.StatusOK {
+		t.Fatalf("unexpected status: %v", resp)
+	}
+	if cfg == nil || cfg.PrivilegeMode != HostPrivilegeModeRestricted {
+		t.Fatalf("PrivilegeMode = %+v, want %q", cfg, HostPrivilegeModeRestricted)
+	}
+}
