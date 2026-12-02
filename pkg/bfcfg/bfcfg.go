@@ -176,6 +176,7 @@ func Generate(flavor *provisioningv1.DPUFlavor, params cloudinit.Params, templat
 type defaultBFCFGData struct {
 	BFGCFGParams     []string
 	RedfishInterface bool
+	OOBNetwork       bool
 	CloudInitFiles   []cloudinit.File
 }
 
@@ -196,6 +197,7 @@ func generateDefault(flavor *provisioningv1.DPUFlavor, params cloudinit.Params) 
 	data := &defaultBFCFGData{
 		BFGCFGParams:     bfcfgParams(flavor),
 		RedfishInterface: params.RedfishInterface,
+		OOBNetwork:       params.OOBNetwork,
 		CloudInitFiles:   []cloudinit.File{networkCfg, userData},
 	}
 

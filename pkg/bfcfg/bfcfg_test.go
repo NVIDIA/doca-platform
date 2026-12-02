@@ -349,6 +349,20 @@ write_files:
 runcmd:
   - [ /opt/dpf/install-dpu-agent.sh ]
 EOF
+{{if not .OOBNetwork}}
+# BFB images may ship an earlier-sorting 00-tmfifo.network without IPv6, which
+# shadows netplan. Override it so tmfifo_net0 has fe80::2 from first boot, as
+# install-dpu-agent.sh reaches the hostagent at fe80::1%tmfifo_net0.
+mkdir -p /mnt/etc/systemd/network
+cat << \EOF > /mnt/etc/systemd/network/00-tmfifo.network
+[Match]
+Name=tmfifo_net0
+
+[Network]
+Address=fe80::2/64
+LinkLocalAddressing=no
+EOF
+{{end -}}
 {{if not .RedfishInterface}}
 # Best-effort E2E console routing: this intentionally does nothing if the BFB
 # default console parameters change because it is only used for test log collection.
@@ -436,9 +450,9 @@ chroot /mnt env PATH="$CHROOT_PATH" /usr/sbin/update-grub
 			extractYAML := func(data []byte) []byte {
 				start := strings.Index(string(data), "#cloud-config")
 				Expect(start).NotTo(Equal(-1))
-				end := strings.LastIndex(string(data), "EOF")
-				Expect(end).To(BeNumerically(">", 1))
-				return []byte(string(data)[start:end])
+				end := strings.Index(string(data)[start:], "\nEOF\n")
+				Expect(end).To(BeNumerically(">", 0))
+				return []byte(string(data)[start : start+end+1])
 			}
 
 			getWriteFile := func(parsed *CloudConfig, filePath string) *WriteFile {
@@ -554,6 +568,7 @@ network:
 				Expect(string(raw)).To(ContainSubstring("pre_bmc_components_update"))
 				Expect(string(raw)).To(ContainSubstring("post_bmc_components_update"))
 				Expect(string(raw)).NotTo(ContainSubstring("console=ttyAMA0 console=hvc0"))
+				Expect(string(raw)).NotTo(ContainSubstring("00-tmfifo.network"))
 
 				netplanFile := getWriteFile(parsed, "/etc/netplan/50-dpf-bootstrap.yaml")
 				expectedNetplan := skipFirstEmptyLine(`
@@ -624,6 +639,7 @@ network:
 				Expect(tmpl.Execute(&buf, &defaultBFCFGData{
 					BFGCFGParams:     []string{"PARAM1=yes", "PARAM2=no"},
 					RedfishInterface: true,
+					OOBNetwork:       true,
 					CloudInitFiles:   files,
 				})).To(Succeed())
 				Expect(buf.String()).To(Equal(skipFirstEmptyLine(`
@@ -682,6 +698,16 @@ EOF
 
 				Expect(string(raw)).To(ContainSubstring("pre_bmc_components_update"))
 				Expect(string(raw)).To(ContainSubstring("console=ttyAMA0 console=hvc0"))
+				Expect(string(raw)).To(ContainSubstring(`mkdir -p /mnt/etc/systemd/network
+cat << \EOF > /mnt/etc/systemd/network/00-tmfifo.network
+[Match]
+Name=tmfifo_net0
+
+[Network]
+Address=fe80::2/64
+LinkLocalAddressing=no
+EOF
+`))
 
 				netplanFile := getWriteFile(parsed, "/etc/netplan/50-dpf-bootstrap.yaml")
 				expectedNetplan := skipFirstEmptyLine(`

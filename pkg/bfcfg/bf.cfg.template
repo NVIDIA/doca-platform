@@ -26,6 +26,20 @@ cat << \EOF > {{.Path}}
 {{.Content | trimSuffix "\n"}}
 EOF
 {{end -}}
+{{if not .OOBNetwork}}
+# BFB images may ship an earlier-sorting 00-tmfifo.network without IPv6, which
+# shadows netplan. Override it so tmfifo_net0 has fe80::2 from first boot, as
+# install-dpu-agent.sh reaches the hostagent at fe80::1%tmfifo_net0.
+mkdir -p /mnt/etc/systemd/network
+cat << \EOF > /mnt/etc/systemd/network/00-tmfifo.network
+[Match]
+Name=tmfifo_net0
+
+[Network]
+Address=fe80::2/64
+LinkLocalAddressing=no
+EOF
+{{end -}}
 {{if not .RedfishInterface}}
 # Best-effort E2E console routing: this intentionally does nothing if the BFB
 # default console parameters change because it is only used for test log collection.
