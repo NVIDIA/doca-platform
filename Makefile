@@ -129,7 +129,7 @@ NVIDIA_EXTERNAL_ATTACHER_DIR=third_party/forked/nvidia-external-attacher
 
 # Image for the SR-IOV device plugin, deployed by the NodeSRIOVDevicePlugin controller in the host cluster
 export NODE_SRIOV_DEVICE_PLUGIN_IMAGE=nvcr.io/nvidia/mellanox/sriov-network-device-plugin
-export NODE_SRIOV_DEVICE_PLUGIN_TAG=network-operator-v26.1.0
+export NODE_SRIOV_DEVICE_PLUGIN_TAG=network-operator-v26.10.0
 
 # Kata Containers kata-deploy image, deployed as a dpu-networking subchart
 export KATA_DEPLOY_IMAGE=quay.io/kata-containers/kata-deploy

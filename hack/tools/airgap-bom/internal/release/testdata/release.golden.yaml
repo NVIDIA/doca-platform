@@ -60,7 +60,7 @@ images:
     scope: [dpu]
   - ref: ghcr.io/example/dpu-networking:v1
     scope: [dpu, host]
-  - ref: nvcr.io/nvidia/mellanox/sriov-network-device-plugin:network-operator-v26.1.0
+  - ref: nvcr.io/nvidia/mellanox/sriov-network-device-plugin:network-operator-v26.10.0
     scope: [host]
   - ref: registry.k8s.io/coredns/coredns:v1.14.2
     scope: [dpu]
