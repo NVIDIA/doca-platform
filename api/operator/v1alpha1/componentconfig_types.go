@@ -175,6 +175,15 @@ type ProvisioningControllerConfiguration struct {
 	// +optional
 	NodeJoinTokenTTL *metav1.Duration `json:"nodeJoinTokenTTL,omitempty"`
 
+	// BF3ArmPowerOnTimeout is the wait after a BF3 Arm ForceRestart in
+	// zero-trust provisioning before reporting a stall. Defaults to 5m.
+	// Set to 0s to disable this timeout.
+	// +kubebuilder:validation:Type=string
+	// +kubebuilder:validation:Pattern=`^([0-9]+(h|m|s|ms|us|µs|ns))+$`
+	// +kubebuilder:validation:Format=duration
+	// +optional
+	BF3ArmPowerOnTimeout *metav1.Duration `json:"bf3ArmPowerOnTimeout,omitempty"`
+
 	// FirmwareUpdateTimeout is the maximum time allowed for BF4 firmware update
 	// in zero-trust mode. If the update exceeds this timeout, the DPU will
 	// transition to an error state. When unset, the provisioning controller

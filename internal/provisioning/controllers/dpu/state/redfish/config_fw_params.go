@@ -43,7 +43,6 @@ const (
 	lowPowerStandbyReason         = "BMCRShimUnavailableLowPowerStandby"
 	waitingForHostPrivilegeReason = "WaitingForHostPrivilegeVerification"
 
-	armPowerOnWaitTimeout         = 5 * time.Minute
 	bmcRShimWaitTimeout           = 10 * time.Minute
 	hostPrivilegeMaxRetries int32 = 2
 )
@@ -128,6 +127,7 @@ func ConfigFWParameters(ctx context.Context, dpu *provisioningv1.DPU, ctrlCtx *d
 		// A powered-off Arm invalidates any earlier BMC RShim request.
 		removeCondition(state, provisioningv1.DPUCondFWBMCRShimRequested)
 		_, armCond := cutil.GetDPUCondition(state, provisioningv1.DPUCondFWArmRestarted.String())
+		timeout := ctrlCtx.Options.BF3ArmPowerOnTimeout
 		switch {
 		case armCond == nil || armCond.Status != metav1.ConditionTrue:
 			if _, err := client.ForceRestartDPUArm(ctx); err != nil {
@@ -137,11 +137,11 @@ func ConfigFWParameters(ctx context.Context, dpu *provisioningv1.DPU, ctrlCtx *d
 			}
 			logger.Info("successfully reset DPU Arm. Waiting for DPU Arm to become powered on...")
 			cutil.SetDPUCondition(state, cutil.DPUCondition(provisioningv1.DPUCondFWArmRestarted, "", ""))
-		case time.Since(armCond.LastTransitionTime.Time) > armPowerOnWaitTimeout:
+		case timeout > 0 && time.Since(armCond.LastTransitionTime.Time) > timeout:
 			// Not terminal: an operator chassis reset must let provisioning continue by itself.
 			reason := armPowerOnTimeoutReason
 			msg := fmt.Sprintf("DPU Arm did not power on within %s after ForceRestart (PowerState %q, Status.State %q)",
-				armPowerOnWaitTimeout, system.PowerState, system.Status.State)
+				timeout, system.PowerState, system.Status.State)
 			// LowPowerStandby is a BF3-only state; BF4 returns before this phase's RShim logic.
 			if isLowPowerStandby(system) {
 				reason = lowPowerStandbyReason
@@ -150,6 +150,7 @@ func ConfigFWParameters(ctx context.Context, dpu *provisioningv1.DPU, ctrlCtx *d
 			markStalled(ctx, state, dpu, ctrlCtx, reason, msg)
 			return *state, nil
 		}
+		clearArmPowerOnStall(state)
 		// Keep the message empty/stable so LastTransitionTime stays anchored for the timeout.
 		waitErr := fmt.Errorf("waiting for DPU Arm to power on after ForceRestart")
 		cutil.SetDPUCondition(state, cutil.NewCondition(provisioningv1.DPUCondFWConfigured.String(), waitErr, "WaitingForDPUArmPowerOn", ""))
@@ -220,6 +221,14 @@ func ConfigFWParameters(ctx context.Context, dpu *provisioningv1.DPU, ctrlCtx *d
 func isLowPowerStandby(system *rc.SystemInfo) bool {
 	return system != nil && system.PowerState == "Paused" && system.Status.State == "StandbyOffline" &&
 		system.BootProgress.OemLastState == "LowPowerStandby"
+}
+
+// clearArmPowerOnStall removes a previous power-on warning when the Arm can keep waiting.
+func clearArmPowerOnStall(state *provisioningv1.DPUStatus) {
+	_, stalled := cutil.GetDPUCondition(state, provisioningv1.DPUCondFWBMCRShimStalled.String())
+	if stalled != nil && (stalled.Reason == armPowerOnTimeoutReason || stalled.Reason == lowPowerStandbyReason) {
+		removeCondition(state, provisioningv1.DPUCondFWBMCRShimStalled)
+	}
 }
 
 // removeCondition removes every condition of the given type from the DPU status.

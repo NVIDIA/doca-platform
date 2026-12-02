@@ -35,6 +35,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/ptr"
@@ -334,6 +335,7 @@ func (p *provisioningControllerObjects) dpfProvisioningDeploymentEdit(vars Varia
 			return fmt.Errorf("unexpected object %s. expected Deployment", obj.GetObjectKind().GroupVersionKind())
 		}
 
+		provisioning := vars.DPFProvisioningController
 		mods := []func(*appsv1.Deployment, Variables) error{
 			p.setBFBPersistentVolumeClaim,
 			p.setNodeAndPodEnv,
@@ -352,13 +354,14 @@ func (p *provisioningControllerObjects) dpfProvisioningDeploymentEdit(vars Varia
 			p.setDPUDeviceMaxConcurrentReconciles,
 			p.setMultiDPUOperationsSyncWaitTime,
 			p.setMaxUnavailableDPUNodes,
-			p.setOSInstallTimeout,
-			p.setNodeJoinTokenTTL,
+			optionalDurationFlag("os-install-timeout", provisioning.OSInstallTimeout),
+			optionalDurationFlag("node-join-token-ttl", provisioning.NodeJoinTokenTTL),
 			p.setOSInstallRetries,
-			p.setFirmwareUpdateTimeout,
-			p.setSecureBootVerificationTimeout,
-			p.setPreInstallAgentRegistrationTimeout,
-			p.setNodeEffectRemovalTimeout,
+			optionalDurationFlag("bf3-arm-power-on-timeout", provisioning.BF3ArmPowerOnTimeout),
+			optionalDurationFlag("firmware-update-timeout", provisioning.FirmwareUpdateTimeout),
+			optionalDurationFlag("secure-boot-verification-timeout", provisioning.SecureBootVerificationTimeout),
+			optionalDurationFlag("pre-install-agent-registration-timeout", provisioning.PreInstallAgentRegistrationTimeout),
+			optionalDurationFlag("node-effect-removal-timeout", provisioning.NodeEffectRemovalTimeout),
 			p.setHostAgentDNSPolicy,
 			p.setResources,
 			p.setBFBRegistryLoadBalancerAddress,
@@ -815,73 +818,18 @@ func (p *provisioningControllerObjects) setReplicas(deploy *appsv1.Deployment, v
 	return nil
 }
 
-func (p *provisioningControllerObjects) setOSInstallTimeout(deploy *appsv1.Deployment, vars Variables) error {
-	if vars.DPFProvisioningController.OSInstallTimeout == nil {
-		return nil
+// optionalDurationFlag renders a provisioning controller flag only when its value is set.
+func optionalDurationFlag(name string, value *metav1.Duration) func(*appsv1.Deployment, Variables) error {
+	return func(deploy *appsv1.Deployment, _ Variables) error {
+		if value == nil {
+			return nil
+		}
+		c := getManagerContainer(deploy)
+		if c == nil {
+			return fmt.Errorf(errManagerContainerNotFoundFmt, managerContainerName)
+		}
+		return setFlags(c, fmt.Sprintf("--%s=%s", name, value.Duration))
 	}
-	c := getManagerContainer(deploy)
-	if c == nil {
-		return fmt.Errorf(errManagerContainerNotFoundFmt, managerContainerName)
-	}
-	return setFlags(c, fmt.Sprintf("--os-install-timeout=%s", vars.DPFProvisioningController.OSInstallTimeout.Duration.String()))
-}
-
-// setNodeJoinTokenTTL configures the kubeadm bootstrap token lifetime when specified.
-func (p *provisioningControllerObjects) setNodeJoinTokenTTL(deploy *appsv1.Deployment, vars Variables) error {
-	if vars.DPFProvisioningController.NodeJoinTokenTTL == nil {
-		return nil
-	}
-	c := getManagerContainer(deploy)
-	if c == nil {
-		return fmt.Errorf(errManagerContainerNotFoundFmt, managerContainerName)
-	}
-	return setFlags(c, fmt.Sprintf("--node-join-token-ttl=%s", vars.DPFProvisioningController.NodeJoinTokenTTL.Duration.String()))
-}
-
-func (p *provisioningControllerObjects) setFirmwareUpdateTimeout(deploy *appsv1.Deployment, vars Variables) error {
-	if vars.DPFProvisioningController.FirmwareUpdateTimeout == nil {
-		return nil
-	}
-	c := getManagerContainer(deploy)
-	if c == nil {
-		return fmt.Errorf(errManagerContainerNotFoundFmt, managerContainerName)
-	}
-	return setFlags(c, fmt.Sprintf("--firmware-update-timeout=%s", vars.DPFProvisioningController.FirmwareUpdateTimeout.Duration.String()))
-}
-
-// setSecureBootVerificationTimeout passes the optional override to the controller.
-func (p *provisioningControllerObjects) setSecureBootVerificationTimeout(deploy *appsv1.Deployment, vars Variables) error {
-	if vars.DPFProvisioningController.SecureBootVerificationTimeout == nil {
-		return nil
-	}
-	c := getManagerContainer(deploy)
-	if c == nil {
-		return fmt.Errorf(errManagerContainerNotFoundFmt, managerContainerName)
-	}
-	return setFlags(c, fmt.Sprintf("--secure-boot-verification-timeout=%s", vars.DPFProvisioningController.SecureBootVerificationTimeout.Duration.String()))
-}
-
-func (p *provisioningControllerObjects) setPreInstallAgentRegistrationTimeout(deploy *appsv1.Deployment, vars Variables) error {
-	c := getManagerContainer(deploy)
-	if c == nil {
-		return fmt.Errorf(errManagerContainerNotFoundFmt, managerContainerName)
-	}
-	if vars.DPFProvisioningController.PreInstallAgentRegistrationTimeout == nil {
-		return nil
-	}
-	return setFlags(c, fmt.Sprintf("--pre-install-agent-registration-timeout=%s",
-		vars.DPFProvisioningController.PreInstallAgentRegistrationTimeout.Duration.String()))
-}
-
-func (p *provisioningControllerObjects) setNodeEffectRemovalTimeout(deploy *appsv1.Deployment, vars Variables) error {
-	c := getManagerContainer(deploy)
-	if c == nil {
-		return fmt.Errorf(errManagerContainerNotFoundFmt, managerContainerName)
-	}
-	if vars.DPFProvisioningController.NodeEffectRemovalTimeout == nil {
-		return nil
-	}
-	return setFlags(c, fmt.Sprintf("--node-effect-removal-timeout=%s", vars.DPFProvisioningController.NodeEffectRemovalTimeout.Duration.String()))
 }
 
 // setCAIssuer tells the controller which issuer to sign the certificates it mints at runtime with:

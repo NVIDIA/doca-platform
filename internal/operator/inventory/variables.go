@@ -232,6 +232,7 @@ type DPFProvisioningVariables struct {
 	OSInstallRetries                   int32
 	OSInstallTimeout                   *metav1.Duration
 	NodeJoinTokenTTL                   *metav1.Duration
+	BF3ArmPowerOnTimeout               *metav1.Duration
 	FirmwareUpdateTimeout              *metav1.Duration
 	SecureBootVerificationTimeout      *metav1.Duration
 	PreInstallAgentRegistrationTimeout *metav1.Duration
@@ -440,6 +441,7 @@ func setBasicConfig(variables Variables, config *operatorv1.DPFOperatorConfig) V
 		OSInstallTimeout:                   config.Spec.ProvisioningController.OSInstallTimeout,
 		NodeJoinTokenTTL:                   config.Spec.ProvisioningController.NodeJoinTokenTTL,
 		OSInstallRetries:                   config.Spec.ProvisioningController.OSInstallRetries,
+		BF3ArmPowerOnTimeout:               config.Spec.ProvisioningController.BF3ArmPowerOnTimeout,
 		FirmwareUpdateTimeout:              config.Spec.ProvisioningController.FirmwareUpdateTimeout,
 		SecureBootVerificationTimeout:      config.Spec.ProvisioningController.SecureBootVerificationTimeout,
 		PreInstallAgentRegistrationTimeout: config.Spec.ProvisioningController.PreInstallAgentRegistrationTimeout,

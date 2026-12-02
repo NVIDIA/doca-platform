@@ -1341,6 +1341,11 @@ func (in *ProvisioningControllerConfiguration) DeepCopyInto(out *ProvisioningCon
 		*out = new(v1.Duration)
 		**out = **in
 	}
+	if in.BF3ArmPowerOnTimeout != nil {
+		in, out := &in.BF3ArmPowerOnTimeout, &out.BF3ArmPowerOnTimeout
+		*out = new(v1.Duration)
+		**out = **in
+	}
 	if in.FirmwareUpdateTimeout != nil {
 		in, out := &in.FirmwareUpdateTimeout, &out.FirmwareUpdateTimeout
 		*out = new(v1.Duration)

@@ -146,6 +146,7 @@ type cliFlags struct {
 	osInstallTimeout                   time.Duration
 	nodeJoinTokenTTL                   time.Duration
 	osInstallRetries                   int32
+	bf3ArmPowerOnTimeout               time.Duration
 	firmwareUpdateTimeout              time.Duration
 	secureBootVerificationTimeout      time.Duration
 	preInstallAgentRegistrationTimeout time.Duration
@@ -206,6 +207,7 @@ func parseFlags() *cliFlags {
 	fs.DurationVar(&flags.osInstallTimeout, "os-install-timeout", DefaultOSInstallTimeout, "Maximum time allowed for OS installation")
 	fs.DurationVar(&flags.nodeJoinTokenTTL, "node-join-token-ttl", dutil.DefaultNodeJoinTokenTTL, "Lifetime of the kubeadm bootstrap token used by a DPU to join its DPUCluster")
 	fs.Int32Var(&flags.osInstallRetries, "os-install-retries", dutil.DefaultOSInstallRetries, "Maximum number of retryable OS installation attempts in zero-trust mode before transitioning to Error. Defaults to 2 when unset")
+	fs.DurationVar(&flags.bf3ArmPowerOnTimeout, "bf3-arm-power-on-timeout", dutil.DefaultBF3ArmPowerOnTimeout, "Time to wait after a BF3 Arm ForceRestart before reporting a stall in zero-trust mode. 0 disables this timeout.")
 	fs.DurationVar(&flags.firmwareUpdateTimeout, "firmware-update-timeout", DefaultFirmwareUpdateTimeout, "Maximum time allowed for BF4 firmware update in zero-trust mode")
 	fs.DurationVar(&flags.secureBootVerificationTimeout, "secure-boot-verification-timeout", 0, "Override the Secure Boot verification window for BF3 and BF4. When omitted or 0, BF3 uses 4m and BF4 uses 12m.")
 	fs.DurationVar(&flags.preInstallAgentRegistrationTimeout, "pre-install-agent-registration-timeout", 30*time.Second, "How long Initializing waits for preInstall.agentReported during reprovisioning")
@@ -331,6 +333,7 @@ func setupControllers(ctx context.Context, mgr ctrl.Manager, flags *cliFlags, bf
 		DPUMaxConcurrentReconciles:         flags.dpuMaxConcurrentReconciles,
 		OSInstallTimeout:                   flags.osInstallTimeout,
 		OSInstallRetries:                   flags.osInstallRetries,
+		BF3ArmPowerOnTimeout:               flags.bf3ArmPowerOnTimeout,
 		FirmwareUpdateTimeout:              flags.firmwareUpdateTimeout,
 		SecureBootVerificationTimeout:      flags.secureBootVerificationTimeout,
 		PreInstallAgentRegistrationTimeout: flags.preInstallAgentRegistrationTimeout,

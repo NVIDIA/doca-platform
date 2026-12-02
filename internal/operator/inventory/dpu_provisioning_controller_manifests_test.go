@@ -1277,12 +1277,11 @@ func TestDPFProvisioningControllerObjects_setMaxDPUParallelInstallations(t *test
 	})
 }
 
-func TestDPFProvisioningControllerObjects_setOSInstallTimeout(t *testing.T) {
+// TestProvisioningControllerDurationFlags checks the optional API durations in the rendered Deployment.
+func TestProvisioningControllerDurationFlags(t *testing.T) {
 	g := NewGomegaWithT(t)
-
 	defaults := release.NewDefaults()
 	g.Expect(defaults.Parse()).To(Succeed())
-
 	provCtrl := &provisioningControllerObjects{
 		data:            provisioningControllerData,
 		bfbRegistryData: bfbRegistryData,
@@ -1290,165 +1289,59 @@ func TestDPFProvisioningControllerObjects_setOSInstallTimeout(t *testing.T) {
 	}
 	g.Expect(provCtrl.Parse()).To(Succeed())
 
-	findDeployment := func(t *testing.T, vars Variables) *appsv1.Deployment {
+	renderArgs := func(config *operatorv1.ProvisioningControllerConfiguration) []string {
 		t.Helper()
-		g := NewGomegaWithT(t)
-		generatedObjs, err := provCtrl.GenerateManifests(context.Background(), vars)
+		vars := VariablesFromDPFOperatorConfig(defaults, &operatorv1.DPFOperatorConfig{
+			Spec: operatorv1.DPFOperatorConfigSpec{
+				DeploymentMode:         operatorv1.DeploymentModeHostTrusted,
+				ProvisioningController: config,
+			},
+		}, nil)
+		objs, err := provCtrl.GenerateManifests(context.Background(), vars)
 		g.Expect(err).NotTo(HaveOccurred())
-
-		for _, obj := range generatedObjs {
-			if obj.GetObjectKind().GroupVersionKind().Kind == string(DeploymentKind) {
-				deploy := &appsv1.Deployment{}
-				unstructuredObj, ok := obj.(*unstructured.Unstructured)
-				g.Expect(ok).To(BeTrue())
-				g.Expect(runtime.DefaultUnstructuredConverter.FromUnstructured(unstructuredObj.UnstructuredContent(), deploy)).To(Succeed())
-				return deploy
+		for _, obj := range objs {
+			if obj.GetObjectKind().GroupVersionKind().Kind != string(DeploymentKind) {
+				continue
 			}
+			deployment := &appsv1.Deployment{}
+			u, ok := obj.(*unstructured.Unstructured)
+			g.Expect(ok).To(BeTrue())
+			g.Expect(runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, deployment)).To(Succeed())
+			container := getManagerContainer(deployment)
+			g.Expect(container).NotTo(BeNil())
+			return container.Args
 		}
-		t.Fatal("deployment not found in generated manifests")
+		t.Fatal("provisioning controller deployment not found")
 		return nil
 	}
 
-	baseVars := func() Variables {
-		vars := newDefaultVariables(defaults)
-		vars.DPFProvisioningController = DPFProvisioningVariables{
-			BFBPersistentVolumeClaimName: ptr.To(TestPVC),
-			DeploymentMode:               operatorv1.DeploymentModeHostTrusted,
-		}
-		return vars
-	}
-
-	t.Run("does not set flag when OSInstallTimeout is unset", func(t *testing.T) {
-		g := NewGomegaWithT(t)
-		deployment := findDeployment(t, baseVars())
-		for _, arg := range deployment.Spec.Template.Spec.Containers[0].Args {
-			g.Expect(arg).NotTo(HavePrefix("--os-install-timeout="))
-		}
-	})
-
-	t.Run("uses configured OSInstallTimeout when set", func(t *testing.T) {
-		g := NewGomegaWithT(t)
-		vars := baseVars()
-		vars.DPFProvisioningController.OSInstallTimeout = &metav1.Duration{Duration: 90 * time.Minute}
-		deployment := findDeployment(t, vars)
-		g.Expect(deployment.Spec.Template.Spec.Containers[0].Args).To(ContainElement("--os-install-timeout=1h30m0s"))
-	})
-}
-
-// TestDPFProvisioningControllerObjects_setSecureBootVerificationTimeout checks the API-to-deployment wiring and keeps an omitted override absent.
-func TestDPFProvisioningControllerObjects_setSecureBootVerificationTimeout(t *testing.T) {
-	g := NewGomegaWithT(t)
-	defaults := release.NewDefaults()
-	g.Expect(defaults.Parse()).To(Succeed())
-	provCtrl := &provisioningControllerObjects{
-		data:            provisioningControllerData,
-		bfbRegistryData: bfbRegistryData,
-		platformCAData:  platformCAData,
-	}
-	g.Expect(provCtrl.Parse()).To(Succeed())
-	for _, tt := range []struct {
-		name    string
-		timeout *metav1.Duration
-	}{
-		{
-			name: "unset",
-		},
-		{
-			name:    "override",
-			timeout: &metav1.Duration{Duration: 15 * time.Minute},
-		},
+	config := &operatorv1.ProvisioningControllerConfiguration{}
+	unset := renderArgs(config)
+	config.OSInstallTimeout = &metav1.Duration{Duration: 90 * time.Minute}
+	config.NodeJoinTokenTTL = &metav1.Duration{Duration: 12 * time.Hour}
+	config.BF3ArmPowerOnTimeout = &metav1.Duration{Duration: 90 * time.Second}
+	config.FirmwareUpdateTimeout = &metav1.Duration{Duration: 45 * time.Minute}
+	config.SecureBootVerificationTimeout = &metav1.Duration{Duration: 15 * time.Minute}
+	config.PreInstallAgentRegistrationTimeout = &metav1.Duration{Duration: 30 * time.Second}
+	config.NodeEffectRemovalTimeout = &metav1.Duration{Duration: 30 * time.Minute}
+	configured := renderArgs(config)
+	for _, tc := range []struct{ flag, value string }{
+		{"--os-install-timeout", "1h30m0s"},
+		{"--node-join-token-ttl", "12h0m0s"},
+		{"--bf3-arm-power-on-timeout", "1m30s"},
+		{"--firmware-update-timeout", "45m0s"},
+		{"--secure-boot-verification-timeout", "15m0s"},
+		{"--pre-install-agent-registration-timeout", "30s"},
+		{"--node-effect-removal-timeout", "30m0s"},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
+		t.Run(tc.flag, func(t *testing.T) {
 			g := NewGomegaWithT(t)
-			config := &operatorv1.DPFOperatorConfig{
-				Spec: operatorv1.DPFOperatorConfigSpec{
-					DeploymentMode: operatorv1.DeploymentModeHostTrusted,
-					ProvisioningController: &operatorv1.ProvisioningControllerConfiguration{
-						SecureBootVerificationTimeout: tt.timeout,
-					},
-				},
-			}
-			vars := VariablesFromDPFOperatorConfig(defaults, config, nil)
-			objs, err := provCtrl.GenerateManifests(context.Background(), vars)
-			g.Expect(err).NotTo(HaveOccurred())
-			for _, obj := range objs {
-				if obj.GetObjectKind().GroupVersionKind().Kind != string(DeploymentKind) {
-					continue
-				}
-				deployment := &appsv1.Deployment{}
-				unstructuredObj, ok := obj.(*unstructured.Unstructured)
-				g.Expect(ok).To(BeTrue())
-				g.Expect(runtime.DefaultUnstructuredConverter.FromUnstructured(unstructuredObj.Object, deployment)).To(Succeed())
-				container := getManagerContainer(deployment)
-				g.Expect(container).NotTo(BeNil())
-				args := container.Args
-				if tt.timeout != nil {
-					g.Expect(args).To(ContainElement("--secure-boot-verification-timeout=15m0s"))
-				} else {
-					for _, arg := range args {
-						g.Expect(arg).NotTo(HavePrefix("--secure-boot-verification-timeout="))
-					}
-				}
-				return
-			}
-			t.Fatal("provisioning controller deployment not found")
+			g.Expect(unset).NotTo(ContainElement(HavePrefix(tc.flag + "=")))
+			g.Expect(configured).To(ContainElement(tc.flag + "=" + tc.value))
 		})
 	}
-}
-
-// TestDPFProvisioningControllerObjects_setNodeJoinTokenTTL verifies that the optional TTL becomes a controller flag.
-func TestDPFProvisioningControllerObjects_setNodeJoinTokenTTL(t *testing.T) {
-	g := NewGomegaWithT(t)
-
-	defaults := release.NewDefaults()
-	g.Expect(defaults.Parse()).To(Succeed())
-
-	provCtrl := &provisioningControllerObjects{
-		data:            provisioningControllerData,
-		bfbRegistryData: bfbRegistryData,
-		platformCAData:  platformCAData,
-	}
-	g.Expect(provCtrl.Parse()).To(Succeed())
-
-	findDeployment := func(t *testing.T, vars Variables) *appsv1.Deployment {
-		t.Helper()
-		generatedObjs, err := provCtrl.GenerateManifests(context.Background(), vars)
-		NewGomegaWithT(t).Expect(err).NotTo(HaveOccurred())
-		for _, obj := range generatedObjs {
-			if obj.GetObjectKind().GroupVersionKind().Kind == string(DeploymentKind) {
-				deploy := &appsv1.Deployment{}
-				unstructuredObj, ok := obj.(*unstructured.Unstructured)
-				NewGomegaWithT(t).Expect(ok).To(BeTrue())
-				NewGomegaWithT(t).Expect(runtime.DefaultUnstructuredConverter.FromUnstructured(unstructuredObj.UnstructuredContent(), deploy)).To(Succeed())
-				return deploy
-			}
-		}
-		t.Fatal("deployment not found in generated manifests")
-		return nil
-	}
-
-	baseVars := func() Variables {
-		vars := newDefaultVariables(defaults)
-		vars.DPFProvisioningController = DPFProvisioningVariables{
-			BFBPersistentVolumeClaimName: ptr.To(TestPVC),
-			DeploymentMode:               operatorv1.DeploymentModeHostTrusted,
-		}
-		return vars
-	}
-
-	t.Run("does not set flag when NodeJoinTokenTTL is unset", func(t *testing.T) {
-		deployment := findDeployment(t, baseVars())
-		for _, arg := range deployment.Spec.Template.Spec.Containers[0].Args {
-			NewGomegaWithT(t).Expect(arg).NotTo(HavePrefix("--node-join-token-ttl="))
-		}
-	})
-
-	t.Run("uses configured NodeJoinTokenTTL when set", func(t *testing.T) {
-		vars := baseVars()
-		vars.DPFProvisioningController.NodeJoinTokenTTL = &metav1.Duration{Duration: 12 * time.Hour}
-		deployment := findDeployment(t, vars)
-		NewGomegaWithT(t).Expect(deployment.Spec.Template.Spec.Containers[0].Args).To(ContainElement("--node-join-token-ttl=12h0m0s"))
-	})
+	config.BF3ArmPowerOnTimeout = &metav1.Duration{}
+	g.Expect(renderArgs(config)).To(ContainElement("--bf3-arm-power-on-timeout=0s"))
 }
 
 func TestDPFProvisioningControllerObjects_setOSInstallRetries(t *testing.T) {
@@ -1506,122 +1399,6 @@ func TestDPFProvisioningControllerObjects_setOSInstallRetries(t *testing.T) {
 		vars.DPFProvisioningController.OSInstallRetries = 3
 		deployment := findDeployment(t, vars)
 		g.Expect(deployment.Spec.Template.Spec.Containers[0].Args).To(ContainElement("--os-install-retries=3"))
-	})
-}
-
-func TestDPFProvisioningControllerObjects_setFirmwareUpdateTimeout(t *testing.T) {
-	g := NewGomegaWithT(t)
-
-	defaults := release.NewDefaults()
-	g.Expect(defaults.Parse()).To(Succeed())
-
-	provCtrl := &provisioningControllerObjects{
-		data:            provisioningControllerData,
-		bfbRegistryData: bfbRegistryData,
-		platformCAData:  platformCAData,
-	}
-	g.Expect(provCtrl.Parse()).To(Succeed())
-
-	findDeployment := func(t *testing.T, vars Variables) *appsv1.Deployment {
-		t.Helper()
-		g := NewGomegaWithT(t)
-		generatedObjs, err := provCtrl.GenerateManifests(context.Background(), vars)
-		g.Expect(err).NotTo(HaveOccurred())
-
-		for _, obj := range generatedObjs {
-			if obj.GetObjectKind().GroupVersionKind().Kind == string(DeploymentKind) {
-				deploy := &appsv1.Deployment{}
-				unstructuredObj, ok := obj.(*unstructured.Unstructured)
-				g.Expect(ok).To(BeTrue())
-				g.Expect(runtime.DefaultUnstructuredConverter.FromUnstructured(unstructuredObj.UnstructuredContent(), deploy)).To(Succeed())
-				return deploy
-			}
-		}
-		t.Fatal("deployment not found in generated manifests")
-		return nil
-	}
-
-	baseVars := func() Variables {
-		vars := newDefaultVariables(defaults)
-		vars.DPFProvisioningController = DPFProvisioningVariables{
-			BFBPersistentVolumeClaimName: ptr.To(TestPVC),
-			DeploymentMode:               operatorv1.DeploymentModeHostTrusted,
-		}
-		return vars
-	}
-
-	t.Run("does not set flag when FirmwareUpdateTimeout is unset", func(t *testing.T) {
-		g := NewGomegaWithT(t)
-		deployment := findDeployment(t, baseVars())
-		for _, arg := range deployment.Spec.Template.Spec.Containers[0].Args {
-			g.Expect(arg).NotTo(HavePrefix("--firmware-update-timeout="))
-		}
-	})
-
-	t.Run("uses configured FirmwareUpdateTimeout when set", func(t *testing.T) {
-		g := NewGomegaWithT(t)
-		vars := baseVars()
-		vars.DPFProvisioningController.FirmwareUpdateTimeout = &metav1.Duration{Duration: 90 * time.Minute}
-		deployment := findDeployment(t, vars)
-		g.Expect(deployment.Spec.Template.Spec.Containers[0].Args).To(ContainElement("--firmware-update-timeout=1h30m0s"))
-	})
-}
-
-func TestDPFProvisioningControllerObjects_setNodeEffectRemovalTimeout(t *testing.T) {
-	g := NewGomegaWithT(t)
-
-	defaults := release.NewDefaults()
-	g.Expect(defaults.Parse()).To(Succeed())
-
-	provCtrl := &provisioningControllerObjects{
-		data:            provisioningControllerData,
-		bfbRegistryData: bfbRegistryData,
-		platformCAData:  platformCAData,
-	}
-	g.Expect(provCtrl.Parse()).To(Succeed())
-
-	findDeployment := func(t *testing.T, vars Variables) *appsv1.Deployment {
-		t.Helper()
-		g := NewGomegaWithT(t)
-		generatedObjs, err := provCtrl.GenerateManifests(context.Background(), vars)
-		g.Expect(err).NotTo(HaveOccurred())
-
-		for _, obj := range generatedObjs {
-			if obj.GetObjectKind().GroupVersionKind().Kind == string(DeploymentKind) {
-				deploy := &appsv1.Deployment{}
-				unstructuredObj, ok := obj.(*unstructured.Unstructured)
-				g.Expect(ok).To(BeTrue())
-				g.Expect(runtime.DefaultUnstructuredConverter.FromUnstructured(unstructuredObj.UnstructuredContent(), deploy)).To(Succeed())
-				return deploy
-			}
-		}
-		t.Fatal("deployment not found in generated manifests")
-		return nil
-	}
-
-	baseVars := func() Variables {
-		vars := newDefaultVariables(defaults)
-		vars.DPFProvisioningController = DPFProvisioningVariables{
-			BFBPersistentVolumeClaimName: ptr.To(TestPVC),
-			DeploymentMode:               operatorv1.DeploymentModeHostTrusted,
-		}
-		return vars
-	}
-
-	t.Run("does not set flag when NodeEffectRemovalTimeout is unset", func(t *testing.T) {
-		g := NewGomegaWithT(t)
-		deployment := findDeployment(t, baseVars())
-		for _, arg := range deployment.Spec.Template.Spec.Containers[0].Args {
-			g.Expect(arg).NotTo(HavePrefix("--node-effect-removal-timeout="))
-		}
-	})
-
-	t.Run("uses configured NodeEffectRemovalTimeout when set", func(t *testing.T) {
-		g := NewGomegaWithT(t)
-		vars := baseVars()
-		vars.DPFProvisioningController.NodeEffectRemovalTimeout = &metav1.Duration{Duration: 30 * time.Minute}
-		deployment := findDeployment(t, vars)
-		g.Expect(deployment.Spec.Template.Spec.Containers[0].Args).To(ContainElement("--node-effect-removal-timeout=30m0s"))
 	})
 }
 

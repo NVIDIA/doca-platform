@@ -1896,6 +1896,14 @@ spec:
                   ProvisioningController is the configuration for the
                   ProvisioningController
                 properties:
+                  bf3ArmPowerOnTimeout:
+                    description: |-
+                      BF3ArmPowerOnTimeout is the wait after a BF3 Arm ForceRestart in
+                      zero-trust provisioning before reporting a stall. Defaults to 5m.
+                      Set to 0s to disable this timeout.
+                    format: duration
+                    pattern: ^([0-9]+(h|m|s|ms|us|µs|ns))+$
+                    type: string
                   bfCFGTemplateConfigMap:
                     description: |-
                       BFCFGTemplateConfigMap is the name of a configMap containing a template

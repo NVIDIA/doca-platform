@@ -34,6 +34,8 @@ import (
 
 const (
 	MaxRetryCount = 10
+	// DefaultBF3ArmPowerOnTimeout is the wait after a BF3 Arm ForceRestart.
+	DefaultBF3ArmPowerOnTimeout = 5 * time.Minute
 	// DefaultDPUMaxConcurrentReconciles is the default number of concurrent DPU reconcile workers.
 	DefaultDPUMaxConcurrentReconciles int32 = 1
 	// DefaultOSInstallRetries is the default maximum number of retryable OS
@@ -79,6 +81,8 @@ type DPUOptions struct {
 	// OSInstallRetries is the maximum number of retryable OS installation attempts in
 	// zero-trust mode before transitioning to Error. Defaults to DefaultOSInstallRetries.
 	OSInstallRetries int32
+	// BF3ArmPowerOnTimeout controls when to report an Arm power-on stall. Zero disables the timeout.
+	BF3ArmPowerOnTimeout time.Duration
 	// FirmwareUpdateTimeout is the maximum time allowed for firmware update in zero-trust mode.
 	FirmwareUpdateTimeout time.Duration
 	// SecureBootVerificationTimeout overrides both families; zero preserves BF3's 4m and BF4's 12m defaults.

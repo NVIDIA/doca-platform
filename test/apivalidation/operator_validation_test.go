@@ -18,6 +18,7 @@ limitations under the License.
 package apivalidation_test
 
 import (
+	"fmt"
 	"strings"
 	"time"
 
@@ -29,6 +30,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -49,6 +51,29 @@ var _ = Describe("Operator API Validation", func() {
 	})
 
 	Context("DPFOperatorConfig", func() {
+		DescribeTable("bf3ArmPowerOnTimeout admission", func(value string, valid bool) {
+			config := getMinimalDPFOperatorConfig(testNs.Name)
+			Expect(testClient.Create(ctx, config)).To(Succeed())
+			cleanupObjs = append(cleanupObjs, config)
+			patch := fmt.Sprintf(`{"spec":{"provisioningController":{"bf3ArmPowerOnTimeout":%q}}}`, value)
+			err := testClient.Patch(ctx, config, client.RawPatch(types.MergePatchType, []byte(patch)))
+			if valid {
+				Expect(err).NotTo(HaveOccurred())
+				want, err := time.ParseDuration(value)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(config.Spec.ProvisioningController.BF3ArmPowerOnTimeout.Duration).To(Equal(want))
+			} else {
+				Expect(err).To(MatchError(ContainSubstring("bf3ArmPowerOnTimeout")))
+			}
+		},
+			Entry("accepts a positive duration", "90s", true),
+			Entry("accepts a compound duration", "1h30m", true),
+			Entry("accepts zero to disable the timeout", "0s", true),
+			Entry("rejects a negative duration", "-1s", false),
+			Entry("rejects a fractional duration", "1.5h", false),
+			Entry("rejects malformed input", "later", false),
+		)
+
 		Context("Validate image configuration mutual exclusivity", func() {
 			DescribeTable("ProvisioningControllerConfiguration validation",
 				func(legacyImage string, controllerImage string, expectError bool, errorMessage string) {

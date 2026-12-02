@@ -360,14 +360,68 @@ var _ = Describe("ConfigFWParameters", func() {
 			})
 		}
 
+		DescribeTable("clears a reported Arm power-on stall when the timeout changes", func(newTimeout time.Duration) {
+			mockServer, dpu := prepareBF3Fixture()
+			defer mockServer.Stop()
+			mockServer.SetSystemPowerState("Paused")
+			expireCond(dpu, provisioningv1.DPUCondFWArmRestarted, 2*time.Minute)
+			ctrlCtx := &dutil.ControllerContext{
+				Client:  k8sClient,
+				Options: dutil.DPUOptions{BF3ArmPowerOnTimeout: time.Minute},
+			}
+			status, err := ConfigFWParameters(ctx, dpu, ctrlCtx)
+			Expect(err).NotTo(HaveOccurred())
+			_, cond := cutil.GetDPUCondition(&status, provisioningv1.DPUCondFWConfigured.String())
+			Expect(cond).NotTo(BeNil())
+			Expect(cond.Reason).To(Equal(armPowerOnTimeoutReason))
+			Expect(cond.Message).To(ContainSubstring("within 1m0s"))
+			Expect(status.Phase).To(Equal(provisioningv1.DPUConfigFWParameters))
+
+			dpu.Status = status
+			ctrlCtx.Options.BF3ArmPowerOnTimeout = newTimeout
+			status, err = ConfigFWParameters(ctx, dpu, ctrlCtx)
+			Expect(err).NotTo(HaveOccurred())
+			_, stalled := cutil.GetDPUCondition(&status, provisioningv1.DPUCondFWBMCRShimStalled.String())
+			Expect(stalled).To(BeNil())
+			_, cond = cutil.GetDPUCondition(&status, provisioningv1.DPUCondFWConfigured.String())
+			Expect(cond).NotTo(BeNil())
+			Expect(cond.Reason).To(Equal("WaitingForDPUArmPowerOn"))
+			Expect(mockServer.GetLastResetType()).To(BeEmpty())
+		},
+			Entry("extended beyond the elapsed wait", 10*time.Minute),
+			Entry("disabled", time.Duration(0)),
+		)
+
+		DescribeTable("keeps waiting past five minutes", func(timeout time.Duration) {
+			mockServer, dpu := prepareBF3Fixture()
+			defer mockServer.Stop()
+			mockServer.SetSystemPowerState("Paused")
+			expireCond(dpu, provisioningv1.DPUCondFWArmRestarted, 6*time.Minute)
+			status, err := ConfigFWParameters(ctx, dpu, &dutil.ControllerContext{
+				Client:  k8sClient,
+				Options: dutil.DPUOptions{BF3ArmPowerOnTimeout: timeout},
+			})
+			Expect(err).NotTo(HaveOccurred())
+			_, cond := cutil.GetDPUCondition(&status, provisioningv1.DPUCondFWConfigured.String())
+			Expect(cond).NotTo(BeNil())
+			Expect(cond.Reason).To(Equal("WaitingForDPUArmPowerOn"))
+			Expect(mockServer.GetLastResetType()).To(BeEmpty())
+		},
+			Entry("with a longer Arm power-on timeout", 10*time.Minute),
+			Entry("with the Arm power-on timeout disabled", time.Duration(0)),
+		)
+
 		It("stalls without leaving the phase when the Arm does not power on within the timeout", func() {
 			mockServer, dpu := prepareBF3Fixture()
 			defer mockServer.Stop()
 			mockServer.SetSystemPowerState("Paused")
-			expireCond(dpu, provisioningv1.DPUCondFWArmRestarted, 2*armPowerOnWaitTimeout)
+			expireCond(dpu, provisioningv1.DPUCondFWArmRestarted, 2*dutil.DefaultBF3ArmPowerOnTimeout)
 			expireCond(dpu, provisioningv1.DPUCondFWBMCRShimRequested, 2*bmcRShimWaitTimeout)
 
-			status, err := ConfigFWParameters(ctx, dpu, &dutil.ControllerContext{Client: k8sClient})
+			status, err := ConfigFWParameters(ctx, dpu, &dutil.ControllerContext{
+				Client:  k8sClient,
+				Options: dutil.DPUOptions{BF3ArmPowerOnTimeout: dutil.DefaultBF3ArmPowerOnTimeout},
+			})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(status.Phase).To(Equal(provisioningv1.DPUConfigFWParameters))
 			_, cond := cutil.GetDPUCondition(&status, provisioningv1.DPUCondFWConfigured.String())
@@ -385,10 +439,14 @@ var _ = Describe("ConfigFWParameters", func() {
 			defer mockServer.Stop()
 			mockServer.SetSystemPowerState("Paused")
 			mockServer.SetOemLastState("LowPowerStandby")
-			expireCond(dpu, provisioningv1.DPUCondFWArmRestarted, 2*armPowerOnWaitTimeout)
+			expireCond(dpu, provisioningv1.DPUCondFWArmRestarted, 2*dutil.DefaultBF3ArmPowerOnTimeout)
 
 			recorder := record.NewFakeRecorder(10)
-			ctrlCtx := &dutil.ControllerContext{Client: k8sClient, Recorder: recorder}
+			ctrlCtx := &dutil.ControllerContext{
+				Client:   k8sClient,
+				Recorder: recorder,
+				Options:  dutil.DPUOptions{BF3ArmPowerOnTimeout: dutil.DefaultBF3ArmPowerOnTimeout},
+			}
 			status, err := ConfigFWParameters(ctx, dpu, ctrlCtx)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(status.Phase).To(Equal(provisioningv1.DPUConfigFWParameters))

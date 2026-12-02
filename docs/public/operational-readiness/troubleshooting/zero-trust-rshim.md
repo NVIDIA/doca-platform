@@ -13,7 +13,7 @@ The DPU stays in `Config FW Parameters`. The `FWConfigured` condition shows one 
 | Reason | Meaning |
 |---|---|
 | `WaitingForBMCRShim` | BMC RShim was requested once; waiting up to 10 minutes. |
-| `DPUArmPowerOnTimeout` | The DPU Arm did not power on within 5 minutes of a one-shot Arm ForceRestart. |
+| `DPUArmPowerOnTimeout` | The DPU Arm did not power on within `spec.provisioningController.bf3ArmPowerOnTimeout` of a one-shot Arm ForceRestart (default `5m`). Setting `0s` disables this timeout and its LowPowerStandby warning. |
 | `BMCRShimUnavailableLowPowerStandby` | As above, with `PowerState=Paused`, `Status.State=StandbyOffline`, `BootProgress.OemLastState=LowPowerStandby`. The BMC RShim USB endpoint cannot attach. |
 | `BMCRShimWaitTimeout` | The Arm is powered but BMC RShim is still disabled 10 minutes after the request. |
 
