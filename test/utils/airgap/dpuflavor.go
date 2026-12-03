@@ -32,8 +32,8 @@ const (
 )
 
 // quietUnit masks the units of the DPU OS that reach the internet on their own (snapd, Ubuntu Pro,
-// MOTD news, the apt daily jobs, NTP, the firmware metadata refresh), which an air-gapped e2e run
-// must not count as leaks. The DPUFlavor can enable a unit but not mask one. The '-' prefix ignores
+// MOTD news, the apt daily jobs, the firmware metadata refresh), which an air-gapped e2e run must
+// not count as leaks. The DPUFlavor can enable a unit but not mask one. The '-' prefix ignores
 // a unit the OS lacks.
 const quietUnit = `[Unit]
 Description=DPF air-gap e2e: mask the Ubuntu units that reach the internet
@@ -45,7 +45,6 @@ ExecStart=-/usr/bin/systemctl mask --now snapd.service snapd.socket snapd.seeded
 ExecStart=-/usr/bin/systemctl mask --now apt-news.service esm-cache.service ua-timer.timer ua-reboot-cmds.service
 ExecStart=-/usr/bin/systemctl mask --now motd-news.service motd-news.timer
 ExecStart=-/usr/bin/systemctl mask --now apt-daily.timer apt-daily-upgrade.timer apt-daily.service apt-daily-upgrade.service
-ExecStart=-/usr/bin/systemctl mask --now systemd-timesyncd.service
 ExecStart=-/usr/bin/systemctl mask --now fwupd-refresh.timer fwupd-refresh.service
 ExecStart=-/usr/bin/systemctl try-restart systemd-resolved.service
 
@@ -59,6 +58,16 @@ const resolvedConf = `[Resolve]
 DNS=
 FallbackDNS=
 DNSStubListener=yes
+`
+
+// ntpsecConf is the ntpsec configuration of the DPU OS without the Ubuntu internet servers. ntpd
+// uses it until DHCP answers and then syncs with the NTP servers that DHCP announces.
+const ntpsecConf = `# DPF air-gap e2e: ntpd uses only the NTP servers that DHCP announces.
+driftfile /var/lib/ntpsec/ntp.drift
+leapfile /usr/share/zoneinfo/leap-seconds.list
+restrict default kod nomodify nopeer noquery limited
+restrict 127.0.0.1
+restrict ::1
 `
 
 // The DPU OS reaches the internet in the first minutes of each OS install, before the quiet unit
@@ -94,6 +103,7 @@ func (m *Mirror) ApplyToDPUFlavorSpec(spec *provisioningv1.DPUFlavorSpec) {
 		configFile("/etc/systemd/system/"+QuietUnit, quietUnit),
 		configFile("/etc/default/motd-news", "ENABLED=0\n"),
 		configFile("/etc/systemd/resolved.conf.d/airgap.conf", resolvedConf),
+		configFile("/etc/ntpsec/ntp.conf", ntpsecConf),
 		configFile(pollinateSeeded, "seeded by the DPF air-gap e2e\n"),
 		configFile(esmAptHook, "// The DPF air-gap e2e removes the Ubuntu Pro apt hooks.\n"),
 	)

@@ -567,17 +567,28 @@ Copy the images of a new DPUService version the same way before you change the D
 * **The DPU OS contacts internet hosts on its own.** Units of the BFB OS, such as snapd, Ubuntu
   Pro, `motd-news` and the apt timers, contact internet hosts. In an air gap their requests fail,
   and your firewall can log them as blocked egress. DPF needs none of these units, so you can
-  ignore these failures. `systemd-timesyncd` fails the same way, and then nothing keeps the DPU
-  clock in sync. Point it at an NTP server inside your network:
+  ignore these failures.
+* **Time sync needs an NTP server inside your network.** The BFB OS syncs the DPU clock with
+  `ntpsec`, whose default configuration lists the Ubuntu NTP servers. In an air gap they do not
+  answer, and then nothing keeps the DPU clock in sync. A drifting clock can keep the DPU from
+  joining the DPU cluster. When your DHCP server announces NTP servers, `ntpsec` uses them
+  instead, but after a boot it can query the Ubuntu servers for a few minutes first. Replace the
+  configuration with one that lists only your NTP server:
 
   ```yaml
   # DPUFlavor (spec excerpt)
   spec:
     configFiles:
       - operation: override
-        path: /etc/systemd/timesyncd.conf.d/airgap.conf
+        path: /etc/ntpsec/ntp.conf
         permissions: "0644"
         raw: |
-          [Time]
-          NTP=ntp.example.com
+          driftfile /var/lib/ntpsec/ntp.drift
+          leapfile /usr/share/zoneinfo/leap-seconds.list
+          server ntp.example.com iburst
+          restrict default kod nomodify nopeer noquery limited
+          restrict 127.0.0.1
+          restrict ::1
   ```
+
+  To use only the NTP servers that DHCP announces, leave out the `server` line.

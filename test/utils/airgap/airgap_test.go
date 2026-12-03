@@ -113,6 +113,7 @@ func TestApplyToDPUFlavor(t *testing.T) {
 	g.Expect(files).To(HaveKey("/etc/systemd/system/" + QuietUnit))
 	g.Expect(files).To(HaveKey(pollinateSeeded))
 	g.Expect(files).To(HaveKey(esmAptHook))
+	g.Expect(files).To(HaveKeyWithValue("/etc/ntpsec/ntp.conf", Not(MatchRegexp(`(?m)^\s*(server|peer|pool)\s`))))
 	g.Expect(flavor.Spec.Packages[0].RepoFileRef).To(Equal(AptSourcesFile))
 	g.Expect(flavor.Spec.SystemdServices).To(ContainElement(provisioningv1.SystemdServiceSpec{
 		Name:      QuietUnit,
