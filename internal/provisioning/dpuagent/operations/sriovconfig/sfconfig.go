@@ -380,11 +380,17 @@ func (s *ReconcileSF) setGUIDForSFs(sfMap map[string]SFInfo, device string) erro
 			klog.Infof("Skipping GUID setup for SF %s: it has no netdev", key)
 			continue
 		}
-		// Read the MAC address from the system file
-		macPath := filepath.Join(s.rootFS, "sys/class/net", info.SFNetdev, "address")
-		macBytes, err := os.ReadFile(macPath)
+		// Read the MAC through the aux device, not the listed netdev name: that
+		// name may be the transient pre-rename one (eth0), which by now can
+		// belong to another SF that was just rebound.
+		macPaths, err := filepath.Glob(filepath.Join(s.rootFS, "sys/bus/auxiliary/devices", info.AuxDev, "net/*/address"))
+		if err != nil || len(macPaths) != 1 {
+			klog.Warningf("Failed to find the netdev of SF %s under aux device %s: found %d, err=%v", key, info.AuxDev, len(macPaths), err)
+			continue
+		}
+		macBytes, err := os.ReadFile(macPaths[0])
 		if err != nil {
-			klog.Warningf("Failed to read MAC address for %s: %v", info.SFNetdev, err)
+			klog.Warningf("Failed to read MAC address for SF %s: %v", key, err)
 			continue
 		}
 		macAddress := strings.TrimSpace(string(macBytes))
@@ -409,7 +415,7 @@ func (s *ReconcileSF) setGUIDForSFs(sfMap map[string]SFInfo, device string) erro
 			return fmt.Errorf("failed to bind aux device %s: %w", info.AuxDev, err)
 		}
 
-		klog.Infof("Successfully set GUID for SF %s", key)
+		klog.Infof("Successfully set GUID for SF %s (netdev %s, hw_addr %s)", key, filepath.Base(filepath.Dir(macPaths[0])), macAddress)
 	}
 	return nil
 }
