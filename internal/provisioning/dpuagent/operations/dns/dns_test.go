@@ -196,8 +196,70 @@ var _ = Describe("DNS", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(linkTarget).To(Equal(resolvConfTarget))
 
+			By("checking /etc/hosts contains 127.0.0.1 localhost")
+			hostsContent, err := os.ReadFile(filepath.Join(tempDir, hostsPath))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(hostsContent)).To(Equal(localhostEntry))
+
 			By("checking dnsmasq was masked")
 			Expect(receivedCmd).To(Equal("systemctl mask dnsmasq"))
+		})
+
+		It("should preserve existing /etc/hosts entries when prepending localhost", func() {
+			etcDir := filepath.Join(tempDir, "etc")
+			Expect(os.MkdirAll(etcDir, 0755)).To(Succeed())
+			existingHosts := "127.0.1.1\tdpu-node\tdpu-node\n10.0.0.5\tcustom-registry.local\n"
+			Expect(os.WriteFile(filepath.Join(etcDir, "hosts"), []byte(existingHosts), 0644)).To(Succeed())
+
+			operation := &ConfigureDNS{
+				rootFS:  tempDir,
+				runBash: mockRunBashSuccess,
+			}
+			err := operation.Execute(ctx, &operations.Context{
+				Options: opts.Options{
+					SkipDNSConfig: false,
+				},
+				LatestDPU: &provisioningv1.DPU{},
+			})
+			Expect(err).NotTo(HaveOccurred())
+
+			hostsContent, err := os.ReadFile(filepath.Join(tempDir, hostsPath))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(hostsContent)).To(Equal(localhostEntry + existingHosts))
+		})
+
+		It("should not modify /etc/hosts when 127.0.0.1 localhost already exists", func() {
+			etcDir := filepath.Join(tempDir, "etc")
+			Expect(os.MkdirAll(etcDir, 0755)).To(Succeed())
+			existingHosts := "127.0.0.1\tlocalhost.localdomain\tlocalhost\n127.0.1.1\tdpu-node\tdpu-node\n"
+			Expect(os.WriteFile(filepath.Join(etcDir, "hosts"), []byte(existingHosts), 0644)).To(Succeed())
+
+			operation := &ConfigureDNS{
+				rootFS:  tempDir,
+				runBash: mockRunBashSuccess,
+			}
+			err := operation.Execute(ctx, &operations.Context{
+				Options: opts.Options{
+					SkipDNSConfig: false,
+				},
+				LatestDPU: &provisioningv1.DPU{},
+			})
+			Expect(err).NotTo(HaveOccurred())
+
+			hostsContent, err := os.ReadFile(filepath.Join(tempDir, hostsPath))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(hostsContent)).To(Equal(existingHosts))
+		})
+
+		It("should detect 127.0.0.1 localhost accurately in hasLocalhostEntry", func() {
+			Expect(hasLocalhostEntry([]byte("127.0.0.1 localhost\n"))).To(BeTrue())
+			Expect(hasLocalhostEntry([]byte("127.0.0.1\tlocalhost.localdomain\tLOCALHOST # loopback\n"))).To(BeTrue())
+			Expect(hasLocalhostEntry([]byte(""))).To(BeFalse())
+			Expect(hasLocalhostEntry([]byte("127.0.1.1\tdpu-node\tdpu-node\n"))).To(BeFalse())
+			Expect(hasLocalhostEntry([]byte("# 127.0.0.1 localhost\n"))).To(BeFalse())
+			Expect(hasLocalhostEntry([]byte("127.0.0.1 localhost4 mylocalhost\n"))).To(BeFalse())
+			Expect(hasLocalhostEntry([]byte("::1 localhost\n"))).To(BeFalse())
+			Expect(hasLocalhostEntry([]byte("127.0.1.1 localhost\n"))).To(BeFalse())
 		})
 
 		It("should fail if systemctl mask dnsmasq fails", func() {
