@@ -61,6 +61,8 @@ func (c *DPUServiceTemplate) SetConditions(conditions []metav1.Condition) {
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:scope=Namespaced
 // +kubebuilder:metadata:annotations=helm.sh/resource-policy=keep
+// +kubebuilder:printcolumn:name="Ready",type="string",JSONPath=`.status.conditions[?(@.type=='Ready')].status`
+// +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
 // DPUServiceTemplate is the Schema for the DPUServiceTemplate API. This object
 // is intended to be used in conjunction with a DPUDeployment object. This
