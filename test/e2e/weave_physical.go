@@ -425,7 +425,7 @@ func WeavePhysicalBeforeSuite(c config) {
 	By("Setting WeavePhysical configs for the test")
 	Expect(ciSetupInfoPath).NotTo(BeEmpty(),
 		"WeavePhysical requires E2E_CI_SETUP_INFO_PATH for host-oob-ip worker mapping")
-	_, _, _ = weavePhysicalSSHEnv()
+	_, _, _ = physicalSSHEnv()
 	weavePhysicalInput.applyWeavePhysicalConfig(c)
 }
 
@@ -538,49 +538,6 @@ func createWeavePhysicalDPUServiceInterface(ctx context.Context, input *systemTe
 	createWeavePhysicalObject(ctx, input.client, dpuServiceInterface)
 }
 
-// weavePhysicalSSHEnv reads lab SSH env and fails if password is missing or runtime is invalid.
-func weavePhysicalSSHEnv() (user, password, runtime string) {
-	envOrDefault := func(key, fallback string) string {
-		if value := strings.TrimSpace(os.Getenv(key)); value != "" {
-			return value
-		}
-		return fallback
-	}
-
-	password = strings.TrimSpace(os.Getenv(bf4.HostPasswordEnv))
-	Expect(password).ToNot(BeEmpty(), "%s must be set for WeavePhysical tests", bf4.HostPasswordEnv)
-	user = envOrDefault(bf4.HostUserEnv, bf4.DefaultHostUser)
-	runtime = strings.ToLower(envOrDefault(bf4.ContainerRuntimeEnv, bf4.DefaultContainerRuntime))
-	Expect(runtime).To(Or(Equal("docker"), Equal("podman")),
-		"%s must be \"docker\" or \"podman\" (got %q)", bf4.ContainerRuntimeEnv, runtime)
-	return user, password, runtime
-}
-
-// getWeavePhysicalRemoteHost returns an SSH Host for addr using PHYSICAL_* env.
-func getWeavePhysicalRemoteHost(addr string) remotehost.Host {
-	user, password, runtime := weavePhysicalSSHEnv()
-	return remotehost.Host{
-		Addr:          addr,
-		User:          user,
-		Password:      password,
-		ContainerName: bf4.NetutilsContainer,
-		Runtime:       runtime,
-		RegistryAuth:  weavePhysicalHostRegistryAuth(),
-	}
-}
-
-// weavePhysicalHostRegistryAuth returns NGC credentials when an API key is set.
-func weavePhysicalHostRegistryAuth() *remotehost.RegistryAuth {
-	if ngcAPIKey == "" {
-		return nil
-	}
-	return &remotehost.RegistryAuth{
-		Registry: ngcRegistry,
-		Username: ngcRegistryUsername,
-		Password: ngcAPIKey,
-	}
-}
-
 // weavePhysicalCreateVNet creates vnetID on pod and registers vpcctl delete.
 func weavePhysicalCreateVNet(pod *corev1.Pod, vnetID string, vni uint32, subnet string, family remotehost.IPFamily, cleanup *[]func()) {
 	createVNetOnPod(pod, vnetID, vni, subnet, family)
@@ -604,19 +561,7 @@ func dpuNodeForClusterPod(ctx context.Context, hostClient, dpuClusterClient clie
 			"getting DPU cluster node %q for pod %s", pod.Spec.NodeName, pod.Name)
 	}).WithTimeout(3 * time.Minute).WithPolling(time.Second).Should(Succeed())
 
-	dpuNodeName := clusterNode.Labels[provisioningv1.DPUNodeNameLabel]
-	Expect(dpuNodeName).NotTo(BeEmpty(),
-		"DPU cluster node %q missing %s", clusterNode.Name, provisioningv1.DPUNodeNameLabel)
-
-	dpuNodeNS := clusterNode.Labels[provisioningv1.DPUNodeNamespaceLabel]
-	if dpuNodeNS == "" {
-		dpuNodeNS = dpfOperatorSystemNamespace
-	}
-
-	dpuNode := &provisioningv1.DPUNode{}
-	Expect(hostClient.Get(ctx, client.ObjectKey{Namespace: dpuNodeNS, Name: dpuNodeName}, dpuNode)).To(Succeed(),
-		"getting DPUNode %s/%s for pod %s", dpuNodeNS, dpuNodeName, pod.Name)
-	return dpuNode
+	return dpuNodeForClusterNode(ctx, hostClient, clusterNode)
 }
 
 // pairRemoteWorkersToFlowControllers maps each FC pod to a host SSH worker via host-oob-ip.
@@ -633,7 +578,7 @@ func pairRemoteWorkersToFlowControllers(
 		oob := setupInfo.GetHostOOBIPForDPUNode(ctx, hostClient, dpuNode)
 		By(fmt.Sprintf("Paired %s ↔ FC %s (DPU cluster node %s, DPUNode %s)",
 			oob, pod.Name, pod.Spec.NodeName, dpuNode.Name))
-		return getWeavePhysicalRemoteHost(oob)
+		return physicalRemoteHost(oob, bf4.NetutilsContainer)
 	}
 
 	w1 := workerFor(fcPods[0])

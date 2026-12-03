@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"maps"
 	"net"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -34,6 +35,8 @@ import (
 	"github.com/nvidia/doca-platform/test/e2e/cleanup"
 	"github.com/nvidia/doca-platform/test/utils/dpuservice"
 	"github.com/nvidia/doca-platform/test/utils/netshoot"
+	"github.com/nvidia/doca-platform/test/utils/remotehost"
+	"github.com/nvidia/doca-platform/test/utils/vpc/topology/bf4"
 	kamajiv1 "github.com/nvidia/doca-platform/third_party/forked/github.com/clastix/kamaji/api/v1alpha1"
 
 	netattdefv1 "github.com/k8snetworkplumbingwg/network-attachment-definition-client/pkg/apis/k8s.cni.cncf.io/v1"
@@ -435,6 +438,61 @@ func getDPUClusterNodes(ctx context.Context, dpuClusterClient client.Client) []c
 	nodes := &corev1.NodeList{}
 	Expect(dpuClusterClient.List(ctx, nodes)).To(Succeed())
 	return nodes.Items
+}
+
+// dpuNodeForClusterNode uses labels because cluster Node names need not match management DPUNode names.
+func dpuNodeForClusterNode(ctx context.Context, hostClient client.Client, clusterNode *corev1.Node) *provisioningv1.DPUNode {
+	dpuNodeName := clusterNode.Labels[provisioningv1.DPUNodeNameLabel]
+	Expect(dpuNodeName).NotTo(BeEmpty(),
+		"DPU cluster node %q missing %s", clusterNode.Name, provisioningv1.DPUNodeNameLabel)
+
+	dpuNodeNS := clusterNode.Labels[provisioningv1.DPUNodeNamespaceLabel]
+	if dpuNodeNS == "" {
+		dpuNodeNS = dpfOperatorSystemNamespace
+	}
+
+	dpuNode := &provisioningv1.DPUNode{}
+	Expect(hostClient.Get(ctx, client.ObjectKey{Namespace: dpuNodeNS, Name: dpuNodeName}, dpuNode)).To(Succeed(),
+		"getting DPUNode %s/%s for DPU cluster node %s", dpuNodeNS, dpuNodeName, clusterNode.Name)
+	return dpuNode
+}
+
+// physicalSSHEnv shares defaults so physical test suites use the same host access contract.
+func physicalSSHEnv() (user, password, runtime string) {
+	envOrDefault := func(key, fallback string) string {
+		if value := strings.TrimSpace(os.Getenv(key)); value != "" {
+			return value
+		}
+		return fallback
+	}
+
+	password = strings.TrimSpace(os.Getenv(bf4.HostPasswordEnv))
+	Expect(password).ToNot(BeEmpty(), "%s must be set for physical host SSH tests", bf4.HostPasswordEnv)
+	user = envOrDefault(bf4.HostUserEnv, bf4.DefaultHostUser)
+	runtime = strings.ToLower(envOrDefault(bf4.ContainerRuntimeEnv, bf4.DefaultContainerRuntime))
+	Expect(runtime).To(Or(Equal("docker"), Equal("podman")),
+		"%s must be \"docker\" or \"podman\" (got %q)", bf4.ContainerRuntimeEnv, runtime)
+	return user, password, runtime
+}
+
+// physicalRemoteHost returns an SSH Host for addr using PHYSICAL_* env.
+func physicalRemoteHost(addr, containerName string) remotehost.Host {
+	user, password, runtime := physicalSSHEnv()
+	host := remotehost.Host{
+		Addr:          addr,
+		User:          user,
+		Password:      password,
+		ContainerName: containerName,
+		Runtime:       runtime,
+	}
+	if ngcAPIKey != "" {
+		host.RegistryAuth = &remotehost.RegistryAuth{
+			Registry: ngcRegistry,
+			Username: ngcRegistryUsername,
+			Password: ngcAPIKey,
+		}
+	}
+	return host
 }
 
 // getDPUNodesInOrder returns the two DPU cluster nodes ordered so that the first

@@ -68,55 +68,92 @@ func VerifyPlainServiceFunctionChain(ctx context.Context, input *systemTestInput
 	netshoot.RunTrafficTest(&hostClusterRESTClient, &input.restConfig, hostNamespace, pod1Config.Name, pod2Config.Name, pod2Config.IP)
 }
 
-func VerifyHBNOnlyServiceFunctionChain(ctx context.Context, input *systemTestInput) {
-	if input.numberOfDPUNodes != 2 {
-		// Test assumes that there are exactly 2 host nodes to match the DPU cluster
-		Skip("Skip test as there are not exactly 2 nodes")
-	}
+const (
+	// Host VF used by the HBN chain: VF3 on BF3 (K8s netshoot pods), VF0 on BF4 (native host).
+	bf3HBNVFIndex = 3
+	bf4HBNVFIndex = 0
 
-	hostNamespace := "sfc-hbn-test-ns"
-	createTestNamespace(ctx, input.client, hostNamespace)
+	hbnChainServiceName = "doca-hbn"
 
-	vfIndex := 3
-	setupHBNOnlyTest(ctx, input, vfIndex)
+	// Each host gets a /29. Offset 1 is the host, offset 2 is the HBN gateway
+	// (8 addresses per prefix: 2^(32-29)).
+	hbnPrefixLength       = 29
+	hbnAddressesPerSubnet = 8
+	hbnGatewayOffset      = 2
+)
 
-	By("Creating test pods")
-	pod1Config, pod2Config := getHBNOnlyTestPodConfigs(ctx, input, hostNamespace, vfIndex)
-	netshoot.CreateNadsFromConfig(ctx, input.client, []*netshoot.TestPodConfig{&pod1Config, &pod2Config})
-	netshoot.CreateAndWaitForPods(ctx, input.client, []*netshoot.TestPodConfig{&pod1Config, &pod2Config})
-
-	By("Running traffic test between pods")
-	netshoot.RunTrafficTest(&hostClusterRESTClient, &input.restConfig, hostNamespace, pod1Config.Name, pod2Config.Name, pod2Config.IP)
+// hbnHostAddress is one host's addresses in an HBN tenant /29.
+type hbnHostAddress struct {
+	ip      string
+	gateway string
+	// peerSubnet is the other host's /29, used as the static route destination.
+	peerSubnet string
 }
 
-func VerifyHBNOnlyBadFlowRecovery(ctx context.Context, input *systemTestInput) {
+// hbnTenantNetworks is the first three octets of each tenant /24, in PF/pool
+// order, so hbnAddress can append the host offset.
+var hbnTenantNetworks = [...]string{"10.0.121", "10.0.122"}
+
+// hbnAddress separates hosts into /29s so each remains behind its local HBN gateway.
+func hbnAddress(network string, host, offset int) string {
+	return fmt.Sprintf("%s.%d", network, hbnAddressesPerSubnet*host+offset)
+}
+
+// hbnHost returns the endpoint addresses for one host in a tenant network.
+func hbnHost(network string, host int) hbnHostAddress {
+	return hbnHostAddress{
+		ip:         hbnAddress(network, host, 1),
+		gateway:    hbnAddress(network, host, hbnGatewayOffset),
+		peerSubnet: hbnAddress(network, 1-host, 0),
+	}
+}
+
+// setupBF3HBNTraffic creates BF3 HBN endpoints and returns their traffic check.
+func setupBF3HBNTraffic(ctx context.Context, input *systemTestInput, namespace string) func() {
 	if input.numberOfDPUNodes != 2 {
-		// Test assumes that there are exactly 2 host nodes to match the DPU cluster
-		Skip("Skip test as there are not exactly 2 nodes")
+		Skip("HBN traffic requires exactly two DPU nodes")
 	}
 
-	hostNamespace := "sfc-hbn-recovery-test-ns"
-	createTestNamespace(ctx, input.client, hostNamespace)
+	createTestNamespace(ctx, input.client, namespace)
+	setupHBNOnlyTest(ctx, input, bf3HBNVFIndex)
 
-	vfIndex := 3
-	setupHBNOnlyTest(ctx, input, vfIndex)
+	By("Creating BF3 host traffic pods")
+	worker1, worker2 := getTwoWorkerNodeNames(ctx, input.client)
+	pods := make([]*netshoot.TestPodConfig, 0, 2)
+	for i, worker := range []string{worker1, worker2} {
+		address := hbnHost(hbnTenantNetworks[0], i)
+		pods = append(pods, &netshoot.TestPodConfig{
+			Name:      fmt.Sprintf("pod%d", i+1),
+			Namespace: namespace,
+			NodeName:  worker,
+			IP:        address.ip,
+			DST:       address.peerSubnet,
+			GW:        address.gateway,
+			CIDR:      fmt.Sprint(hbnPrefixLength),
+			VFIndex:   bf3HBNVFIndex,
+		})
+	}
+	netshoot.CreateNadsFromConfig(ctx, input.client, pods)
+	netshoot.CreateAndWaitForPods(ctx, input.client, pods)
+	return func() {
+		By("Running HBN traffic between BF3 host pods")
+		netshoot.RunTrafficTest(&hostClusterRESTClient, &input.restConfig, namespace, pods[0].Name, pods[1].Name, pods[1].IP)
+	}
+}
 
-	By("Creating test pods")
-	pod1Config, pod2Config := getHBNOnlyTestPodConfigs(ctx, input, hostNamespace, vfIndex)
-	netshoot.CreateNadsFromConfig(ctx, input.client, []*netshoot.TestPodConfig{&pod1Config, &pod2Config})
-	netshoot.CreateAndWaitForPods(ctx, input.client, []*netshoot.TestPodConfig{&pod1Config, &pod2Config})
+// verifyHBNPodRecovery checks traffic before and after replacing an HBN pod.
+func verifyHBNPodRecovery(ctx context.Context, input *systemTestInput, verifyTraffic func()) {
+	verifyTraffic()
 
-	By("Running initial traffic test")
-	netshoot.RunTrafficTest(&hostClusterRESTClient, &input.restConfig, hostNamespace, pod1Config.Name, pod2Config.Name, pod2Config.IP)
+	By("Deleting an HBN pod to verify recovery")
+	deleteFirstFoundPodOnDpuCluster(ctx, hbnChainServiceName, input.namespace)
+	By("Waiting for the HBN service to recover")
+	dpuservice.WaitForDPUServices(ctx, input.client, input.namespace, []string{hbnChainServiceName})
+	By("Waiting for the HBN pods to be ready in the DPU cluster")
+	getReadyHBNPod(ctx, input.namespace)
 
-	By("Killing HBN pod to test recovery")
-	deleteFirstFoundPodOnDpuCluster(ctx, "doca-hbn", input.namespace)
-
-	By("Waiting for HBN service to recover")
-	dpuservice.WaitForDPUServices(ctx, input.client, input.namespace, []string{"doca-hbn"})
-
-	By("Running traffic test after recovery")
-	netshoot.RunTrafficTest(&hostClusterRESTClient, &input.restConfig, hostNamespace, pod1Config.Name, pod2Config.Name, pod2Config.IP)
+	By("Verifying traffic after HBN recovery")
+	verifyTraffic()
 }
 
 func VerifyHBNUplinkStatePropagation(ctx context.Context, input *systemTestInput) {
@@ -125,12 +162,12 @@ func VerifyHBNUplinkStatePropagation(ctx context.Context, input *systemTestInput
 		Skip("Skip test as there are not exactly 2 nodes")
 	}
 
+	setupHBNOnlyTest(ctx, input, bf3HBNVFIndex)
+
 	const (
 		uplink       = "p0"
 		hbnInterface = uplink + "_if"
 	)
-
-	setupHBNOnlyTest(ctx, input, 3)
 
 	By("Finding a ready HBN pod")
 	hbnPod := getReadyHBNPod(ctx, input.namespace)
@@ -180,7 +217,7 @@ func VerifyHBNUplinkStatePropagation(ctx context.Context, input *systemTestInput
 func getReadyHBNPod(ctx context.Context, namespace string) *corev1.Pod {
 	hbnPods := netshoot.GetReadyPodsMatchingLabels(
 		ctx, dpuClusterClient[0], namespace,
-		map[string]string{"svc.dpu.nvidia.com/service": "doca-hbn"}, 2,
+		map[string]string{"svc.dpu.nvidia.com/service": hbnChainServiceName}, 2,
 	)
 	return hbnPods[0]
 }
@@ -435,33 +472,6 @@ func getPlainChainTestPodConfigs(ctx context.Context, input *systemTestInput, na
 	return pod1Config, pod2Config
 }
 
-func getHBNOnlyTestPodConfigs(ctx context.Context, input *systemTestInput, namespace string, vfIndex int) (netshoot.TestPodConfig, netshoot.TestPodConfig) {
-	workerNode1, workerNode2 := getTwoWorkerNodeNames(ctx, input.client)
-
-	pod1Config := netshoot.TestPodConfig{
-		Name:      "pod1",
-		Namespace: namespace,
-		IP:        "10.0.121.1",
-		DST:       "10.0.121.8",
-		GW:        "10.0.121.2",
-		NodeName:  workerNode1,
-		VFIndex:   vfIndex,
-		CIDR:      "29",
-	}
-	pod2Config := netshoot.TestPodConfig{
-		Name:      "pod2",
-		Namespace: namespace,
-		IP:        "10.0.121.9",
-		DST:       "10.0.121.0",
-		GW:        "10.0.121.10",
-		NodeName:  workerNode2,
-		VFIndex:   vfIndex,
-		CIDR:      "29",
-	}
-
-	return pod1Config, pod2Config
-}
-
 // setupPlainChainTest creates a test environment for a plain service function chain
 func setupPlainChainTest(ctx context.Context, input *systemTestInput, vfIndex int) {
 	interfaceConfigs := append(uplinkInterfaceConfigs(input.namespace, "p0"), []dpuservice.TestDPUServiceInterfaceConfig{
@@ -494,103 +504,70 @@ func setupPlainChainTest(ctx context.Context, input *systemTestInput, vfIndex in
 
 // setupHBNOnlyTest creates a test environment for a HBN only service function chain
 func setupHBNOnlyTest(ctx context.Context, input *systemTestInput, vfIndex int) {
-	hbnServiceID := "doca-hbn"
-	hbnNetwork := "mybrhbn"
-	interfaceConfigs := append(uplinkInterfaceConfigs(input.namespace, "p0", "p1"), []dpuservice.TestDPUServiceInterfaceConfig{
-		{
-			Name:          fmt.Sprintf("pf0vf%d-rep", vfIndex),
-			Namespace:     input.namespace,
-			Type:          "vf",
-			InterfaceName: fmt.Sprintf("pf0vf%d", vfIndex),
-			PFIndex:       0,
-			VFIndex:       vfIndex,
-			Labels: map[string]string{
-				"vf": fmt.Sprintf("pf0vf%d", vfIndex),
-			},
-		},
-		{
-			Name:          fmt.Sprintf("pf1vf%d-rep", vfIndex),
-			Namespace:     input.namespace,
-			Type:          "vf",
-			InterfaceName: fmt.Sprintf("pf1vf%d", vfIndex),
-			PFIndex:       1,
-			VFIndex:       vfIndex,
-			Labels: map[string]string{
-				"vf": fmt.Sprintf("pf1vf%d", vfIndex),
-			},
-		},
-		{
-			Name:          fmt.Sprintf("pf0vf%d-sf", vfIndex),
-			Namespace:     input.namespace,
-			Type:          "sf",
-			InterfaceName: fmt.Sprintf("pf0vf%d_if", vfIndex),
-			ServiceID:     hbnServiceID,
-			Network:       hbnNetwork,
-			Labels: map[string]string{
-				dpuservicev1.DPFServiceIDLabelKey: hbnServiceID,
-				"svc.dpu.nvidia.com/interface":    fmt.Sprintf("pf0vf%d_sf", vfIndex),
-			},
-		},
-		{
-			Name:          fmt.Sprintf("pf1vf%d-sf", vfIndex),
-			Namespace:     input.namespace,
-			Type:          "sf",
-			InterfaceName: fmt.Sprintf("pf1vf%d_if", vfIndex),
-			ServiceID:     hbnServiceID,
-			Network:       hbnNetwork,
-			Labels: map[string]string{
-				dpuservicev1.DPFServiceIDLabelKey: hbnServiceID,
-				"svc.dpu.nvidia.com/interface":    fmt.Sprintf("pf1vf%d_sf", vfIndex),
-			},
-		},
-		{
-			Name:          "p0-sf",
-			Namespace:     input.namespace,
-			Type:          "sf",
-			InterfaceName: "p0_if",
-			ServiceID:     hbnServiceID,
-			Network:       hbnNetwork,
-			Labels: map[string]string{
-				dpuservicev1.DPFServiceIDLabelKey: hbnServiceID,
-				"svc.dpu.nvidia.com/interface":    "p0_sf",
-			},
-		},
-		{
-			Name:          "p1-sf",
-			Namespace:     input.namespace,
-			Type:          "sf",
-			InterfaceName: "p1_if",
-			ServiceID:     hbnServiceID,
-			Network:       hbnNetwork,
-			Labels: map[string]string{
-				dpuservicev1.DPFServiceIDLabelKey: hbnServiceID,
-				"svc.dpu.nvidia.com/interface":    "p1_sf",
-			},
-		},
-	}...)
+	dpuNode1, dpuNode2 := getDPUNodesInOrder(ctx, input.client, dpuClusterClient[0])
+	setupHBNOnlyTestOnNodes(ctx, input, vfIndex, dpuNode1.Name, dpuNode2.Name)
+}
 
-	ipamConfigs := []dpuservice.TestIPAMConfig{
-		{
-			Name:         "pool1",
-			Network:      "10.0.121.0/24",
-			GatewayIndex: 2,
-			PrefixSize:   29,
-			DPU1Subnet:   "10.0.121.0/29",
-			DPU2Subnet:   "10.0.121.8/29",
-		},
-		{
-			Name:         "pool2",
-			Network:      "10.0.122.0/24",
-			GatewayIndex: 2,
-			PrefixSize:   29,
-			DPU1Subnet:   "10.0.122.0/29",
-			DPU2Subnet:   "10.0.122.8/29",
-		},
-		{
-			Name:       "loopback",
-			Network:    "11.0.0.0/24",
-			PrefixSize: 32,
-		},
+// setupHBNOnlyTestOnNodes uses explicit DPU nodes because Zero Trust traffic hosts are not Kubernetes workers.
+func setupHBNOnlyTestOnNodes(ctx context.Context, input *systemTestInput, vfIndex int, node1, node2 string) {
+	hbnNetwork := "mybrhbn"
+	interfaceConfigs := uplinkInterfaceConfigs(input.namespace, "p0", "p1")
+	ipamConfigs := make([]dpuservice.TestIPAMConfig, 0, 1+len(hbnTenantNetworks))
+	ipamConfigs = append(ipamConfigs, dpuservice.TestIPAMConfig{
+		Name:       "loopback",
+		Network:    "11.0.0.0/24",
+		PrefixSize: 32,
+	})
+
+	// Isolate each PF in its own tenant and pool so both native BF4 datapaths are exercised.
+	for pf, tenant := range hbnTenantNetworks {
+		vf := fmt.Sprintf("pf%dvf%d", pf, vfIndex)
+		interfaceConfigs = append(interfaceConfigs,
+			dpuservice.TestDPUServiceInterfaceConfig{
+				Name:          vf + "-rep",
+				Namespace:     input.namespace,
+				Type:          "vf",
+				InterfaceName: vf,
+				PFIndex:       pf,
+				VFIndex:       vfIndex,
+				Labels: map[string]string{
+					"vf": vf,
+				},
+			},
+			dpuservice.TestDPUServiceInterfaceConfig{
+				Name:          vf + "-sf",
+				Namespace:     input.namespace,
+				Type:          "sf",
+				InterfaceName: vf + "_if",
+				ServiceID:     hbnChainServiceName,
+				Network:       hbnNetwork,
+				Labels: map[string]string{
+					dpuservicev1.DPFServiceIDLabelKey: hbnChainServiceName,
+					"svc.dpu.nvidia.com/interface":    vf + "_sf",
+				},
+			})
+		ipamConfigs = append(ipamConfigs, dpuservice.TestIPAMConfig{
+			Name:         fmt.Sprintf("pool%d", pf+1),
+			Network:      tenant + ".0/24",
+			GatewayIndex: hbnGatewayOffset,
+			PrefixSize:   hbnPrefixLength,
+			DPU1Subnet:   fmt.Sprintf("%s/%d", hbnAddress(tenant, 0, 0), hbnPrefixLength),
+			DPU2Subnet:   fmt.Sprintf("%s/%d", hbnAddress(tenant, 1, 0), hbnPrefixLength),
+		})
+	}
+	for _, uplink := range []string{"p0", "p1"} {
+		interfaceConfigs = append(interfaceConfigs, dpuservice.TestDPUServiceInterfaceConfig{
+			Name:          uplink + "-sf",
+			Namespace:     input.namespace,
+			Type:          "sf",
+			InterfaceName: uplink + "_if",
+			ServiceID:     hbnChainServiceName,
+			Network:       hbnNetwork,
+			Labels: map[string]string{
+				dpuservicev1.DPFServiceIDLabelKey: hbnChainServiceName,
+				"svc.dpu.nvidia.com/interface":    uplink + "_sf",
+			},
+		})
 	}
 
 	By("Wait for prerequisite services")
@@ -603,26 +580,44 @@ func setupHBNOnlyTest(ctx context.Context, input *systemTestInput, vfIndex int) 
 	createHBNServiceChains(ctx, input.client, input.namespace, vfIndex, input.dpuServiceChainTemplate)
 
 	By("Create HBN IPAMs")
-	createHBNIPAMs(ctx, input.client, input.namespace, input.dpuServiceIPAMTemplate, ipamConfigs)
+	createHBNIPAMsOnNodes(ctx, input.client, input.namespace, input.dpuServiceIPAMTemplate, ipamConfigs, node1, node2)
 
 	By("Create and wait for HBN service")
-	dpuNode1, dpuNode2 := getDPUNodesInOrder(ctx, input.client, dpuClusterClient[0])
-	createHBNService(ctx, input.client, dpuNode1.Name, dpuNode2.Name, input.namespace, input.dpuServiceHBN)
-	dpuservice.WaitForDPUServices(ctx, input.client, input.namespace, []string{"doca-hbn"})
+	createHBNService(ctx, input.client, node1, node2, input.namespace, input.dpuServiceHBN, vfIndex)
+	dpuservice.WaitForDPUServices(ctx, input.client, input.namespace, []string{hbnChainServiceName})
 
 	By("Verify underlying ServiceChain and ServiceInterface objects are ready")
 	dpuservice.VerifyUnderlyingDPUObjectsReady(ctx, dpuClusterClient[0], input.namespace, interfaceConfigs, []string{"hbn-to-fabric", "host-to-hbn"})
 }
 
-// createHBNService deploys the HBN service
-func createHBNService(ctx context.Context, testClient client.Client, node1InDPUCluster string, node2InDPUCluster string, namespace string, dpuServiceHBNTemplate *dpuservicev1.DPUService) {
-	dpuServiceHBN := utils.GenerateDPUObj("doca-hbn", namespace, dpuServiceHBNTemplate.DeepCopy())
+// createHBNService deploys the HBN service.
+func createHBNService(ctx context.Context, testClient client.Client, node1InDPUCluster string, node2InDPUCluster string, namespace string, dpuServiceHBNTemplate *dpuservicev1.DPUService, vfIndex int) {
+	dpuServiceHBN := utils.GenerateDPUObj(hbnChainServiceName, namespace, dpuServiceHBNTemplate.DeepCopy())
+	// Guard the VF3 contract so replacement cannot silently leave HBN on the wrong VF.
+	Expect(dpuServiceHBN.Spec.Interfaces).To(
+		ContainElements("pf0vf3-sf", "pf1vf3-sf"),
+		"HBN DPUService template must use VF3 as the replacement baseline",
+	)
+	vfNames := strings.NewReplacer(
+		"pf0vf3", fmt.Sprintf("pf0vf%d", vfIndex),
+		"pf1vf3", fmt.Sprintf("pf1vf%d", vfIndex),
+	)
+	for i, name := range dpuServiceHBN.Spec.Interfaces {
+		dpuServiceHBN.Spec.Interfaces[i] = vfNames.Replace(name)
+	}
+	const networksAnnotation = "k8s.v1.cni.cncf.io/networks"
+	Expect(dpuServiceHBN.Spec.ServiceDaemonSet).NotTo(BeNil(), "HBN DPUService template is missing serviceDaemonSet")
+	annotations := dpuServiceHBN.Spec.ServiceDaemonSet.Annotations
+	Expect(annotations).NotTo(BeNil(), "HBN DPUService template is missing %s", networksAnnotation)
+	annotations[networksAnnotation] = vfNames.Replace(annotations[networksAnnotation])
+	dpuServiceHBN.Spec.HelmChart.Values.Raw = []byte(vfNames.Replace(string(dpuServiceHBN.Spec.HelmChart.Values.Raw)))
+
 	perDPUValuesYAML := fmt.Sprintf(`- hostnamePattern: "*"
   values:
     bgp_peer_group: hbn
     vrf1: RED
-    vrf2: BLUE
     l3vni1: 100001
+    vrf2: BLUE
     l3vni2: 100002
 - hostnamePattern: "%s"
   values:
@@ -717,12 +712,17 @@ func createHBNServiceChains(ctx context.Context, client client.Client, namespace
 // createHBNIPAMs creates the IPAM configurations for HBN
 func createHBNIPAMs(ctx context.Context, client client.Client, namespace string, dpuServiceIPAMTemplate *dpuservicev1.DPUServiceIPAM, IPAMConfigs []dpuservice.TestIPAMConfig) {
 	dpuNode1, dpuNode2 := getDPUNodesInOrder(ctx, client, dpuClusterClient[0])
+	createHBNIPAMsOnNodes(ctx, client, namespace, dpuServiceIPAMTemplate, IPAMConfigs, dpuNode1.Name, dpuNode2.Name)
+}
+
+// createHBNIPAMsOnNodes binds HBN subnet allocations to the specified DPU nodes.
+func createHBNIPAMsOnNodes(ctx context.Context, client client.Client, namespace string, dpuServiceIPAMTemplate *dpuservicev1.DPUServiceIPAM, IPAMConfigs []dpuservice.TestIPAMConfig, node1, node2 string) {
 	for _, config := range IPAMConfigs {
 		DPUServiceIPAM := utils.GenerateDPUObj(config.Name, namespace, dpuServiceIPAMTemplate.DeepCopy())
 		if config.CleanupLabels != nil {
 			DPUServiceIPAM.SetLabels(config.CleanupLabels)
 		}
-		dpuservice.SetDPUServiceHBNIPAM(DPUServiceIPAM, config, dpuNode1.Name, dpuNode2.Name)
+		dpuservice.SetDPUServiceHBNIPAM(DPUServiceIPAM, config, node1, node2)
 		Expect(client.Create(ctx, DPUServiceIPAM)).To(Succeed())
 	}
 }

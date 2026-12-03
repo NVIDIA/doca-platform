@@ -22,6 +22,7 @@ import (
 	"github.com/nvidia/doca-platform/test/e2e/cleanup"
 
 	. "github.com/onsi/ginkgo/v2"
+	"k8s.io/utils/ptr"
 )
 
 func SDNBeforeSuite() {
@@ -46,17 +47,19 @@ func waitForSDNProvisioning() {
 // NSIPathForSFC defaults to true, so every SFC scenario below exercises the NSI path.
 var _ = Describe("DPF System tests - SDN", SpecPriority(SDNTestPriority), Labels{Domain.DPFSystem, Domain.SDN}, Ordered, func() {
 
-	BeforeEach(waitForSDNProvisioning)
-
 	Context("DPU Service Function Chain", Labels{Domain.RequiresNodes, Domain.L2Connectivity}, func() {
+		BeforeAll(waitForSDNProvisioning)
+
 		It("create plain DPU chain and verify performance", func() {
 			VerifyPlainServiceFunctionChain(ctx, input)
 		})
 		It("create HBN only DPU chain and verify performance", func() {
-			VerifyHBNOnlyServiceFunctionChain(ctx, input)
+			verifyTraffic := setupBF3HBNTraffic(ctx, input, "sfc-hbn-test-ns")
+			verifyTraffic()
 		})
-		It("create HBN only DPU chain and verify performance after killing HBN", Labels{Domain.L2Connectivity}, func() {
-			VerifyHBNOnlyBadFlowRecovery(ctx, input)
+		It("create HBN only DPU chain and verify performance after killing HBN", func() {
+			verifyTraffic := setupBF3HBNTraffic(ctx, input, "sfc-hbn-recovery-test-ns")
+			verifyHBNPodRecovery(ctx, input, verifyTraffic)
 		})
 		It("propagates physical uplink state to HBN", func() {
 			VerifyHBNUplinkStatePropagation(ctx, input)
@@ -69,10 +72,26 @@ var _ = Describe("DPF System tests - SDN", SpecPriority(SDNTestPriority), Labels
 		})
 	})
 
+	Context("BF4 HBN", Labels{Domain.RequiresNodes, Domain.ZeroTrust}, func() {
+		BeforeAll(func() {
+			// AstraEnabled identifies CI setups whose switches are configured for this test.
+			if input.blueFieldSoftware == nil || input.dpuSet == nil ||
+				!ptr.Deref(input.dpuSet.Spec.DPUTemplate.Spec.AstraEnabled, false) {
+				Skip("BF4 HBN requires switch configuration available only on Astra CI setups")
+			}
+			waitForSDNProvisioning()
+		})
+		It("verify HBN traffic and recovery after killing HBN", func() {
+			verifyTraffic := setupBF4HBNTraffic(ctx, input)
+			verifyHBNPodRecovery(ctx, input, verifyTraffic)
+		})
+	})
+
 	// Ordered, so the platform side the two specs share (uplink interfaces, the gateway pools and HBN on
 	// the DPUDeployment) is built once. Scoping it to the It instead would roll HBN out twice.
 	Context("DPUService in a tenant namespace", Labels{Domain.RequiresNodes, Domain.L2Connectivity}, Ordered, func() {
 		BeforeAll(func() {
+			waitForSDNProvisioning()
 			requireTwoDPUs(input)
 			SetupTenantPlatform(ctx, input,
 				cleanupTracker.RegisterScope(cleanup.NamedScopeManual(TenantPlatformScopeName)))
@@ -90,6 +109,8 @@ var _ = Describe("DPF System tests - SDN", SpecPriority(SDNTestPriority), Labels
 	})
 
 	Context("Validate DPU Service NAD", Labels{Domain.DPFSystem, Domain.RequiresNodes, Domain.OCP}, func() {
+		BeforeAll(waitForSDNProvisioning)
+
 		It("create a pod consuming a DPUServiceNAD with all dependencies and check that it is created successfully", func() {
 			ValidateDPUServiceNADConsumedByPod(ctx, input)
 		})

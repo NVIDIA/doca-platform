@@ -70,6 +70,11 @@ func (h Host) SSH(cmd string) (string, error) {
 	return ssh(h.Addr, h.sshUser(), h.Password, cmd, nil)
 }
 
+// SSHWithSudo defines $SUDO so scripts work for both root and non-root SSH users.
+func (h Host) SSHWithSudo(script string) (string, error) {
+	return h.SSH(hostSudoPreamble + "\n" + script)
+}
+
 // Login authenticates the host runtime against RegistryAuth, no-op when unset.
 func (h Host) Login() {
 	auth := h.RegistryAuth
