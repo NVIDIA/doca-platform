@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/nvidia/doca-platform/internal/provisioning/dpuagent/operations"
 	"github.com/nvidia/doca-platform/internal/provisioning/utils/bash"
@@ -35,6 +36,10 @@ const (
 	CondDNSConfigured = "DNSConfigured"
 
 	defaultRootFS       = "/"
+	hostsPath           = "/etc/hosts"
+	localhostIPv4       = "127.0.0.1"
+	localhostName       = "localhost"
+	localhostEntry      = "127.0.0.1\tlocalhost\n"
 	resolvConfPath      = "/etc/resolv.conf"
 	resolvConfBakPath   = "/etc/resolv.conf.bak"
 	resolvConfTarget    = "/var/run/systemd/resolve/resolv.conf"
@@ -85,6 +90,8 @@ func (d *ConfigureDNS) ShouldUpdateStatusBeforeContinue(ctx *operations.Context)
 	return true
 }
 
+// Execute configures local DNS files, ensures /etc/hosts resolves localhost to 127.0.0.1
+// before pointing /etc/resolv.conf away from the local stub listener, and masks dnsmasq.
 func (d *ConfigureDNS) Execute(execCtx context.Context, optCtx *operations.Context) error {
 	if optCtx.LatestDPU == nil {
 		return fmt.Errorf("latest DPU not retrieved")
@@ -97,17 +104,23 @@ func (d *ConfigureDNS) Execute(execCtx context.Context, optCtx *operations.Conte
 		d.runBash = bash.Run
 	}
 
-	// Step 1: Create /etc/systemd/resolved.conf.d/01-dpf.conf - Disables DNSStubListener
+	// Step 1: Ensure /etc/hosts maps localhost to 127.0.0.1 while preserving existing entries.
+	// Do this before bypassing the systemd-resolved stub listener so localhost never falls through to upstream DNS.
+	if err := ensureLocalhostInHosts(filepath.Join(d.rootFS, hostsPath)); err != nil {
+		return fmt.Errorf("failed to ensure localhost in %s: %w", hostsPath, err)
+	}
+
+	// Step 2: Create /etc/systemd/resolved.conf.d/01-dpf.conf - Disables DNSStubListener
 	if err := ensureFile(filepath.Join(d.rootFS, resolvedConfPath), resolvedConfContent); err != nil {
 		return fmt.Errorf("failed to ensure file %s: %w", resolvedConfPath, err)
 	}
 
-	// Step 2: Create /etc/NetworkManager/conf.d/90-dpf.conf - Disables NetworkManager DNS
+	// Step 3: Create /etc/NetworkManager/conf.d/90-dpf.conf - Disables NetworkManager DNS
 	if err := ensureFile(filepath.Join(d.rootFS, nmConfPath), nmConfContent); err != nil {
 		return fmt.Errorf("failed to ensure file %s: %w", nmConfPath, err)
 	}
 
-	// Step 3: Rename /etc/resolv.conf to /etc/resolv.conf.bak
+	// Step 4: Rename /etc/resolv.conf to /etc/resolv.conf.bak
 	resolvConf := filepath.Join(d.rootFS, resolvConfPath)
 	resolvConfBak := filepath.Join(d.rootFS, resolvConfBakPath)
 	if err := os.Rename(resolvConf, resolvConfBak); err != nil && !os.IsNotExist(err) {
@@ -115,18 +128,104 @@ func (d *ConfigureDNS) Execute(execCtx context.Context, optCtx *operations.Conte
 	}
 	klog.Infof("Backed up %s to %s", resolvConfPath, resolvConfBakPath)
 
-	// Step 4: ln -s /var/run/systemd/resolve/resolv.conf /etc/resolv.conf
+	// Step 5: ln -s /var/run/systemd/resolve/resolv.conf /etc/resolv.conf
 	if err := os.Symlink(resolvConfTarget, resolvConf); err != nil {
 		return fmt.Errorf("failed to create symlink %s -> %s: %w", resolvConfPath, resolvConfTarget, err)
 	}
 	klog.Infof("Created symlink %s -> %s", resolvConfPath, resolvConfTarget)
 
-	// Step 5: systemctl mask dnsmasq
+	// Step 6: systemctl mask dnsmasq
 	if stdout, stderr, err := d.runBash("systemctl mask dnsmasq"); err != nil {
 		return fmt.Errorf("failed to mask dnsmasq: %w, stdout: %s, stderr: %s", err, stdout.String(), stderr.String())
 	}
 	klog.Infof("Successfully masked dnsmasq service")
 
+	return nil
+}
+
+// hasLocalhostEntry reports whether content maps 127.0.0.1 to localhost,
+// ignoring comments and blank lines.
+func hasLocalhostEntry(content []byte) bool {
+	for _, line := range strings.Split(string(content), "\n") {
+		if idx := strings.IndexByte(line, '#'); idx >= 0 {
+			line = line[:idx]
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 2 || fields[0] != localhostIPv4 {
+			continue
+		}
+		for _, host := range fields[1:] {
+			if strings.EqualFold(host, localhostName) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// ensureLocalhostInHosts ensures path contains a 127.0.0.1 localhost entry while
+// preserving all existing entries. It replaces the file atomically when a write is needed.
+func ensureLocalhostInHosts(path string) error {
+	var existing []byte
+	mode := os.FileMode(0644)
+
+	info, err := os.Stat(path)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			return fmt.Errorf("failed to stat %s: %w", path, err)
+		}
+	} else {
+		mode = info.Mode().Perm()
+		existing, err = os.ReadFile(path)
+		if err != nil {
+			return fmt.Errorf("failed to read %s: %w", path, err)
+		}
+		if hasLocalhostEntry(existing) {
+			return nil
+		}
+	}
+
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return fmt.Errorf("failed to create directory %s: %w", dir, err)
+	}
+
+	updated := make([]byte, 0, len(localhostEntry)+len(existing))
+	updated = append(updated, localhostEntry...)
+	updated = append(updated, existing...)
+
+	tmpFile, err := os.CreateTemp(dir, ".hosts.tmp-*")
+	if err != nil {
+		return fmt.Errorf("failed to create temp file in %s: %w", dir, err)
+	}
+	tmpPath := tmpFile.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if _, err := tmpFile.Write(updated); err != nil {
+		_ = tmpFile.Close()
+		return fmt.Errorf("failed to write temp hosts file %s: %w", tmpPath, err)
+	}
+	if err := tmpFile.Chmod(mode); err != nil {
+		_ = tmpFile.Close()
+		return fmt.Errorf("failed to chmod temp hosts file %s: %w", tmpPath, err)
+	}
+	if err := tmpFile.Sync(); err != nil {
+		_ = tmpFile.Close()
+		return fmt.Errorf("failed to sync temp hosts file %s: %w", tmpPath, err)
+	}
+	if err := tmpFile.Close(); err != nil {
+		return fmt.Errorf("failed to close temp hosts file %s: %w", tmpPath, err)
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return fmt.Errorf("failed to replace %s: %w", path, err)
+	}
+	cleanup = false
+	klog.Infof("Added 127.0.0.1 localhost entry to %s", path)
 	return nil
 }
 
