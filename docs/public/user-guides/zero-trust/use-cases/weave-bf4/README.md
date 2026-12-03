@@ -829,7 +829,7 @@ spec:
   helmChart:
     source:
       repoURL: $HELM_REGISTRY_REPO_URL
-      version: 3.5.0027
+      version: 3.6.0060
       chart: xplane
 ```
 
