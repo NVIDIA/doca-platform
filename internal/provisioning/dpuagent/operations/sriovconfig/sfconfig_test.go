@@ -90,8 +90,8 @@ var _ = Describe("ReconcileSF", func() {
         "sf_netdev": "enp3s0f0s0"
     }
 }`
-			Expect(os.MkdirAll(filepath.Dir(filepath.Join(tempDir, "sys/class/net/enp3s0f0s0/address")), 0755)).To(Succeed())
-			Expect(os.WriteFile(filepath.Join(tempDir, "sys/class/net/enp3s0f0s0/address"), []byte("02:36:17:17:a9:b0"), 0444)).To(Succeed())
+			Expect(os.MkdirAll(filepath.Dir(filepath.Join(tempDir, "sys/bus/auxiliary/devices/mlx5_core.sf.2/net/enp3s0f0s0/address")), 0755)).To(Succeed())
+			Expect(os.WriteFile(filepath.Join(tempDir, "sys/bus/auxiliary/devices/mlx5_core.sf.2/net/enp3s0f0s0/address"), []byte("02:36:17:17:a9:b0"), 0444)).To(Succeed())
 			Expect(os.MkdirAll(filepath.Dir(filepath.Join(tempDir, "sys/bus/auxiliary/devices/mlx5_core.sf.2/driver/unbind")), 0777)).To(Succeed())
 			Expect(os.WriteFile(filepath.Join(tempDir, "sys/bus/auxiliary/devices/mlx5_core.sf.2/driver/unbind"), []byte(""), 0200)).To(Succeed())
 			Expect(os.MkdirAll(filepath.Dir(filepath.Join(tempDir, "sys/bus/auxiliary/drivers/mlx5_core.sf/bind")), 0777)).To(Succeed())
@@ -139,8 +139,8 @@ var _ = Describe("ReconcileSF", func() {
         "sf_netdev": "enp3s0f0s0"
     }
 }`
-			Expect(os.MkdirAll(filepath.Dir(filepath.Join(tempDir, "sys/class/net/enp3s0f0s0/address")), 0755)).To(Succeed())
-			Expect(os.WriteFile(filepath.Join(tempDir, "sys/class/net/enp3s0f0s0/address"), []byte("02:36:17:17:a9:b0"), 0444)).To(Succeed())
+			Expect(os.MkdirAll(filepath.Dir(filepath.Join(tempDir, "sys/bus/auxiliary/devices/mlx5_core.sf.2/net/enp3s0f0s0/address")), 0755)).To(Succeed())
+			Expect(os.WriteFile(filepath.Join(tempDir, "sys/bus/auxiliary/devices/mlx5_core.sf.2/net/enp3s0f0s0/address"), []byte("02:36:17:17:a9:b0"), 0444)).To(Succeed())
 			Expect(os.MkdirAll(filepath.Dir(filepath.Join(tempDir, "sys/bus/auxiliary/devices/mlx5_core.sf.2/driver/unbind")), 0777)).To(Succeed())
 			Expect(os.WriteFile(filepath.Join(tempDir, "sys/bus/auxiliary/devices/mlx5_core.sf.2/driver/unbind"), []byte(""), 0200)).To(Succeed())
 			Expect(os.MkdirAll(filepath.Dir(filepath.Join(tempDir, "sys/bus/auxiliary/drivers/mlx5_core.sf/bind")), 0777)).To(Succeed())
@@ -216,17 +216,17 @@ var _ = Describe("ReconcileSF", func() {
 }
 `
 			By("mock the system files that is aligned with the mlnx-sf output")
-			Expect(os.MkdirAll(filepath.Dir(filepath.Join(tempDir, "sys/class/net/enp3s0f0s0/address")), 0755)).To(Succeed())
-			Expect(os.WriteFile(filepath.Join(tempDir, "sys/class/net/enp3s0f0s0/address"), []byte("02:36:17:17:a9:b0"), 0444)).To(Succeed())
+			Expect(os.MkdirAll(filepath.Dir(filepath.Join(tempDir, "sys/bus/auxiliary/devices/mlx5_core.sf.2/net/enp3s0f0s0/address")), 0755)).To(Succeed())
+			Expect(os.WriteFile(filepath.Join(tempDir, "sys/bus/auxiliary/devices/mlx5_core.sf.2/net/enp3s0f0s0/address"), []byte("02:36:17:17:a9:b0"), 0444)).To(Succeed())
 
-			Expect(os.MkdirAll(filepath.Dir(filepath.Join(tempDir, "sys/class/net/enp3s0f1s0/address")), 0755)).To(Succeed())
-			Expect(os.WriteFile(filepath.Join(tempDir, "sys/class/net/enp3s0f1s0/address"), []byte("02:36:17:17:a9:b1"), 0444)).To(Succeed())
+			Expect(os.MkdirAll(filepath.Dir(filepath.Join(tempDir, "sys/bus/auxiliary/devices/mlx5_core.sf.3/net/enp3s0f1s0/address")), 0755)).To(Succeed())
+			Expect(os.WriteFile(filepath.Join(tempDir, "sys/bus/auxiliary/devices/mlx5_core.sf.3/net/enp3s0f1s0/address"), []byte("02:36:17:17:a9:b1"), 0444)).To(Succeed())
 
-			Expect(os.MkdirAll(filepath.Dir(filepath.Join(tempDir, "sys/class/net/enp3s0f100s0/address")), 0755)).To(Succeed())
-			Expect(os.WriteFile(filepath.Join(tempDir, "sys/class/net/enp3s0f100s0/address"), []byte("02:36:17:17:a9:b2"), 0444)).To(Succeed())
+			Expect(os.MkdirAll(filepath.Dir(filepath.Join(tempDir, "sys/bus/auxiliary/devices/mlx5_core.sf.4/net/enp3s0f100s0/address")), 0755)).To(Succeed())
+			Expect(os.WriteFile(filepath.Join(tempDir, "sys/bus/auxiliary/devices/mlx5_core.sf.4/net/enp3s0f100s0/address"), []byte("02:36:17:17:a9:b2"), 0444)).To(Succeed())
 
-			Expect(os.MkdirAll(filepath.Dir(filepath.Join(tempDir, "sys/class/net/enp3s0f101s0/address")), 0755)).To(Succeed())
-			Expect(os.WriteFile(filepath.Join(tempDir, "sys/class/net/enp3s0f101s0/address"), []byte("02:36:17:17:a9:b3"), 0444)).To(Succeed())
+			Expect(os.MkdirAll(filepath.Dir(filepath.Join(tempDir, "sys/bus/auxiliary/devices/mlx5_core.sf.5/net/enp3s0f101s0/address")), 0755)).To(Succeed())
+			Expect(os.WriteFile(filepath.Join(tempDir, "sys/bus/auxiliary/devices/mlx5_core.sf.5/net/enp3s0f101s0/address"), []byte("02:36:17:17:a9:b3"), 0444)).To(Succeed())
 
 			Expect(os.MkdirAll(filepath.Dir(filepath.Join(tempDir, "sys/bus/auxiliary/devices/mlx5_core.sf.2/driver/unbind")), 0777)).To(Succeed())
 			Expect(os.WriteFile(filepath.Join(tempDir, "sys/bus/auxiliary/devices/mlx5_core.sf.2/driver/unbind"), []byte(""), 0200)).To(Succeed())
@@ -361,8 +361,8 @@ var _ = Describe("ReconcileSF", func() {
 				"enp3s1f101s0": {aux: "mlx5_core.sf.5", mac: "02:36:17:17:a9:b3"},
 			}
 			for sfNetdev, sfFile := range sfFiles {
-				Expect(os.MkdirAll(filepath.Dir(filepath.Join(tempDir, "sys/class/net", sfNetdev, "address")), 0755)).To(Succeed())
-				Expect(os.WriteFile(filepath.Join(tempDir, "sys/class/net", sfNetdev, "address"), []byte(sfFile.mac), 0444)).To(Succeed())
+				Expect(os.MkdirAll(filepath.Dir(filepath.Join(tempDir, "sys/bus/auxiliary/devices", sfFile.aux, "net", sfNetdev, "address")), 0755)).To(Succeed())
+				Expect(os.WriteFile(filepath.Join(tempDir, "sys/bus/auxiliary/devices", sfFile.aux, "net", sfNetdev, "address"), []byte(sfFile.mac), 0444)).To(Succeed())
 
 				Expect(os.MkdirAll(filepath.Dir(filepath.Join(tempDir, "sys/bus/auxiliary/devices", sfFile.aux, "driver/unbind")), 0777)).To(Succeed())
 				Expect(os.WriteFile(filepath.Join(tempDir, "sys/bus/auxiliary/devices", sfFile.aux, "driver/unbind"), []byte(""), 0200)).To(Succeed())
@@ -569,8 +569,8 @@ var _ = Describe("ReconcileSF", func() {
     }
 }
 `
-			Expect(os.MkdirAll(filepath.Dir(filepath.Join(tempDir, "sys/class/net/enp3s0f9s0/address")), 0755)).To(Succeed())
-			Expect(os.WriteFile(filepath.Join(tempDir, "sys/class/net/enp3s0f9s0/address"), []byte("02:36:17:17:a9:b9"), 0444)).To(Succeed())
+			Expect(os.MkdirAll(filepath.Dir(filepath.Join(tempDir, "sys/bus/auxiliary/devices/mlx5_core.sf.6/net/enp3s0f9s0/address")), 0755)).To(Succeed())
+			Expect(os.WriteFile(filepath.Join(tempDir, "sys/bus/auxiliary/devices/mlx5_core.sf.6/net/enp3s0f9s0/address"), []byte("02:36:17:17:a9:b9"), 0444)).To(Succeed())
 			Expect(os.MkdirAll(filepath.Dir(filepath.Join(tempDir, "sys/bus/auxiliary/devices/mlx5_core.sf.6/driver/unbind")), 0777)).To(Succeed())
 			Expect(os.WriteFile(filepath.Join(tempDir, "sys/bus/auxiliary/devices/mlx5_core.sf.6/driver/unbind"), []byte(""), 0200)).To(Succeed())
 			Expect(os.MkdirAll(filepath.Dir(filepath.Join(tempDir, "sys/bus/auxiliary/drivers/mlx5_core.sf/bind")), 0777)).To(Succeed())
@@ -1111,8 +1111,8 @@ var _ = Describe("ReconcileSF", func() {
 }
 `
 			By("mock sysfs only for the regular SF; the DMA SF and netdev-less SF have no netdev to read")
-			Expect(os.MkdirAll(filepath.Dir(filepath.Join(tempDir, "sys/class/net/enp3s0f0s0/address")), 0755)).To(Succeed())
-			Expect(os.WriteFile(filepath.Join(tempDir, "sys/class/net/enp3s0f0s0/address"), []byte("02:36:17:17:a9:b0"), 0444)).To(Succeed())
+			Expect(os.MkdirAll(filepath.Dir(filepath.Join(tempDir, "sys/bus/auxiliary/devices/mlx5_core.sf.2/net/enp3s0f0s0/address")), 0755)).To(Succeed())
+			Expect(os.WriteFile(filepath.Join(tempDir, "sys/bus/auxiliary/devices/mlx5_core.sf.2/net/enp3s0f0s0/address"), []byte("02:36:17:17:a9:b0"), 0444)).To(Succeed())
 			Expect(os.MkdirAll(filepath.Dir(filepath.Join(tempDir, "sys/bus/auxiliary/devices/mlx5_core.sf.2/driver/unbind")), 0777)).To(Succeed())
 			Expect(os.WriteFile(filepath.Join(tempDir, "sys/bus/auxiliary/devices/mlx5_core.sf.2/driver/unbind"), []byte(""), 0200)).To(Succeed())
 			Expect(os.MkdirAll(filepath.Dir(filepath.Join(tempDir, "sys/bus/auxiliary/drivers/mlx5_core.sf/bind")), 0777)).To(Succeed())
@@ -1144,6 +1144,53 @@ var _ = Describe("ReconcileSF", func() {
 			bindContent, err := os.ReadFile(filepath.Join(tempDir, "sys/bus/auxiliary/drivers/mlx5_core.sf/bind"))
 			Expect(err).NotTo(HaveOccurred())
 			Expect(string(bindContent)).To(Equal("mlx5_core.sf.2"))
+		})
+
+		// A listing taken before udev renames a new SF netdev records it as eth0.
+		// By the GUID pass, eth0 is another SF that was just rebound.
+		It("should set the SF's own MAC when the listed netdev name is stale", func() {
+			By("mock mlnx-sf output that lists the SF under its transient name")
+			mlnxsfOutput := `
+{
+    "pci/0000:03:00.0/229376": {
+        "device": "0000:03:00.0",
+        "sfnum": 0,
+        "aux_dev": "mlx5_core.sf.2",
+        "sf_netdev": "eth0"
+    }
+}
+`
+			By("mock eth0 as another SF's netdev and the SF's own netdev under its aux device")
+			Expect(os.MkdirAll(filepath.Join(tempDir, "sys/class/net/eth0"), 0755)).To(Succeed())
+			Expect(os.WriteFile(filepath.Join(tempDir, "sys/class/net/eth0/address"), []byte("02:36:17:17:a9:b1"), 0444)).To(Succeed())
+			Expect(os.MkdirAll(filepath.Join(tempDir, "sys/bus/auxiliary/devices/mlx5_core.sf.2/net/enp3s0f0s0"), 0755)).To(Succeed())
+			Expect(os.WriteFile(filepath.Join(tempDir, "sys/bus/auxiliary/devices/mlx5_core.sf.2/net/enp3s0f0s0/address"), []byte("02:36:17:17:a9:b0"), 0444)).To(Succeed())
+			Expect(os.MkdirAll(filepath.Join(tempDir, "sys/bus/auxiliary/devices/mlx5_core.sf.2/driver"), 0777)).To(Succeed())
+			Expect(os.WriteFile(filepath.Join(tempDir, "sys/bus/auxiliary/devices/mlx5_core.sf.2/driver/unbind"), []byte(""), 0200)).To(Succeed())
+			Expect(os.MkdirAll(filepath.Join(tempDir, "sys/bus/auxiliary/drivers/mlx5_core.sf"), 0777)).To(Succeed())
+
+			var commands []string
+			operation := &ReconcileSF{
+				rootFS: tempDir,
+				runBash: func(cmd string) (bytes.Buffer, bytes.Buffer, error) {
+					commands = append(commands, cmd)
+					var stdout, stderr bytes.Buffer
+					if cmd == mlnxSFShowCmd {
+						stdout.WriteString(mlnxsfOutput)
+					}
+					return stdout, stderr, nil
+				},
+			}
+
+			operation.applyDefaults()
+			sfMap, err := operation.listSFs()
+			Expect(err).NotTo(HaveOccurred())
+			commands = nil
+
+			Expect(operation.setGUIDForSFs(sfMap, "0000:03:00.0")).To(Succeed())
+			Expect(commands).To(Equal([]string{
+				"/opt/mellanox/iproute2/sbin/mlxdevm port function set pci/0000:03:00.0/229376 hw_addr 02:36:17:17:a9:b0",
+			}))
 		})
 
 		It("should treat device with omitted PCI domain as the same device", func() {
