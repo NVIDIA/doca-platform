@@ -421,8 +421,8 @@ spec:
         customAction: custom-node-effect
 ```
 
-* hold (bool) - places an annotation with key `wait-for-external-nodeeffect` on the DPU object and waits for it to be
-    removed - this is the default behaviour in a non Kubernetes environment
+* hold (bool) - sets the `wait-for-external-nodeeffect` annotation to `"true"` on the DPUNodeMaintenance object and waits
+    for an external system to set it to `"false"`. Removing the annotation causes it to be recreated with value `"true"`.
 
 ### Additional Node Effect Configuration
 
