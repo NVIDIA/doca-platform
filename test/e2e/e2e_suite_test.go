@@ -21,11 +21,15 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	dpuservicev1 "github.com/nvidia/doca-platform/api/dpuservice/v1alpha1"
 	noderesourcesv1 "github.com/nvidia/doca-platform/api/noderesources/v1alpha1"
@@ -44,6 +48,7 @@ import (
 	maintenancev1alpha1 "github.com/Mellanox/maintenance-operator/api/v1alpha1"
 	netattdefv1 "github.com/k8snetworkplumbingwg/network-attachment-definition-client/pkg/apis/k8s.cni.cncf.io/v1"
 	. "github.com/onsi/ginkgo/v2"
+	"github.com/onsi/ginkgo/v2/types"
 	. "github.com/onsi/gomega"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/runtime/serializer"
@@ -71,6 +76,10 @@ var (
 	externalTest string
 	// enableSOSReports to enable collecting SOS reports after an e2e test run failure.
 	enableSOSReports = false
+	// askdpfInvestigateSpecs, set from ASKDPF_INVESTIGATE_SPECS, matches the full
+	// text of the failed specs worth an AskDPF investigation. Unset leaves the
+	// suite out of it entirely.
+	askdpfInvestigateSpecs *regexp.Regexp
 )
 
 var (
@@ -201,6 +210,13 @@ func getEnvVariables() {
 		// Default to ../../artifacts relative to the current file.
 		_, basePath, _, _ := runtime.Caller(0)
 		artifactsDir = filepath.Join(filepath.Dir(basePath), "../../artifacts")
+	}
+	if expr, found := os.LookupEnv("ASKDPF_INVESTIGATE_SPECS"); found && expr != "" {
+		var err error
+		askdpfInvestigateSpecs, err = regexp.Compile(expr)
+		if err != nil {
+			panic(fmt.Errorf("ASKDPF_INVESTIGATE_SPECS must be a valid regular expression: %v", err))
+		}
 	}
 
 	if interfaceName, found := os.LookupEnv("DPUCLUSTER_INTERFACE"); found {
@@ -359,7 +375,17 @@ func requiresSharedDPUServiceObjects() bool {
 	return !isGinkgoLabelApplied(Domain.WeavePhysical)
 }
 
-var _ = BeforeSuite(func() {
+var _ = BeforeSuite(func(specCtx SpecContext) {
+	// A failure here aborts the suite through a panic without producing a failed
+	// spec, so the JustAfterEach hook never sees it. Investigate while the cluster
+	// is still as it failed, then re-panic so Ginkgo handles it as before.
+	defer func() {
+		if r := recover(); r != nil {
+			runAskDPFInvestigation(specCtx, "BeforeSuite", "")
+			panic(r)
+		}
+	}()
+
 	By("Set input")
 	SetInput()
 
@@ -513,6 +539,23 @@ func reportAfterEach(spec SpecReport) {
 	}
 }
 
+// askdpfInvestigated is set once the AskDPF script has been launched, so a later
+// failing spec does not start a second investigation.
+var askdpfInvestigated bool
+
+// A failed spec is investigated here, before its AfterEach and DeferCleanup
+// nodes delete the resources it created: those are usually the evidence. The
+// context is Ginkgo's, so a suite timeout or interrupt stops the script and
+// Ginkgo then waits for that, up to the grace period, before cleanup runs.
+// Interrupted and aborted specs report Failed() too, so they are filtered out.
+var _ = JustAfterEach(func(ctx SpecContext) {
+	spec := CurrentSpecReport()
+	if !spec.State.Is(types.SpecStateFailed | types.SpecStatePanicked | types.SpecStateTimedout) {
+		return
+	}
+	runAskDPFInvestigation(ctx, spec.FullText(), spec.Failure.Message)
+}, GracePeriod(3*time.Minute))
+
 var _ = ReportAfterEach(func(spec SpecReport) {
 	// Snapshot Ready DPUServices before spec cleanup deletes them.
 	testedservices.RecordReadyDPUServices(ctx, testClient)
@@ -579,6 +622,112 @@ var _ = AfterSuite(func() {
 		cleanupTracker.HandleScopeLifecycle(nil, cleanup.GinkgoHook.AfterSuite)
 	}
 })
+
+// askdpfDuration reads a duration from the environment, as the script does with
+// the same variables.
+func askdpfDuration(name string, def time.Duration) time.Duration {
+	if d, err := time.ParseDuration(os.Getenv(name)); err == nil {
+		return d
+	}
+	return def
+}
+
+// askdpfSecretPatterns masks what a failure message could carry from a dumped
+// object: key blocks, auth headers, credential assignments and long base64
+// blobs (Secret data, certificates, kubeconfigs). Best-effort, not a guarantee.
+var askdpfSecretPatterns = []struct {
+	re   *regexp.Regexp
+	repl string
+}{
+	{regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----`), "[REDACTED]"},
+	{regexp.MustCompile(`(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}`), "${1} [REDACTED]"},
+	{regexp.MustCompile(`(?i)((?:password|passwd|secret|token|api[_-]?key|authorization|credential)s?["']?\s*[:=]\s*)("[^"]*"|'[^']*'|\S+)`), "${1}[REDACTED]"},
+	{regexp.MustCompile(`[A-Za-z0-9+/]{200,}={0,2}`), "[REDACTED]"},
+}
+
+// redactSecrets returns s with the likely secrets matched by askdpfSecretPatterns masked.
+func redactSecrets(s string) string {
+	for _, p := range askdpfSecretPatterns {
+		s = p.re.ReplaceAllString(s, p.repl)
+	}
+	return s
+}
+
+// askdpfInvestigationTimeout bounds the whole investigation. The script enforces
+// ASKDPF_TOTAL_TIMEOUT itself and writes its note when it runs out, so this only
+// adds a margin above it: it is the backstop, not the limit.
+func askdpfInvestigationTimeout() time.Duration {
+	return askdpfDuration("ASKDPF_TOTAL_TIMEOUT", 12*time.Minute) + 2*time.Minute
+}
+
+// runAskDPFInvestigation runs the AskDPF failure investigation for a failed
+// spec, or for a failed BeforeSuite. It is called from the JustAfterEach hook,
+// or from BeforeSuite's recover, while the resources still exist. The same script also runs from the job's after_script, but by
+// then the cleanup has deleted that state, so it leaves an earlier report in
+// place rather than overwriting it.
+//
+// A run costs minutes of inference, so it is opt-in through
+// ASKDPF_INVESTIGATE_SPECS, only fires for specs that expression matches, and
+// runs at most once per job. Best-effort throughout: a problem here must not
+// mask the test failure that triggered it. Canceling ctx sends TERM to the
+// script's process group; it is killed outright if it has not stopped in time.
+func runAskDPFInvestigation(ctx context.Context, specText, message string) {
+	if askdpfInvestigateSpecs == nil || askdpfInvestigated || !askdpfInvestigateSpecs.MatchString(specText) {
+		return
+	}
+	askdpfInvestigated = true
+
+	_, basePath, _, _ := runtime.Caller(0)
+	script := filepath.Join(filepath.Dir(basePath), "../../hack/scripts/do_not_publish/ci-askdpf-investigate.sh")
+
+	By(fmt.Sprintf("Running the AskDPF investigation before cleanup for failed spec: %s", specText))
+	investigateCtx, cancel := context.WithTimeout(ctx, askdpfInvestigationTimeout())
+	defer cancel()
+	// TODO: replace the bash investigation script with native Go code.
+	cmd := exec.CommandContext(investigateCtx, script)
+	// The script only investigates a failed job, and CI sets CI_JOB_STATUS in
+	// after_script alone. A spec failed to get here, so say so.
+	failures := specText
+	if msg := strings.TrimSpace(message); msg != "" {
+		failures += ": " + msg
+	}
+	failures = redactSecrets(strings.ReplaceAll(failures, "\x00", ""))
+	if len(failures) > 3000 {
+		failures = strings.ToValidUTF8(failures[:3000], "")
+	}
+	cmd.Env = append(os.Environ(), "CI_JOB_STATUS=failed", "ASKDPF_FAILURES="+failures)
+	// Investigate the cluster the suite talks to, not the shell's default one.
+	if testKubeconfig != "" {
+		cmd.Env = append(cmd.Env, "KUBECONFIG="+testKubeconfig)
+	}
+	// On cancellation send TERM to the script's process group. The script traps
+	// it, stops the command it is waiting on (which is in a group of its own) and
+	// writes its note. Whatever is left after the delay is killed as a group, so
+	// nothing outlives the spec and runs alongside its cleanup.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
+	// Longer than the script's own 30s TERM-to-KILL grace for the command it waits on
+	// (that command is in a group of its own, which this kill does not reach).
+	cmd.WaitDelay = 45 * time.Second
+	stopped := make(chan struct{})
+	defer close(stopped)
+	go func() {
+		select {
+		case <-stopped:
+		case <-investigateCtx.Done():
+			select {
+			case <-stopped:
+			case <-time.After(cmd.WaitDelay):
+				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			}
+		}
+	}()
+	cmd.Stdout = GinkgoWriter
+	cmd.Stderr = GinkgoWriter
+	if err := cmd.Run(); err != nil {
+		GinkgoLogr.Error(err, "AskDPF investigation failed", "script", script)
+	}
+}
 
 // validateRequiredConfigFields fails fast when the e2e config file omits a
 // field the selected suites load unconditionally. Upgrade phases (install and
