@@ -25,6 +25,15 @@ The DHCP next-hop is the peer (`44.16.0.1`).
 The `weave-dhcp-agent` sends **DHCP option 121** (classless static routes) for the overlay subnet via the peer
 gateway.
 
+The `weave-dhcp-agent` sends the following DHCPv4 options:
+
+| Option | Name | Value |
+|---|---|---|
+| `3` | Router/default gateway | Empty, preventing dnsmasq from advertising itself as the default gateway. |
+| `26` | Interface MTU | Configured by `DHCP_OPT_MTU`; default `9000`. |
+| `121` | Classless static routes | Routes for the overlay subnet via the peer as gateway. |
+| `28` | Broadcast address | Sent with leased address so that the peer address may be used as the route gateway. (workaround for P2P networks) |
+
 ## Known limitation with systemd-networkd
 
 Ubuntu Netplan defaults to **systemd-networkd**.
@@ -83,8 +92,10 @@ both families on the master with `networkmanager.passthrough`. See
 > into one configuration, so a top-level renderer in any file becomes the default for the whole machine and moves
 > the management and OOB interfaces off systemd-networkd, which can drop your connection to the worker.
 
-The lease carries addresses and routes, not the link MTU, so the same file sets `mtu` on the PFs. See
-[Set the MTU on the data-path interfaces](#set-the-mtu-on-the-data-path-interfaces).
+The lease carries addresses, routes, and the link MTU. See
+[MTU on the data-path interfaces](#mtu-on-the-data-path-interfaces) for additional MTU guidelines.
+
+**Sample netplan configuration file:**
 
 ```yaml
 network:
@@ -93,11 +104,9 @@ network:
     ens6np0:
       renderer: NetworkManager
       dhcp4: true
-      mtu: 9000
     ens5np0:
       renderer: NetworkManager
       dhcp4: true
-      mtu: 9000
   vrfs:
     rail0swp0:
       renderer: NetworkManager
@@ -135,28 +144,17 @@ nmcli -f ipv4.method,ipv4.link-local,ipv6.method connection show netplan-rail0sw
 `ipv4.link-local` needs NetworkManager 1.40 or later. Older versions ignore the key, which is harmless here because
 `ipv4.method: "disabled"` already rules out link-local addressing.
 
-## Set the MTU on the data-path interfaces
+## MTU on the data-path interfaces
 
-The `weave-dhcp-agent` lease carries no MTU, so netplan has to set it. The DPUFlavorTemplate requests
-`mtu_request=9216` on the DPU uplinks and rail ports, so **9000** on the host PFs leaves room for the overlay headers
-the DPU adds. Set `mtu` on the ethernets, as in the [recommended workaround](#recommended-workaround), the VRF master
-needs none of its own.
-
-```yaml
-network:
-  version: 2
-  ethernets:
-    ens6np0:
-      renderer: NetworkManager
-      dhcp4: true
-      mtu: 9000
-```
+The `weave-dhcp-agent` lease carries the interface MTU DHCP option (defaults to 9000) which netplan uses to set the interface MTU.
+The DPUFlavorTemplate requests `mtu_request=9216` on the DPU uplinks and rail ports, the default MTU DHCP option of 9000 on the host PFs leaves room for the overlay headers
+the DPU adds. It is possible to set a different MTU to advertise by `weave-dhcp-agent` by setting the `DHCP_OPT_MTU` env variable in the agent's DPUServiceConfiguration however it should not be required in most cases.
 
 > [!NOTE]
-> `9000` is an example. Any value works while it stays under the DPU uplink MTU minus the VXLAN overhead the DPU adds,
-> 50 bytes over an IPv4 underlay and 70 over IPv6, counting the outer Ethernet, IP and UDP headers, the VXLAN header
-> and the inner Ethernet header it carries. With `mtu_request=9216` that caps the host PFs at 9166 on IPv4 and 9146
-> on IPv6, so 9000 is safe for either family.
+> It is possible to configure any value that stays under the DPU uplink MTU minus the VXLAN overhead the DPU adds,
+> 50 bytes over an IPv4 underlay and 70 over IPv6, counting the outer IP, UDP, VXLAN and inner Ethernet headers
+> it carries. With `mtu_request=9216` that caps the host PFs to 9146 (the minimum between 9166 on IPv4 and 9146 on IPv6),
+> so 9000 is safe for either family.
 
 Jumbo frames have to be enabled end to end. An underlay switch port or DPU uplink with a smaller MTU drops large
 frames with no sign of it on the host while ARP and a default sized ping keep working, so confirm the path with a

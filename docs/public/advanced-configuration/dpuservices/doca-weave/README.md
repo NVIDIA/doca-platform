@@ -109,15 +109,18 @@ Persists virtual network and attachment state, coordinates with `weave-dhcp-agen
 
 Set these on the `weave-flow-controller` `DPUService` / `DPUServiceConfiguration`.
 
-| Environment variable | Default when unset | Role |
-|----------------------|--------------------|------|
-| `GRPC_SOCKET_PATH` | `/var/run/dpf/weave/grpc/flow-controller.sock` | Unix socket for the NetworkIsolation gRPC server. |
-| `DHCP_SOCKET_PATH` | `/var/run/dpf/weave/grpc/dhcp.sock` | Unix socket for the `weave-dhcp-agent` gRPC service the flow controller calls. |
-| `DB_FILE_PATH` | `/var/lib/dpf/weave/db/db.bolt` | BoltDB path for virtual network state. |
-| `UNDERLAY_CONFIG_FILE` | `/var/lib/dpf/weave/flow-controller/underlay-config.yaml` | Underlay YAML consumed by the flow controller. |
-| `RECONCILE_INTERVAL` | `2m` | Interval between reconcile attempts for failed items. |
-| `ENABLE_SRC_BASED_ROUTE` | `true` | When true, mirror selected kernel routes into OVS so underlay traffic follows source-based routing. |
-| `UNDERLAY_IP_FAMILY` | `auto` | Address family for underlay and overlay. `auto` discovers it from the underlay bridge addresses, `ipv4` or `ipv6` force a family (see [Address family](#address-family)). |
+| Environment variable | Default | Role |
+|---|---|---|
+| `DHCP_GRPC_TARGET` | `unix:///var/run/dpf/weave/grpc/dhcp.sock` | `weave-dhcp-agent` gRPC target. Supports `unix://` and `tcp://`. |
+| `GRPC_SOCKET_PATH` | `/var/run/dpf/weave/grpc/flow-controller.sock` | `weave-flow-controller` gRPC Unix socket path. |
+| `DB_FILE_PATH` | `/var/lib/dpf/weave/db/db.bolt` | BoltDB file containing virtual-network state. |
+| `UNDERLAY_CONFIG_FILE` | `/var/lib/dpf/weave/flow-controller/underlay-config.yaml` | Underlay YAML configuration file. |
+| `RECONCILE_INTERVAL` | `2m` | Interval between reconciliation attempts for failed items. |
+| `GATEWAY_RESOLVE_INTERVAL` | `30s` | Interval between attempts to resolve underlay-interface gateways. |
+| `ENABLE_SRC_BASED_ROUTE` | `false` | Enables copying kernel routes into OVS for source-based routing. |
+| `ENABLE_OVS_METRICS` | `false` | Enables registration of labeled OVS flow metrics. |
+| `DHCP_AUTH_TOKEN_FILE` | `/var/run/dpf/weave/grpc/weave-dhcp-agent.token` | Authentication token file used to connect to `weave-dhcp-agent`. |
+| `UNDERLAY_IP_FAMILY` | `auto` | Underlay address family: `auto`, `ipv4`, or `ipv6`. `auto` discovers it from the underlay bridge addresses, prefers IPv6 when both families are available (see [Address family](#address-family)). |
 
 When `ENABLE_SRC_BASED_ROUTE` is true, the flow controller mirrors selected kernel routes into OVS, for both address families. It copies main-table routes that have a destination prefix and a non-zero gateway. For policy routing, use `ip rule` entries in `from <source> lookup <table>` form and define the routes in that table so they can sync to OVS route rules. Routes with no destination, on-link routes without a gateway, and rules in other forms are not mirrored.
 
@@ -129,11 +132,14 @@ Serves overlay DHCP on bridges such as `br-dhcp-n0` and `br-dhcp-n1`, aligned wi
 
 Set these on the `weave-dhcp-agent` `DPUService` / `DPUServiceConfiguration`.
 
-| Environment variable | Default when unset | Role |
-|----------------------|--------------------|------|
-| `GRPC_SOCKET_PATH` | `/var/run/dpf/weave/grpc/dhcp.sock` | Unix socket for the DHCPAgentConfig gRPC server. Use the same path as `DHCP_SOCKET_PATH` on `weave-flow-controller` so the flow controller reaches this agent. |
-| `STATE_FILE_PATH` | `/var/lib/dpf/weave/dhcp/last-applied-state.json` | JSON file where the DHCP agent stores last applied state. |
-| `MANAGED_INTERFACES` | *(empty list)* | Comma-separated interface names the DHCP agent manages (same semantics as `--managed-interfaces`). When unset, the list is empty. |
+| Environment variable | Default | Role |
+|---|---|---|
+| `GRPC_LISTEN_TARGET` | `unix:///var/run/dpf/weave/grpc/dhcp.sock` | gRPC listen target for `weave-dhcp-agent` gRPC server.  Supports `unix://` and `tcp://`. |
+| `STATE_FILE_PATH` | `/var/run/dpf/weave/dhcp/last-applied-state.json` | Last-applied DHCP state file in JSON format. |
+| `MANAGED_INTERFACES` | Empty | Comma-separated interface names managed by the DHCP agent. |
+| `AUTH_TOKEN_FILE` | `/var/run/dpf/weave/grpc/weave-dhcp-agent.token` | gRPC authentication token file; generated when missing. |
+| `DHCP_OPT_MTU` | `9000` | MTU advertised to DHCP clients. Valid range: `1280`–`9146`. |
+| `DHCP_LEASE_TIME` | `1h` | DHCPv4/DHCPv6 lease duration. Uses Go duration syntax and must be between `2m` and `2147483647s` in whole seconds. |
 
 ## NetworkIsolation API - VirtualNetworks and VirtualNetworkAttachments
 

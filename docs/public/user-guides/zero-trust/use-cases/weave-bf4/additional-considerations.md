@@ -75,7 +75,7 @@ routes:
 
 Replace `172.16.0.0/12` with the prefix your network design requires.
 
-The Weave service (`weave-flow-controller`) also programs source-based routing in OVS so underlay traffic for each rail is sent out that rail's NIC, keeping egress aligned with the source address on that interface. Behavior is gated by the `ENABLE_SRC_BASED_ROUTE` environment variable on the `weave-flow-controller` (default `true`).
+The Weave service (`weave-flow-controller`) also programs source-based routing in OVS so underlay traffic for each rail is sent out that rail's NIC, keeping egress aligned with the source address on that interface. Behavior is gated by the `ENABLE_SRC_BASED_ROUTE` environment variable on the `weave-flow-controller` (default `false`).
 
 ## Host DHCP clients for overlay
 

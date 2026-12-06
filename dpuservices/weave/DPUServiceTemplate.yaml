@@ -9,7 +9,7 @@ spec:
   helmChart:
     source:
       repoURL: https://helm.ngc.nvidia.com/nvidia/doca
-      version: v26.5.0
+      version: v30.0.0
       chart: dpf-weave
 ---
 apiVersion: svc.dpu.nvidia.com/v1alpha1
@@ -22,5 +22,5 @@ spec:
   helmChart:
     source:
       repoURL: https://helm.ngc.nvidia.com/nvidia/doca
-      version: v26.5.0
+      version: v30.0.0
       chart: dpf-weave

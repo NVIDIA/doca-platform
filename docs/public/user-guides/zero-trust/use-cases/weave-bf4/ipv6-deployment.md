@@ -194,6 +194,11 @@ overlapping overlay prefixes.
 > prefixes arrive as RA Route Information Options rather than DHCP option 121, which systemd-networkd, the Netplan
 > default, handles correctly.
 
+> [!NOTE]
+> `weave-dhcp-agent` sends the Link MTU RA option. However the link MTU for the interface
+> should still be set explicitly as the kernel selects the minimum between the two when
+> sending IPv6 packets over the interface.
+
 ```shell
 # Create the below netplan file on both worker nodes, add "dhcp6: true" per PF under ipv6AssignmentMode: dhcpv6
 cat > /etc/netplan/99-rails.yaml << EOF
@@ -202,8 +207,10 @@ network:
   ethernets:
     $NIC0_PF_NAME:
       accept-ra: true
+      mtu: 9000
     $NIC1_PF_NAME:
       accept-ra: true
+      mtu: 9000
   vrfs:
     rail0swp0:
       table: 100

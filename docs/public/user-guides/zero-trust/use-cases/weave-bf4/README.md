@@ -1198,11 +1198,9 @@ network:
     $NIC0_PF_NAME:
       renderer: NetworkManager
       dhcp4: true
-      mtu: 9000
     $NIC1_PF_NAME:
       renderer: NetworkManager
       dhcp4: true
-      mtu: 9000
   vrfs:
     rail0swp0:
       renderer: NetworkManager
