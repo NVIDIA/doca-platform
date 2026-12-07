@@ -26,6 +26,12 @@ func (c *Client) IsCMX() bool {
 	return c != nil && c.family == familyCMX
 }
 
+// isBF3 reports whether the client is for a BlueField-3 BMC. Unlike !IsBF4(), it is false for an
+// unknown family, so a BF3-only call is never sent to a BMC of another platform.
+func (c *Client) isBF3() bool {
+	return c != nil && c.family == familyBF3
+}
+
 // bmcFirmwareID is the firmware inventory id for the BMC image on this client's platform.
 func (c *Client) bmcFirmwareID() string {
 	switch {

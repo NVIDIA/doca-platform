@@ -85,6 +85,7 @@ var RedfishAPIs = newRedfishAPIMap(map[string]string{
 	"APICommitImage":                  "redfish/v1/UpdateService/Actions/Oem/NvidiaUpdateService.CommitImage",
 	"APIGetBios":                      "redfish/v1/Systems/{SYSTEM_ID}/Bios",
 	"APISetBiosSettings":              "redfish/v1/Systems/{SYSTEM_ID}/Bios/Settings",
+	"APIBiosChangePassword":           "redfish/v1/Systems/{SYSTEM_ID}/Bios/Actions/Bios.ChangePassword",
 	"APISetMode":                      "/redfish/v1/Systems/Bluefield/Oem/Nvidia/Actions/Mode.Set",
 	"APIGenerateCSR":                  "redfish/v1/CertificateService/Actions/CertificateService.GenerateCSR",
 	"APIEnableMTLS":                   "redfish/v1/AccountService",
@@ -213,6 +214,14 @@ type Bios struct {
 type BiosAttributes struct {
 	HostPrivilegeLevel HostPrivilegeLevelType
 	NicMode            NicModeType
+	// DateTime is the clock the UEFI last reported to the BMC (BF3). It changes only when the UEFI
+	// syncs its BIOS attributes with the BMC at boot, so a new value shows a boot after a change.
+	DateTime string `json:"DateTime,omitempty"`
+	// UefiPasswordListed records whether the BMC lists the UefiPassword attribute (BF3); the value is
+	// never kept. After a BMC factory reset the BMC lists it only once the UEFI has booted and synced.
+	// It is read from the BMC and never sent; omitempty keeps an encoded BiosAttributes from carrying
+	// a UefiPassword the BMC did not list.
+	UefiPasswordListed AttributePresence `json:"UefiPassword,omitempty"`
 }
 
 type HostPrivilegeLevelType string
@@ -414,7 +423,10 @@ type Client struct {
 	*resty.Client
 	readOnce sync.Once
 	reader   *resty.Client
-	ids      stableIDs
+	// changeOnce and changer hold the client UEFI password changes are sent with (changeClient).
+	changeOnce sync.Once
+	changer    *resty.Client
+	ids        stableIDs
 	// family selects the BMC behavior and the mounted client certificate. IsBF4 and IsCMX are derived from it.
 	family bfFamily
 	// traceParent is the span active when the client was created, detached from
@@ -1184,20 +1196,50 @@ func (c *Client) GetSystems(ctx context.Context) (*resty.Response, *Systems, err
 }
 
 func getSystemID(ctx context.Context, c *Client) (string, error) {
+	systemID, _, err := lookupSystemID(ctx, c)
+	return systemID, err
+}
+
+// lookupSystemID returns the System ID and whether it came from the memoized IDs. Both come from the
+// same lookup, so a caller that retries after a 404 never mistakes a memoized ID, which another
+// request may have stored in the meantime, for one it looked up itself.
+func lookupSystemID(ctx context.Context, c *Client) (string, bool, error) {
 	if systemID, _ := c.cachedIDs(); systemID != "" {
-		return systemID, nil
+		return systemID, true, nil
 	}
 	_, systems, err := c.GetSystems(ctx)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	// The client carries the family: CMX serves System_0, which does not contain "bluefield".
 	systemID, err := findSystemIDFor(c, systems)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	c.rememberSystemID(systemID)
-	return systemID, nil
+	return systemID, false, nil
+}
+
+// withSystemID runs attempt with the System ID, and reports whether attempt ran for the error it
+// returns: false means the System ID lookup failed. A 404 is affirmative evidence that a resource does
+// not resolve, so the memoized IDs are dropped, as read does. When that ID came from the memo, which
+// a BMC firmware update can leave stale, attempt runs once more with an ID looked up afresh. A 404 for
+// a fresh ID is returned as attempt returned it.
+func (c *Client) withSystemID(ctx context.Context, attempt func(systemID string) (notFound bool, err error)) (bool, error) {
+	for retried := false; ; retried = true {
+		systemID, memoized, err := lookupSystemID(ctx, c)
+		if err != nil {
+			return false, err
+		}
+		notFound, err := attempt(systemID)
+		if !notFound {
+			return true, err
+		}
+		c.forgetStableIDs()
+		if !memoized || retried {
+			return true, err
+		}
+	}
 }
 
 // findSystemID selects the BlueField member from the systems collection.
@@ -1402,12 +1444,7 @@ func PasswordChangeRequired(resp *resty.Response) bool {
 	if resp == nil || resp.StatusCode() != http.StatusForbidden {
 		return false
 	}
-	for _, id := range requestError(resp, nil).MessageIDs {
-		if strings.HasSuffix(id, ".PasswordChangeRequired") {
-			return true
-		}
-	}
-	return false
+	return hasMessageIDSuffix(requestError(resp, nil).MessageIDs, ".PasswordChangeRequired")
 }
 
 // VerifyBMCCredential tries to authenticate to the BMC with the given password. It returns the

@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -143,6 +144,8 @@ type RedfishMockServer struct {
 	// it installed and has to delete to make room. A BlueField BMC never makes room on its own.
 	truststore       map[int]string
 	nextTruststoreID int
+	// uefi is the UEFI menu password state (see uefi_password.go).
+	uefi uefiPasswordState
 }
 
 // TruststoreCapacity is how many certificates the truststore holds. A BlueField BMC refuses the
@@ -250,6 +253,11 @@ func NewRedfishMockServer(bmcVersion, password string) *RedfishMockServer {
 		mux.HandleFunc("/redfish/v1/Systems/"+systemID+"/Oem/Nvidia/SOC.ForceReset", mock.handleSOCForceReset)
 		mux.HandleFunc("/redfish/v1/Systems/"+systemID+"/LogServices/SEL/Entries", mock.handleGetSELEntries)
 		mux.HandleFunc("/redfish/v1/Systems/"+systemID+"/Settings", mock.handleBluefieldSystemSettings)
+	}
+
+	// UEFI menu password change (BF4 ArmBios; BF3 answers 500)
+	for _, systemID := range []string{"Bluefield", "BlueField_0"} {
+		mux.HandleFunc("/redfish/v1/Systems/"+systemID+"/Bios/Actions/Bios.ChangePassword", mock.handleBiosChangePassword)
 	}
 
 	// Host Privilege Config
@@ -1158,6 +1166,7 @@ func (r *RedfishMockServer) handleFactoryReset(w http.ResponseWriter, req *http.
 	r.password = defaultBMCPassword
 	r.serviceAccountPassword = defaultBMCPassword
 	r.passwordChangeRequired = true
+	r.uefiFactoryResetLocked()
 	if r.factoryResetOffline > 0 {
 		r.offlineUntil = time.Now().Add(r.factoryResetOffline)
 	}
@@ -1507,24 +1516,33 @@ func (r *RedfishMockServer) handleGetBios(w http.ResponseWriter, req *http.Reque
 		return
 	}
 
+	attributes := map[string]interface{}{
+		"NicMode":            r.dpuMode,
+		"HostPrivilegeLevel": "Privileged",
+	}
+	r.addUEFIBiosAttributes(attributes)
 	response := map[string]interface{}{
 		"@odata.context": "/redfish/v1/$metadata#Bios.Bios",
 		"@odata.id":      "/redfish/v1/Systems/Bluefield/Bios",
 		"@odata.type":    "#Bios.v1_2_0.Bios",
 		"Id":             "Bios",
 		"Name":           "BIOS Configuration",
-		"Attributes": map[string]interface{}{
-			"NicMode":            r.dpuMode,
-			"HostPrivilegeLevel": "Privileged",
-		},
+		"Attributes":     attributes,
 	}
 
 	writeJSONResponse(w, response)
 }
 
 func (r *RedfishMockServer) handleSetBiosSettings(w http.ResponseWriter, req *http.Request) {
+	if req.Method == http.MethodGet {
+		r.handleGetBiosSettings(w, req)
+		return
+	}
 	if req.Method != http.MethodPatch {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if body, err := io.ReadAll(req.Body); err == nil && r.stageUEFIPasswordSettings(w, body) {
 		return
 	}
 
@@ -2084,6 +2102,7 @@ func (r *RedfishMockServer) handleChassisReset(w http.ResponseWriter, req *http.
 	case "ArmReset":
 		r.armResetRequests.Add(1)
 		r.armPoweredOff.Store(false)
+		r.uefiBoot()
 	default:
 		http.Error(w, "Invalid reset type", http.StatusBadRequest)
 		return
@@ -2262,6 +2281,7 @@ func (r *RedfishMockServer) handleResetSystem(w http.ResponseWriter, req *http.R
 	if resetType == forceRestartResetType {
 		r.armResetRequests.Add(1)
 	}
+	r.uefiBoot()
 
 	// Note: Secure Boot requires TWO reboots to take effect
 	// - First reboot: Apply BIOS configuration
@@ -2297,6 +2317,8 @@ func (r *RedfishMockServer) handleSOCForceReset(w http.ResponseWriter, req *http
 	}
 
 	r.lastResetType = "SOC.ForceReset"
+	// The SoC reset reboots the Arm, so the UEFI boots too.
+	r.uefiBoot()
 
 	w.WriteHeader(http.StatusOK)
 	response := map[string]interface{}{

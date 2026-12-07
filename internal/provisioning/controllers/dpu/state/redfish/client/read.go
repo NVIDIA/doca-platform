@@ -80,6 +80,42 @@ func HasHTTPStatus(err error, status int) bool {
 	return errors.As(err, &requestErr) && requestErr.Cause == nil && requestErr.StatusCode == status
 }
 
+// redfishErrorBody is a Redfish error answer: the error object, and the @Message.ExtendedInfo a BMC
+// puts inside it or at the top level.
+type redfishErrorBody struct {
+	RedfishError
+	ExtendedInfo []MessageExtendedInfo `json:"@Message.ExtendedInfo"`
+}
+
+// decodeRedfishError decodes a Redfish error answer. ok is false when body is not JSON.
+func decodeRedfishError(body []byte) (redfishErrorBody, bool) {
+	var payload redfishErrorBody
+	if json.Unmarshal(body, &payload) != nil {
+		return redfishErrorBody{}, false
+	}
+	return payload, true
+}
+
+// extendedInfo returns the answer's @Message.ExtendedInfo entries: those inside the error object
+// first, then those at the top level.
+func (b redfishErrorBody) extendedInfo() []MessageExtendedInfo {
+	infos := make([]MessageExtendedInfo, 0, len(b.Error.ExtendedInfo)+len(b.ExtendedInfo))
+	infos = append(infos, b.Error.ExtendedInfo...)
+	return append(infos, b.ExtendedInfo...)
+}
+
+// hasMessageIDSuffix reports whether any of ids ends with suffix, such as ".PasswordChangeRequired".
+// Redfish MessageIds are matched by suffix, because the registry version in them changes with the
+// BMC firmware.
+func hasMessageIDSuffix(ids []string, suffix string) bool {
+	for _, id := range ids {
+		if strings.HasSuffix(id, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
 // requestError extracts HTTP status and Redfish identifiers without retaining the body.
 func requestError(resp *resty.Response, cause error) *RequestError {
 	e := &RequestError{Operation: http.MethodGet, Cause: cause}
@@ -87,13 +123,9 @@ func requestError(resp *resty.Response, cause error) *RequestError {
 		return e
 	}
 	e.StatusCode = resp.StatusCode()
-	var payload struct {
-		RedfishError
-		ExtendedInfo []MessageExtendedInfo `json:"@Message.ExtendedInfo"`
-	}
-	if json.Unmarshal(resp.Body(), &payload) == nil {
+	if payload, ok := decodeRedfishError(resp.Body()); ok {
 		e.Code = payload.Error.Code
-		for _, info := range append(payload.Error.ExtendedInfo, payload.ExtendedInfo...) {
+		for _, info := range payload.extendedInfo() {
 			if info.MessageID != "" {
 				e.MessageIDs = append(e.MessageIDs, info.MessageID)
 			}
@@ -102,26 +134,35 @@ func requestError(resp *resty.Response, cause error) *RequestError {
 	return e
 }
 
+// newNoRedirectClient returns a resty client that shares this client's configuration (transport,
+// certificate, credentials, headers and tracing) but follows no redirect. adjust, when not nil, may
+// replace a clone of the HTTP transport, as reads do to bound their connections.
+func (c *Client) newNoRedirectClient(adjust func(*http.Transport) *http.Transport) *resty.Client {
+	hc := *c.Client.GetClient()
+	if transport, ok := hc.Transport.(*http.Transport); ok && adjust != nil {
+		hc.Transport = adjust(transport.Clone())
+	}
+	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	client := resty.NewWithClient(&hc).SetBaseURL(c.BaseURL)
+	c.installRedfishTracing(client)
+	client.Header = c.Header.Clone()
+	if c.UserInfo != nil {
+		client.SetBasicAuth(c.UserInfo.Username, c.UserInfo.Password)
+	}
+	return client
+}
+
 // readClient is initialized once, before any read, from the immutable client
 // configuration. Its transport/deadlines never modify the mutation client.
 func (c *Client) readClient() *resty.Client {
 	c.readOnce.Do(func() {
-		hc := *c.Client.GetClient()
-		if transport, ok := hc.Transport.(*http.Transport); ok {
-			transport = transport.Clone()
+		c.reader = c.newNoRedirectClient(func(transport *http.Transport) *http.Transport {
 			transport.DialContext = (&net.Dialer{Timeout: readConnectTimeout, KeepAlive: 30 * time.Second}).DialContext
 			transport.TLSHandshakeTimeout = readConnectTimeout
 			transport.MaxConnsPerHost = readMaxConnsPerHost
 			transport.MaxIdleConnsPerHost = readMaxConnsPerHost
-			hc.Transport = transport
-		}
-		hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-		c.reader = resty.NewWithClient(&hc).SetBaseURL(c.BaseURL)
-		c.installRedfishTracing(c.reader)
-		c.reader.Header = c.Header.Clone()
-		if c.UserInfo != nil {
-			c.reader.SetBasicAuth(c.UserInfo.Username, c.UserInfo.Password)
-		}
+			return transport
+		})
 	})
 	return c.reader
 }
