@@ -82,6 +82,7 @@ var routes = []route{
 	{"HostRshim.Set", http.MethodPost, "/redfish/v1/Systems/{system}/Oem/Nvidia/Actions/HostRshim.Set", (*Server).handleHostRshimSet},
 	{"BMCRshim", http.MethodGet, "/" + rfclient.RedfishAPIs.Path("APIEnableBMCRshim"), (*Server).handleBMCRShimOem},
 	{"BMCRshim", http.MethodPatch, "/" + rfclient.RedfishAPIs.Path("APIEnableBMCRshim"), (*Server).handleBMCRShimOem},
+	{"HostPrivilegeConfig", http.MethodGet, "/" + rfclient.RedfishAPIs.Path("APIHostPrivilegeConfigSettings"), (*Server).handleHostPrivilegeConfig},
 	{"HostPrivilegeConfig", http.MethodPatch, "/" + rfclient.RedfishAPIs.Path("APIHostPrivilegeConfigSettings"), (*Server).handleHostPrivilegeConfig},
 
 	// Accounts, factory reset, BMC reset, mTLS.

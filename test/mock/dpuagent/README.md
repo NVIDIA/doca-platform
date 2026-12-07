@@ -351,7 +351,7 @@ placeholders accept any value.
 | NvidiaChassis.AuxPowerReset | POST | `/redfish/v1/Chassis/{chassis}/Actions/Oem/NvidiaChassis.AuxPowerReset` |
 | HostRshim.Set | POST | `/redfish/v1/Systems/{system}/Oem/Nvidia/Actions/HostRshim.Set` |
 | BMCRshim | GET, PATCH | `/redfish/v1/Managers/Bluefield_BMC/Oem/Nvidia` |
-| HostPrivilegeConfig | PATCH | `/redfish/v1/Chassis/BlueField_0/NetworkAdapters/BlueField_NIC_0/Oem/Nvidia/HostPrivilegeConfig/Settings` |
+| HostPrivilegeConfig | GET, PATCH | `/redfish/v1/Chassis/BlueField_0/NetworkAdapters/BlueField_NIC_0/Oem/Nvidia/HostPrivilegeConfig/Settings` |
 | Account | PATCH | `/redfish/v1/AccountService/Accounts/{user}` |
 | AccountService | PATCH | `/redfish/v1/AccountService` |
 | Manager.ResetToDefaults | POST | `/redfish/v1/Managers/{manager}/Actions/Manager.ResetToDefaults` |

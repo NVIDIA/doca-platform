@@ -218,6 +218,13 @@ func (s *Server) handleHostPrivilegeConfig(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusNotFound, "Base.1.18.1.ResourceMissingAtURI", "The resource at the URI "+r.URL.Path+" was not found.")
 		return
 	}
+	if r.Method != http.MethodPatch {
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"@odata.id":     r.URL.Path,
+			"PrivilegeMode": s.state.HostPrivilegeMode(),
+		})
+		return
+	}
 	var body struct {
 		PrivilegeMode string `json:"PrivilegeMode"`
 	}

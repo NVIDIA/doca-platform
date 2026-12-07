@@ -409,6 +409,11 @@ func TestBF4Discovery(t *testing.T) {
 	if state.HostPrivilegeMode() != "Restricted" {
 		t.Fatalf("host privilege %s", state.HostPrivilegeMode())
 	}
+	resp, hostPrivilege, err := c.GetHostPrivilegeConfigSettings(context.Background())
+	mustOK(t, "GetHostPrivilegeConfigSettings", resp.StatusCode(), err)
+	if hostPrivilege.PrivilegeMode != rfclient.HostPrivilegeModeRestricted {
+		t.Fatalf("host privilege settings %+v", hostPrivilege)
+	}
 }
 
 func TestBF4FirmwareUpdate(t *testing.T) {
