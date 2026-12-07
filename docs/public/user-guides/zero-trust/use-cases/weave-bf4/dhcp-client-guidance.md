@@ -22,16 +22,13 @@ Spectrum-X copies the underlay host bits into the overlay address. When the Spec
 agent leases the `/31` zero address (last octet `.0`), for example `44.16.0.0/31`, which matches the subnet network id.
 The DHCP next-hop is the peer (`44.16.0.1`).
 
-The `weave-dhcp-agent` sends **DHCP option 121** (classless static routes) for the overlay subnet via the peer
-gateway.
-
 The `weave-dhcp-agent` sends the following DHCPv4 options:
 
 | Option | Name | Value |
 |---|---|---|
 | `3` | Router/default gateway | Empty, preventing dnsmasq from advertising itself as the default gateway. |
 | `26` | Interface MTU | Configured by `DHCP_OPT_MTU`; default `9000`. |
-| `121` | Classless static routes | Routes for the overlay subnet via the peer as gateway. |
+| `121` | Classless static routes | Software plane and rail prefixes of the overlay subnet, via the peer as gateway. |
 | `28` | Broadcast address | Sent with leased address so that the peer address may be used as the route gateway. (workaround for P2P networks) |
 
 ## Known limitation with systemd-networkd
@@ -44,11 +41,10 @@ interface and are not forwarded via the `/31` peer, so overlay east/west traffic
 
 Typical symptom:
 
-* The PF has an IPv4 address (`ip -4 addr` shows `44.16.0.0/31` or similar).
-* `ip route show vrf <rail>` (or the main table if you did not use a VRF) shows overlay prefixes with `scope host`
-  instead of `via <dhcp-peer>`.
-* Example of a bad route: `44.16.0.0/12 dev ens6np0 proto dhcp scope host`
-* Example of a good route: `44.16.0.0/12 via 44.16.0.1 dev ens6np0 proto dhcp`
+* The netdev has an IPv4 address (`ip -4 addr` shows `44.16.0.0/31` or similar).
+* `ip route show dev <netdev>` shows overlay prefixes with `scope host` instead of `via <dhcp-peer>`.
+* Example of a bad route: `44.16.0.0/13 dev ens6np0 proto dhcp scope host`
+* Example of a good route: `44.16.0.0/13 via 44.16.0.1 dev ens6np0 proto dhcp`
 
 NetworkManager does not apply that host-id 0 restriction and installs option 121 via the peer.
 
@@ -61,14 +57,14 @@ NetworkManager does not apply that host-id 0 restriction and installs option 121
 ## Impact
 
 DPU isolation (OpenFlow) and `vpcctl` attachments can be READY while host overlay destinations are installed with
-`scope host`. Those prefixes stay local to the PF and are not sent via the `/31` peer. Workloads that use those PFs
-cannot reach other overlay endpoints until a compatible DHCP client installs option 121 as unicast
-routes via the `/31` peer.
+`scope host`. Those prefixes stay local to the netdev and are not sent via the `/31` peer. Workloads that use those
+netdevs cannot reach other overlay endpoints until a compatible DHCP client installs option 121 as unicast routes via
+the `/31` peer.
 
 ## Recommended workaround
 
-Use **NetworkManager** as the DHCP client on **only** the Weave data-path interfaces (for example: the host PFs).
-Leave management and OOB interfaces on systemd-networkd if that is already the cluster standard.
+Use **NetworkManager** as the DHCP client on **only** the Weave data-path interfaces (for example: the host netdev
+interfaces). Leave management and OOB interfaces on systemd-networkd if that is already the cluster standard.
 
 Prerequisite: NetworkManager is installed and running on the worker.
 
@@ -76,16 +72,8 @@ Prerequisite: NetworkManager is installed and running on the worker.
 systemctl is-active NetworkManager
 ```
 
-Keep one VRF per rail so both rails can advertise the same overlay supernet without conflicting routes.
-
 Netplan example aligned with [Obtain IPs using DHCP](README.md#obtain-ips-using-dhcp). Set `renderer: NetworkManager`
-per device, on each ethernet and on each VRF that owns them, so every other host NIC stays on systemd-networkd. Setting
-the renderer on the VRF as well keeps the master device and its member on the same backend.
-
-The VRF is only a routing container and needs no address of its own. Netplan renders `[ipv4] method=link-local` for a
-NetworkManager device that has no IP configuration, which leaves a `169.254.x.y/16` address on every VRF, so disable
-both families on the master with `networkmanager.passthrough`. See
-[IPv4 link-local addresses on the rails](#ipv4-link-local-addresses-on-the-rails).
+per device, on each ethernet, so every other host NIC stays on systemd-networkd.
 
 > [!WARNING]
 > Do not set a top-level `renderer: NetworkManager` under `network:`. Netplan merges every file in `/etc/netplan/`
@@ -107,42 +95,13 @@ network:
     ens5np0:
       renderer: NetworkManager
       dhcp4: true
-  vrfs:
-    rail0swp0:
-      renderer: NetworkManager
-      table: 100
-      interfaces: [ens6np0]
-      networkmanager:
-        passthrough:
-          ipv4.method: "disabled"
-          ipv4.link-local: "disabled"
-          ipv6.method: "disabled"
-    rail0swp1:
-      renderer: NetworkManager
-      table: 101
-      interfaces: [ens5np0]
-      networkmanager:
-        passthrough:
-          ipv4.method: "disabled"
-          ipv4.link-local: "disabled"
-          ipv6.method: "disabled"
 ```
 
-Replace `ens6np0` / `ens5np0` with the PF names on your workers, then apply the configuration:
+Replace `ens6np0` / `ens5np0` with the netdev names on your workers, then apply the configuration:
 
 ```shell
 sudo netplan apply
 ```
-
-Netplan copies `networkmanager.passthrough` keys into the generated keyfile without validating them, so a typo is
-silently ignored. Confirm they landed on the connection, which netplan names `netplan-<device>`.
-
-```shell
-nmcli -f ipv4.method,ipv4.link-local,ipv6.method connection show netplan-rail0swp0
-```
-
-`ipv4.link-local` needs NetworkManager 1.40 or later. Older versions ignore the key, which is harmless here because
-`ipv4.method: "disabled"` already rules out link-local addressing.
 
 ## MTU on the data-path interfaces
 
@@ -162,7 +121,7 @@ do-not-fragment ping sized to the MTU (9000 minus 28 bytes of IPv4 and ICMP head
 
 ```shell
 ip link show ens6np0
-ip vrf exec rail0swp0 ping -M do -s 8972 44.16.0.4
+ping -I ens6np0 -M do -s 8972 44.16.0.4
 ```
 
 ## Verify overlay routes
@@ -171,48 +130,40 @@ Confirm the lease and that option 121 landed as a unicast route via the DHCP pee
 
 ```shell
 ip -4 addr show ens6np0
-ip route show vrf rail0swp0
+ip route show dev ens6np0
 ```
 
-You should see the overlay supernet via the peer, for example:
+You should see the rail and software plane prefixes via the peer, for example:
 
 ```text
-44.16.0.0/12 via 44.16.0.1 dev ens6np0 proto dhcp
+44.16.0.0/16 via 44.16.0.1 dev ens6np0 proto dhcp
+44.16.0.0/13 via 44.16.0.1 dev ens6np0 proto dhcp
 ```
 
-If the same prefix appears with `scope host` and no `via`, the worker is still using systemd-networkd on that PF.
+If the same prefixes appear with `scope host` and no `via`, the worker is still using systemd-networkd on that
+interface.
 
-## IPv4 link-local addresses on the rails
+## IPv4 link-local addresses on the rails and software planes
 
-A `169.254.x.y/16` address on a rail is IPv4 link-local (RFC 3927, also known as APIPA). NetworkManager self-assigns
-it, the Weave DHCP agent never leases it.
+A `169.254.x.y/16` address on a rail and software plane interface is IPv4 link-local (RFC 3927, also known as APIPA).
+The host network client self-assigns it, the Weave DHCP agent never leases it.
 
-Typical symptom:
+Typical symptom, shown for the `ens6np0` interface of one rail and software plane:
 
-* The VRF master has an address it should not have: `ip -4 addr show rail0swp0` shows
-  `inet 169.254.x.y/16 brd 169.254.255.255 scope link`.
-* `ip route show vrf rail0swp0` shows `169.254.0.0/16 dev <device> scope link` next to, or instead of, the overlay
-  prefixes.
-* The PF has no overlay lease: `ip -4 addr show ens6np0` shows a `169.254.x.y/16` address and no `/31`.
+* The interface has no overlay lease: `ip -4 addr show ens6np0` shows a `169.254.x.y/16` address and no `/31`.
+* `ip route show dev ens6np0` shows `169.254.0.0/16 dev ens6np0 scope link` instead of the overlay prefixes.
 
-The cause differs per device:
-
-* **VRF master.** Expected fallout of `[ipv4] method=link-local`, which is what netplan renders for a NetworkManager
-  device with no IP configuration. The `networkmanager.passthrough` keys in the
-  [recommended workaround](#recommended-workaround) turn it off.
-* **Host PF.** NetworkManager fell back to link-local because the overlay lease never completed. The address is the
-  symptom, not the cause: check that the `vpcctl` PF attachment exists, that `weave-dhcp-agent` runs on the DPU and
-  that the DISCOVER leaves on the expected plane.
-
-The NetworkManager journal separates the two cases, a failed lease logs a DHCPv4 timeout right before the link-local
-address is configured.
+The host network client fell back to link-local because the overlay lease never completed. The address is the symptom,
+not the cause: check that the `vpcctl` attachment for that rail and software plane exists, that `weave-dhcp-agent`
+runs on the DPU and that the DISCOVER leaves on the expected plane. The client log shows a DHCPv4 timeout right before
+the link-local address is configured, for example in the NetworkManager journal.
 
 ```shell
 nmcli device show ens6np0 | grep -E 'DHCP4|IP4'
 journalctl -u NetworkManager -b | grep -iE 'dhcp|169\.254'
 ```
 
-On NetworkManager 1.40 and later you can keep the fallback off the PFs as well, so a failed lease shows up as no IPv4
+On NetworkManager 1.40 and later you can keep the fallback off these interfaces, so a failed lease shows up as no IPv4
 address instead of a plausible looking one.
 
 ```yaml
@@ -228,24 +179,25 @@ network:
 ```
 
 > [!WARNING]
-> Do not disable link-local on the PFs with netplan's `link-local: []`. That key covers IPv6 as well, and the IPv6
-> overlay prefixes arrive in Router Advertisements that need an IPv6 link-local address on the interface.
+> Do not disable link-local on these interfaces with netplan's `link-local: []`. That key covers IPv6 as well, and
+> the IPv6 overlay prefixes arrive in Router Advertisements that need an IPv6 link-local address on the interface.
 
 `netplan apply` does not remove an address that is already on a device, so flush the leftover one after fixing the
-configuration.
+configuration, then apply netplan again so NetworkManager retries the lease.
 
 ```shell
-sudo ip addr flush dev rail0swp0
+sudo ip -4 addr flush dev ens6np0 scope link
+sudo netplan apply
 ```
 
 ## Stale routes after switching renderer
 
 Handing an interface from systemd-networkd to NetworkManager can leave the old `scope host` entries behind, so a
-correct Netplan file still shows bad routes. Flush the rail's table (the `table:` value from the VRF, `100` here) and
-bounce the link so NetworkManager takes a fresh lease.
+correct Netplan file still shows bad routes. Flush the interface's routes and bounce the link so NetworkManager takes a
+fresh lease.
 
 ```shell
-sudo ip route flush table 100 dev ens6np0
+sudo ip -4 route flush dev ens6np0
 sudo ip link set ens6np0 down
 sudo ip link set ens6np0 up
 ```

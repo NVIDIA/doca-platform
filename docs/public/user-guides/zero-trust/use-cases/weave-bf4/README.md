@@ -1176,9 +1176,9 @@ done
 
 #### Obtain IPs using DHCP
 
-We will place each NIC PF netdev interface into its own VRF to avoid conflicting routes between the two NIC interfaces.
-This is done since both will have a route advertised by the DHCP server to the same `/12` overlay subnet as each interface may egress to the same overlay subnet.
-Applications that are VRF aware can egress from any of those interfaces.
+Each netdev gets its overlay address and routes from the DHCP server, one netdev per rail and software plane.
+Applications must be bound to the netdev of the rail and software plane they should use, so the kernel picks the
+matching route.
 
 > [!NOTE]
 > Weave overlay IPv4 leases are `/31`. When Spectrum-X **host-id is 0**, the overlay address is `*.*.*.0`
@@ -1186,8 +1186,6 @@ Applications that are VRF aware can egress from any of those interfaces.
 > instead of via the `/31` peer. Use NetworkManager on these data-path interfaces.
 > See [Host DHCP clients for Weave overlay addressing and routes](dhcp-client-guidance.md).
 > NetworkManager must be installed and running on the workers.
-> The VRF masters need no address, the `networkmanager.passthrough` keys keep NetworkManager from giving them a
-> `169.254.x.y/16` link-local address.
 
 ```shell
 # Create the below netplan file on both worker nodes
@@ -1201,25 +1199,6 @@ network:
     $NIC1_PF_NAME:
       renderer: NetworkManager
       dhcp4: true
-  vrfs:
-    rail0swp0:
-      renderer: NetworkManager
-      table: 100
-      interfaces: [$NIC0_PF_NAME]
-      networkmanager:
-        passthrough:
-          ipv4.method: "disabled"
-          ipv4.link-local: "disabled"
-          ipv6.method: "disabled"
-    rail0swp1:
-      renderer: NetworkManager
-      table: 101
-      interfaces: [$NIC1_PF_NAME]
-      networkmanager:
-        passthrough:
-          ipv4.method: "disabled"
-          ipv4.link-local: "disabled"
-          ipv6.method: "disabled"
 EOF
 netplan apply
 
@@ -1227,24 +1206,35 @@ netplan apply
 
 #### Send traffic
 
-Get the assigned IP address from each interface and send traffic to the other node
+Get the assigned IP address from each interface and send traffic to the other node. Bind the traffic to the netdev
+of the rail and software plane on both the client and the server. RDMA tools take the RDMA device that backs the
+netdev instead of the netdev name. Map them with `rdma link show` (or `ibdev2netdev`), then pass that device on both
+sides.
 
 **Example:**
 
 ```shell
-# same rail sw plane 0
-ip vrf exec rail0swp0 ping 44.16.0.4
-# same rail sw plane 1
-ip vrf exec rail0swp1 ping 44.24.0.4
+# find the RDMA device of each netdev, for example mlx5_0 for ens6np0 and mlx5_1 for ens5np0
+rdma link show
+
+# rail sw plane 0, server
+ib_send_lat -d mlx5_0
+# rail sw plane 0, client
+ib_send_lat -d mlx5_0 44.16.0.4
+
+# rail sw plane 0, server
+ib_write_bw -d mlx5_0
+# rail sw plane 0, client
+ib_write_bw -d mlx5_0 44.16.0.4
 ```
+
+For rail sw plane 1, repeat with the RDMA device of `$NIC1_PF_NAME` and the peer address `44.24.0.4`.
 
 #### Cleanup netplan files and configuration
 
 ```shell
 rm /etc/netplan/99-rails.yaml
 netplan apply
-ip link del rail0swp0
-ip link del rail0swp1
 ```
 
 #### Teardown network isolation using DOCA Weave
