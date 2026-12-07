@@ -49,6 +49,9 @@ const (
 	// DPUNodeMaintenanceControllerName is the name of the DPUNodeMaintenance controller
 	DPUNodeMaintenanceControllerName = "dpunodemaintenance"
 	defaultMaxUnavailableDPUNodes    = int32(50)
+
+	// holdWaitingMessage is the NodeEffectApplied message while a hold waits for an external release.
+	holdWaitingMessage = "Node effect is waiting for an external release"
 )
 
 // DPUNodeMaintenanceReconciler reconciles a DPUNodeMaintenance object
@@ -205,6 +208,15 @@ func (r *DPUNodeMaintenanceReconciler) reconcile(ctx context.Context, dpunodemai
 		dpunodemaintenance.Status.NodeEffectSyncStartTime = &metav1.Time{Time: time.Now()}
 	}
 
+	// A hold waits for the external release before the budget check, so waiting uses no slot.
+	// Active effects (drain, taint, custom label, custom action) check the budget first.
+	if nodeEffect.IsHold() {
+		released, err := r.waitForHoldRelease(ctx, dpunodemaintenance, dpuNode)
+		if !released {
+			return ctrl.Result{}, err
+		}
+	}
+
 	// Check safety preconditions for applying node effect
 	shouldProceed, result, err := r.checkMaxUnavailableAndSyncWaitTime(ctx, dpunodemaintenance, dpuNode)
 	if !shouldProceed {
@@ -215,11 +227,13 @@ func (r *DPUNodeMaintenanceReconciler) reconcile(ctx context.Context, dpunodemai
 	// The DPUNodeMaintenance CR still exists so DPUDeployment can rely on it
 	// to coordinate DPU service readiness before transitioning the DPU to ready.
 	if nodeEffect.IsNoEffect() {
-		conditions.AddTrue(dpunodemaintenance, provisioningv1.ConditionNodeEffectApplied)
-		r.Recorder.Eventf(dpunodemaintenance, corev1.EventTypeNormal, "NodeEffectApplied", "NoEffect - no action needed on the node")
+		// Take the slot before recording the effect as applied. If the update fails, NodeEffectApplied must
+		// not be persisted as True, because the retry would return early without taking the slot.
 		if err := r.updateDPUNodeEffectInProgress(ctx, dpunodemaintenance.Namespace, dpunodemaintenance.Spec.DPUNodeName, metav1.ConditionTrue, "NodeEffectInProgress", ""); err != nil {
 			return ctrl.Result{}, err
 		}
+		conditions.AddTrue(dpunodemaintenance, provisioningv1.ConditionNodeEffectApplied)
+		r.Recorder.Eventf(dpunodemaintenance, corev1.EventTypeNormal, "NodeEffectApplied", "NoEffect - no action needed on the node")
 		return ctrl.Result{}, nil
 	}
 
@@ -235,7 +249,7 @@ func (r *DPUNodeMaintenanceReconciler) reconcile(ctx context.Context, dpunodemai
 	case provisioningv1.NodeEffectCustomAction:
 		requeue, nodeEffectError = r.reconcileCustomAction(ctx, dpunodemaintenance)
 	case provisioningv1.NodeEffectHold:
-		requeue, nodeEffectError = r.reconcileHold(ctx, dpunodemaintenance)
+		// Nothing to do: the release was already awaited before the budget check.
 	}
 	if requeue {
 		conditions.AddFalse(
@@ -259,11 +273,12 @@ func (r *DPUNodeMaintenanceReconciler) reconcile(ctx context.Context, dpunodemai
 		r.Recorder.Eventf(dpunodemaintenance, corev1.EventTypeWarning, "NodeEffectError", nodeEffectError.Error())
 		return ctrl.Result{}, nodeEffectError
 	}
-	conditions.AddTrue(dpunodemaintenance, provisioningv1.ConditionNodeEffectApplied)
-	r.Recorder.Eventf(dpunodemaintenance, corev1.EventTypeNormal, "NodeEffectApplied", "Node effect is applied")
+	// Take the slot before recording the effect as applied, for the same reason as in the NoEffect case.
 	if err := r.updateDPUNodeEffectInProgress(ctx, dpunodemaintenance.Namespace, dpunodemaintenance.Spec.DPUNodeName, metav1.ConditionTrue, "NodeEffectInProgress", ""); err != nil {
 		return ctrl.Result{}, err
 	}
+	conditions.AddTrue(dpunodemaintenance, provisioningv1.ConditionNodeEffectApplied)
+	r.Recorder.Eventf(dpunodemaintenance, corev1.EventTypeNormal, "NodeEffectApplied", "Node effect is applied")
 	return ctrl.Result{}, nil
 }
 
@@ -515,6 +530,82 @@ func (r *DPUNodeMaintenanceReconciler) reconcileHold(ctx context.Context, dpunod
 	}
 
 	return false, nil
+}
+
+// waitForHoldRelease sets the hold annotation and reports whether it has been released.
+// While the hold is not released it returns released=false, and reconcile returns with the error, if any.
+// Waiting does not set the DPUNode NodeEffectInProgress flag, so it does not use a slot.
+// It does not requeue: the external release changes the annotation, which triggers a reconcile.
+func (r *DPUNodeMaintenanceReconciler) waitForHoldRelease(ctx context.Context, dpunodemaintenance *provisioningv1.DPUNodeMaintenance, dpuNode *provisioningv1.DPUNode) (released bool, err error) {
+	waiting, holdErr := r.reconcileHold(ctx, dpunodemaintenance)
+	switch {
+	case waiting:
+		previous := conditions.Get(dpunodemaintenance, provisioningv1.ConditionNodeEffectApplied)
+		firstWait := previous == nil || previous.Reason != cutil.ReasonWaitingForExternalNodeEffect
+		conditions.AddFalse(
+			dpunodemaintenance,
+			provisioningv1.ConditionNodeEffectApplied,
+			cutil.ReasonWaitingForExternalNodeEffect,
+			conditions.ConditionMessage(holdWaitingMessage),
+		)
+		if firstWait {
+			r.Recorder.Eventf(dpunodemaintenance, corev1.EventTypeNormal, cutil.ReasonWaitingForExternalNodeEffect, holdWaitingMessage)
+		}
+		if err := r.clearLegacyDPUNodeEffectInProgress(ctx, dpunodemaintenance, dpuNode); err != nil {
+			return false, err
+		}
+		return false, nil
+	case holdErr != nil:
+		conditions.AddFalse(
+			dpunodemaintenance,
+			provisioningv1.ConditionNodeEffectApplied,
+			conditions.ReasonError,
+			conditions.ConditionMessage(holdErr.Error()),
+		)
+		r.Recorder.Eventf(dpunodemaintenance, corev1.EventTypeWarning, "NodeEffectError", holdErr.Error())
+		return false, holdErr
+	}
+	return true, nil
+}
+
+// clearLegacyDPUNodeEffectInProgress releases the maxUnavailableDPUNodes slot that a waiting hold
+// holds through the DPUNode NodeEffectInProgress condition.
+//
+// Earlier versions set that condition as soon as a hold started waiting for its external release, so
+// every waiting hold used a slot. Holds that were already waiting when the controller was upgraded
+// still carry the condition, and this sets it to False so they stop counting against the limit.
+// New holds never set the condition while waiting, so for them this does nothing.
+//
+// The condition belongs to the DPUNode, not to this DPUNodeMaintenance. If another DPUNodeMaintenance
+// exists for the same DPUNode, for example a drain, it may have been admitted and set the condition
+// itself. In that case the condition is left alone so that DPUNode keeps its slot.
+//
+// TODO (Shafiq): remove this function and its call in waitForHoldRelease in a future release, once holds that
+// were waiting before the upgrade have been released or deleted.
+func (r *DPUNodeMaintenanceReconciler) clearLegacyDPUNodeEffectInProgress(ctx context.Context, dpunodemaintenance *provisioningv1.DPUNodeMaintenance, dpuNode *provisioningv1.DPUNode) error {
+	condition := meta.FindStatusCondition(dpuNode.Status.Conditions, provisioningv1.DPUNodeConditionNodeEffectInProgress.String())
+	if condition == nil || condition.Status != metav1.ConditionTrue {
+		return nil
+	}
+
+	// The DPU controller creates every DPUNodeMaintenance with the dpunode-name label, and the DPUNode
+	// controller finds them by the same label, so the label is enough to find the siblings.
+	siblings := &provisioningv1.DPUNodeMaintenanceList{}
+	if err := r.List(ctx, siblings,
+		client.InNamespace(dpunodemaintenance.Namespace),
+		client.MatchingLabels{provisioningv1.DPUNodeNameLabel: dpuNode.Name},
+	); err != nil {
+		return fmt.Errorf("failed to list DPUNodeMaintenances for DPU node %s: %w", dpuNode.Name, err)
+	}
+	for i := range siblings.Items {
+		if siblings.Items[i].Name != dpunodemaintenance.Name {
+			return nil
+		}
+	}
+
+	// if current hold is the only one, free the slot.
+	return r.updateDPUNodeEffectInProgress(ctx, dpunodemaintenance.Namespace, dpuNode.Name, metav1.ConditionFalse, cutil.ReasonWaitingForExternalNodeEffect,
+		"hold is waiting for an external release")
 }
 
 func (r *DPUNodeMaintenanceReconciler) reconcileTaint(ctx context.Context, dpunodemaintenance *provisioningv1.DPUNodeMaintenance, node *corev1.Node) error {

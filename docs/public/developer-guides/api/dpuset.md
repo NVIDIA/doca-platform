@@ -423,6 +423,10 @@ spec:
 
 * hold (bool) - sets the `wait-for-external-nodeeffect` annotation to `"true"` on the DPUNodeMaintenance object and waits
     for an external system to set it to `"false"`. Removing the annotation causes it to be recreated with value `"true"`.
+    The annotation is set on every DPU that reaches the node effect, and a DPU waiting for the release does not count against
+    `maxUnavailableDPUNodes` for node effects. This does not cover a DPUSet rolling update, which still counts a waiting DPU
+    because it is not Ready. Once the annotation is `"false"`, the DPU proceeds only when `maxUnavailableDPUNodes` has room;
+    otherwise it stays in the node effect phase until another DPU node finishes.
 
 ### Additional Node Effect Configuration
 

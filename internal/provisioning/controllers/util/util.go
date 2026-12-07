@@ -953,6 +953,10 @@ func IsNodeEffectApplied(dpunodemaintenance *provisioningv1.DPUNodeMaintenance) 
 	return false
 }
 
+// ReasonWaitingForExternalNodeEffect is the NodeEffectApplied reason while a hold waits for an external release.
+// A DPUNodeMaintenance in this state does not use a maxUnavailableDPUNodes slot.
+const ReasonWaitingForExternalNodeEffect = "WaitingForExternalNodeEffect"
+
 func IsDPUNodeReady(dpuNode *provisioningv1.DPUNode) bool {
 	if condition := meta.FindStatusCondition(dpuNode.Status.Conditions, provisioningv1.DPUNodeConditionReady.String()); condition != nil {
 		return condition.Status == metav1.ConditionTrue
