@@ -790,6 +790,49 @@ func ValidateDPFOperatorKubernetesAPIServerVIPAndPort(ctx context.Context, input
 	Expect(input.client.Get(ctx, client.ObjectKey{Namespace: dpfOperatorSystemNamespace, Name: configName}, modifiedConfig)).To(Succeed())
 	originalConfig := modifiedConfig.DeepCopy()
 
+	// A failure before the revert below leaves the fake API override active, and hostagent pods
+	// created while it is active are baked with the fake endpoint (envs are fixed at creation).
+	// Restore the config and delete any poisoned pod so the rest of the suite is not affected; the
+	// DPUNode node controller recreates them with the restored config. No-op on the happy path.
+	DeferCleanup(func(ctx context.Context) {
+		config := &operatorv1.DPFOperatorConfig{}
+		Expect(input.client.Get(ctx, client.ObjectKey{Namespace: dpfOperatorSystemNamespace, Name: configName}, config)).To(Succeed())
+		if overrides := config.Spec.Overrides; overrides != nil && ptr.Deref(overrides.KubernetesAPIServerVIP, "") == testKubernetesAPIServerVIP {
+			restored := config.DeepCopy()
+			restored.Spec = originalConfig.Spec
+			Expect(input.client.Patch(ctx, restored, client.MergeFrom(config))).To(Succeed())
+		}
+		// Sweep only after the restored config is applied to the provisioning controller: while a
+		// controller pod still carries the fake --dms-pod-envs argument it would recreate deleted
+		// pods with the fake endpoint.
+		Eventually(func(g Gomega) {
+			pods := corev1.PodList{}
+			g.Expect(input.client.List(ctx, &pods,
+				client.MatchingLabels{operatorv1.DPFComponentLabelKey: "dpf-provisioning-controller-manager"})).To(Succeed())
+			g.Expect(pods.Items).ToNot(BeEmpty())
+			for _, pod := range pods.Items {
+				g.Expect(pod.Spec.Containers).To(HaveLen(2))
+				g.Expect(pod.Spec.Containers[0].Args).ToNot(ContainElement(fmt.Sprintf("--dms-pod-envs=KUBERNETES_SERVICE_HOST=%s,KUBERNETES_SERVICE_PORT=%d", testKubernetesAPIServerVIP, testKubernetesAPIServerPort)))
+			}
+		}).WithTimeout(2 * time.Minute).WithPolling(1 * time.Second).Should(Succeed())
+		pods := &corev1.PodList{}
+		Expect(input.client.List(ctx, pods,
+			client.MatchingLabels{cutil.ProvisioningComponentLabelKey: "hostagent"})).To(Succeed())
+		for i := range pods.Items {
+			pod := &pods.Items[i]
+			poisoned := slices.ContainsFunc(slices.Concat(pod.Spec.InitContainers, pod.Spec.Containers), func(cn corev1.Container) bool {
+				return slices.ContainsFunc(cn.Env, func(e corev1.EnvVar) bool {
+					return e.Name == "KUBERNETES_SERVICE_HOST" && e.Value == testKubernetesAPIServerVIP
+				})
+			})
+			if !poisoned || pod.DeletionTimestamp != nil {
+				continue
+			}
+			By(fmt.Sprintf("Deleting poisoned hostagent pod %s/%s", pod.Namespace, pod.Name))
+			Expect(client.IgnoreNotFound(input.client.Delete(ctx, pod))).To(Succeed())
+		}
+	})
+
 	By("Modifying the DPFOperatorConfig to set the Kubernetes API Server related variables")
 	if modifiedConfig.Spec.Overrides == nil {
 		modifiedConfig.Spec.Overrides = &operatorv1.Overrides{}
@@ -893,7 +936,9 @@ func triggerDMSRecreation(ctx context.Context, c client.Client) {
 		client.InNamespace(dpfOperatorSystemNamespace),
 		client.MatchingLabels{cutil.ProvisioningComponentLabelKey: "hostagent"}))).To(Succeed())
 
-	// Then trigger reconcile of DPUNode Node Controller by modifying the node objects and expect that a new dms pod is created
+	// Then trigger reconcile of DPUNode Node Controller by modifying the node objects and expect that a new dms pod is created.
+	// The window is long: on the physical BF3 lab a ControlPlaneMTU netplan apply can leave a node NotReady
+	// for minutes, and its hostagent pod then stays Terminating until the kubelet returns.
 	Eventually(func(g Gomega) {
 		nodeList := &corev1.NodeList{}
 		// We need to match only the nodes we expect to the DPUSet to be targeting, otherwise this test will fail because
@@ -913,9 +958,9 @@ func triggerDMSRecreation(ctx context.Context, c client.Client) {
 					found = true
 				}
 			}
-			g.Expect(found).To(BeTrue())
+			g.Expect(found).To(BeTrue(), "no live hostagent pod for node %s", node.Name)
 		}
-	}).WithTimeout(60 * time.Second).Should(Succeed())
+	}).WithTimeout(5 * time.Minute).WithPolling(1 * time.Second).Should(Succeed())
 }
 
 // ValidateDPFOperatorConfigCleanupPrerequisites this function ensures that the prerequisite objects exist before removing
