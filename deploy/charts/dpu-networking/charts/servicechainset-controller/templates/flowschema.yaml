@@ -1,0 +1,39 @@
+{{ if .Values.deployDPUManifests }}
+{{ if .Values.rbac.serviceAccounts }}
+---
+# Leader election gets its own priority level. In the shared workload-low level a busy API server queues the
+# lease renewals behind the NodeServiceInterfaces writes until the lease is lost.
+apiVersion: flowcontrol.apiserver.k8s.io/v1
+kind: FlowSchema
+metadata:
+  name: {{ include "servicechain.fullname" . }}-leader-election
+  labels:
+    app.kubernetes.io/component: rbac
+  {{- include "servicechain.labels" . | nindent 4 }}
+spec:
+  matchingPrecedence: 200
+  priorityLevelConfiguration:
+    name: leader-election
+  distinguisherMethod:
+    type: ByUser
+  rules:
+  - subjects:
+    {{- range .Values.rbac.serviceAccounts }}
+    - kind: ServiceAccount
+      serviceAccount:
+        name: {{ .name }}
+        namespace: {{ .namespace }}
+    {{- end }}
+    resourceRules:
+    - apiGroups:
+      - coordination.k8s.io
+      resources:
+      - leases
+      verbs:
+      - get
+      - create
+      - update
+      namespaces:
+      - "*"
+{{ end }}
+{{ end }}
