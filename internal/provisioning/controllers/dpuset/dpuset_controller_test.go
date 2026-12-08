@@ -979,7 +979,9 @@ var _ = Describe("DPUSetReconciler BlueFieldSoftware finalizer", func() {
 				Recorder: record.NewFakeRecorder(10),
 			}
 
-			Expect(reconciler.reconcileDelete(ctx, dpuSet)).To(Succeed())
+			remaining, err := reconciler.reconcileDelete(ctx, dpuSet)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(remaining).To(Equal(0))
 
 			updatedBFS := &provisioningv1.BlueFieldSoftware{}
 			Expect(fakeClient.Get(ctx, client.ObjectKeyFromObject(bfs), updatedBFS)).To(Succeed())
@@ -996,7 +998,9 @@ var _ = Describe("DPUSetReconciler BlueFieldSoftware finalizer", func() {
 				Recorder: record.NewFakeRecorder(10),
 			}
 
-			Expect(reconciler.reconcileDelete(ctx, newDPUSet())).To(Succeed())
+			remaining, err := reconciler.reconcileDelete(ctx, newDPUSet())
+			Expect(err).NotTo(HaveOccurred())
+			Expect(remaining).To(Equal(0))
 		})
 
 		It("should leave another DPUSet's finalizer on the same BlueFieldSoftware", func() {
@@ -1024,7 +1028,9 @@ var _ = Describe("DPUSetReconciler BlueFieldSoftware finalizer", func() {
 				Recorder: record.NewFakeRecorder(10),
 			}
 
-			Expect(reconciler.reconcileDelete(ctx, dpuSet)).To(Succeed())
+			remaining, err := reconciler.reconcileDelete(ctx, dpuSet)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(remaining).To(Equal(0))
 
 			updatedBFS := &provisioningv1.BlueFieldSoftware{}
 			Expect(fakeClient.Get(ctx, client.ObjectKeyFromObject(bfs), updatedBFS)).To(Succeed())
@@ -1064,7 +1070,9 @@ var _ = Describe("DPUSetReconciler BlueFieldSoftware finalizer", func() {
 				Recorder: record.NewFakeRecorder(10),
 			}
 
-			Expect(reconciler.reconcileDelete(ctx, dpuSet)).To(HaveOccurred())
+			remaining, err := reconciler.reconcileDelete(ctx, dpuSet)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(remaining).To(Equal(1))
 
 			updatedBFS := &provisioningv1.BlueFieldSoftware{}
 			Expect(fakeClient.Get(ctx, client.ObjectKeyFromObject(bfs), updatedBFS)).To(Succeed())
@@ -1817,7 +1825,7 @@ var _ = Describe("DPUSetReconciler validateDPUSet", func() {
 		}},
 	}
 
-	It("should set DPUSetPrereqsReconciled to True once the pre-checks pass", func() {
+	It("should leave DPUSetPrereqsReconciled to the reconcile when the pre-checks pass", func() {
 		dpuSet := newDPUSet(provisioningv1.Action{NoEffect: ptr.To(true)})
 		dpuSet.Spec.DPUNodeSelector = &metav1.LabelSelector{MatchLabels: map[string]string{"role": "worker"}}
 		Expect(prereqsCondition(dpuSet).Status).To(Equal(metav1.ConditionUnknown))
@@ -1826,7 +1834,7 @@ var _ = Describe("DPUSetReconciler validateDPUSet", func() {
 
 		selectors, err := reconciler.validateDPUSet(dpuSet)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(prereqsCondition(dpuSet).Status).To(Equal(metav1.ConditionTrue))
+		Expect(prereqsCondition(dpuSet).Status).To(Equal(metav1.ConditionUnknown))
 
 		By("Returning the parsed selectors so the reconcile does not parse them again")
 		Expect(selectors.node.String()).To(Equal("role=worker"))
@@ -1847,7 +1855,7 @@ var _ = Describe("DPUSetReconciler validateDPUSet", func() {
 		Expect(condition.Reason).To(Equal(string(conditions.ReasonError)))
 	})
 
-	It("should recover to True after the NodeEffect is corrected", func() {
+	It("should pass after the NodeEffect is corrected", func() {
 		dpuSet := newDPUSet(provisioningv1.Action{Drain: ptr.To(true)})
 		reconciler := &DPUSetReconciler{
 			Options: DPUSetOptions{DPUInstallInterface: string(provisioningv1.InstallViaRedFish)},
@@ -1860,7 +1868,6 @@ var _ = Describe("DPUSetReconciler validateDPUSet", func() {
 
 		_, err = reconciler.validateDPUSet(dpuSet)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(prereqsCondition(dpuSet).Status).To(Equal(metav1.ConditionTrue))
 	})
 
 	It("should report False when dpuNodeSelector is malformed", func() {
@@ -1888,7 +1895,7 @@ var _ = Describe("DPUSetReconciler validateDPUSet", func() {
 		Expect(prereqsCondition(dpuSet).Message).To(ContainSubstring("invalid dpuDeviceSelector"))
 	})
 
-	It("should recover to True after a malformed selector is corrected", func() {
+	It("should pass after a malformed selector is corrected", func() {
 		dpuSet := newDPUSet(provisioningv1.Action{NoEffect: ptr.To(true)})
 		dpuSet.Spec.DPUNodeSelector = malformedSelector
 
@@ -1901,6 +1908,5 @@ var _ = Describe("DPUSetReconciler validateDPUSet", func() {
 
 		_, err = reconciler.validateDPUSet(dpuSet)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(prereqsCondition(dpuSet).Status).To(Equal(metav1.ConditionTrue))
 	})
 })

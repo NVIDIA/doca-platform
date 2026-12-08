@@ -26,6 +26,7 @@ import (
 	operatorcontroller "github.com/nvidia/doca-platform/internal/operator/controllers"
 	dpusetcontroller "github.com/nvidia/doca-platform/internal/provisioning/controllers/dpuset"
 	cutil "github.com/nvidia/doca-platform/internal/provisioning/controllers/util"
+	"github.com/nvidia/doca-platform/pkg/conditions"
 	testutils "github.com/nvidia/doca-platform/test/utils"
 
 	"github.com/fluxcd/pkg/runtime/patch"
@@ -232,6 +233,103 @@ var _ = Describe("DPUSet", func() {
 				g.Expect(k8sClient.Get(ctx, getObjKey(obj), objFetched)).To(Succeed())
 				return objFetched.Finalizers
 			}).WithTimeout(10 * time.Second).Should(ConsistOf([]string{provisioningv1.DPUSetFinalizer}))
+		})
+
+		It("DPUSet: reports a failed precondition through Ready and recovers when the spec is fixed", func() {
+			By("creating the obj with a selector that cannot be parsed")
+			obj := createDPUSet("obj-dpuset")
+			obj.Spec.DPUNodeSelector = &metav1.LabelSelector{
+				MatchExpressions: []metav1.LabelSelectorRequirement{{
+					Key:      "feature.node.kubernetes.io/dpu-enabled",
+					Operator: metav1.LabelSelectorOpIn,
+				}},
+			}
+			Expect(k8sClient.Create(ctx, obj)).To(Succeed())
+			DeferCleanup(func() {
+				Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, obj))).To(Succeed())
+			})
+
+			objFetched := &provisioningv1.DPUSet{}
+
+			By("expecting the precondition to be False and Ready to name it")
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, getObjKey(obj), objFetched)).To(Succeed())
+				prereqs := conditions.Get(objFetched, provisioningv1.ConditionDPUSetReconciled)
+				g.Expect(prereqs).NotTo(BeNil())
+				g.Expect(prereqs.Status).To(Equal(metav1.ConditionFalse))
+				g.Expect(prereqs.Reason).To(Equal(string(conditions.ReasonError)))
+				g.Expect(prereqs.Message).To(ContainSubstring("invalid dpuNodeSelector"))
+				ready := conditions.Get(objFetched, conditions.TypeReady)
+				g.Expect(ready).NotTo(BeNil())
+				g.Expect(ready.Status).To(Equal(metav1.ConditionFalse))
+				g.Expect(ready.Message).To(ContainSubstring(string(provisioningv1.ConditionDPUSetReconciled)))
+			}).WithTimeout(10 * time.Second).Should(Succeed())
+
+			By("fixing the selector")
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, getObjKey(obj), objFetched)).To(Succeed())
+				orig := objFetched.DeepCopy()
+				objFetched.Spec.DPUNodeSelector = nil
+				g.Expect(k8sClient.Patch(ctx, objFetched, client.MergeFrom(orig))).To(Succeed())
+			}).WithTimeout(10 * time.Second).Should(Succeed())
+
+			By("expecting the precondition to be True and Ready to follow the DPUs again")
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, getObjKey(obj), objFetched)).To(Succeed())
+				g.Expect(conditions.IsTrue(objFetched, provisioningv1.ConditionDPUSetReconciled)).To(BeTrue())
+				ready := conditions.Get(objFetched, conditions.TypeReady)
+				g.Expect(ready).NotTo(BeNil())
+				g.Expect(ready.Message).NotTo(ContainSubstring(string(provisioningv1.ConditionDPUSetReconciled)))
+			}).WithTimeout(10 * time.Second).Should(Succeed())
+		})
+
+		It("DPUSet: reports AwaitingDeletion on Ready and the precondition while its DPUs still exist", func() {
+			const holdFinalizer = "test.dpu.nvidia.com/hold"
+
+			By("creating the obj")
+			obj := createDPUSet("obj-dpuset")
+			Expect(k8sClient.Create(ctx, obj)).To(Succeed())
+
+			By("holding the DPU of the obj with a finalizer")
+			dpuList := &provisioningv1.DPUList{}
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.List(ctx, dpuList, client.InNamespace(testNS.Name))).To(Succeed())
+				g.Expect(dpuList.Items).To(HaveLen(1))
+				orig := dpuList.Items[0].DeepCopy()
+				controllerutil.AddFinalizer(&dpuList.Items[0], holdFinalizer)
+				g.Expect(k8sClient.Patch(ctx, &dpuList.Items[0], client.MergeFrom(orig))).To(Succeed())
+			}).WithTimeout(10 * time.Second).Should(Succeed())
+			dpuKey := client.ObjectKeyFromObject(&dpuList.Items[0])
+			DeferCleanup(func() {
+				// The DPU controller removes its own finalizer at the same time. Retry on a fresh
+				// copy, so the patch does not put that finalizer back.
+				Eventually(func(g Gomega) {
+					current := &provisioningv1.DPU{}
+					if err := k8sClient.Get(ctx, dpuKey, current); err != nil {
+						g.Expect(client.IgnoreNotFound(err)).To(Succeed())
+						return
+					}
+					orig := current.DeepCopy()
+					controllerutil.RemoveFinalizer(current, holdFinalizer)
+					g.Expect(k8sClient.Patch(ctx, current, client.MergeFrom(orig))).To(Succeed())
+				}).WithTimeout(10 * time.Second).Should(Succeed())
+			})
+
+			By("deleting the obj")
+			Expect(k8sClient.Delete(ctx, obj)).To(Succeed())
+
+			By("expecting Ready and the precondition to be False with reason AwaitingDeletion")
+			objFetched := &provisioningv1.DPUSet{}
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, getObjKey(obj), objFetched)).To(Succeed())
+				for _, t := range []conditions.ConditionType{conditions.TypeReady, provisioningv1.ConditionDPUSetReconciled} {
+					cond := conditions.Get(objFetched, t)
+					g.Expect(cond).NotTo(BeNil())
+					g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+					g.Expect(cond.Reason).To(Equal(string(conditions.ReasonAwaitingDeletion)))
+				}
+				g.Expect(conditions.Get(objFetched, provisioningv1.ConditionDPUSetReconciled).Message).To(Equal("1 DPU(s) still exist"))
+			}).WithTimeout(30 * time.Second).Should(Succeed())
 		})
 
 		It("DPUSet: should create single DPU - no dpuNodeSelector and no dpuSelector", func() {
@@ -1174,7 +1272,7 @@ var _ = Describe("DPUSet", func() {
 			Expect(err).NotTo(HaveOccurred())
 
 			By("Verifying DPUSet status reflects fresh DPU state (not ready because Generation != ObservedGeneration)")
-			readyCondition := meta.FindStatusCondition(dpuSet.Status.Conditions, "Ready")
+			readyCondition := meta.FindStatusCondition(dpuSet.Status.Conditions, string(provisioningv1.ConditionDPUsReady))
 			Expect(readyCondition).NotTo(BeNil())
 			Expect(readyCondition.Status).To(Equal(metav1.ConditionFalse),
 				"DPUSet should NOT be ready because DPU has unreconciled changes (Generation > ObservedGeneration)")
@@ -1233,7 +1331,7 @@ var _ = Describe("DPUSet", func() {
 				}
 				err = reconciler.UpdateDPUSetStatus(ctx, dpuSet, dpusUpdated, 1, 0)
 				g.Expect(err).NotTo(HaveOccurred())
-				readyCondition := meta.FindStatusCondition(dpuSet.Status.Conditions, "Ready")
+				readyCondition := meta.FindStatusCondition(dpuSet.Status.Conditions, string(provisioningv1.ConditionDPUsReady))
 				g.Expect(readyCondition).NotTo(BeNil())
 				g.Expect(readyCondition.Status).To(Equal(metav1.ConditionTrue),
 					"DPUSet should be ready now that DPU has reconciled the changes and is ready")
@@ -1341,7 +1439,7 @@ var _ = Describe("DPUSet", func() {
 
 			By("Verifying DPUSet status is correct (should use cached data since dpusUpdated=false)")
 			// Since DPU is ready and no updates were made, DPUSet should be ready
-			readyCondition := meta.FindStatusCondition(dpuSet.Status.Conditions, "Ready")
+			readyCondition := meta.FindStatusCondition(dpuSet.Status.Conditions, string(provisioningv1.ConditionDPUsReady))
 			Expect(readyCondition).NotTo(BeNil())
 			// DPU Phase is Ready and Generation==ObservedGeneration, so DPUSet should be ready
 			Expect(readyCondition.Status).To(Equal(metav1.ConditionTrue),
@@ -1450,7 +1548,7 @@ var _ = Describe("DPUSet", func() {
 			extraDeviceNamePrefix = "extra-device-"
 			extraNodeNamePrefix   = "extra-node-"
 			pendingCondition      = "Pending"
-			readyCondition        = "Ready"
+			readyCondition        = string(provisioningv1.ConditionDPUsReady)
 		)
 
 		It("second DPUSet targeting the same DPUDevice should not create a DPU and should report pending status", func() {

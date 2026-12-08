@@ -101,6 +101,9 @@ func (r *DPUSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ c
 	// Defer a patch call to always patch the object when Reconcile exits.
 	defer func() {
 		logger.Info("Patching")
+		// DPUFlavorTemplateExists is reported for visibility, the DPUs already provisioned keep the
+		// DPUSet Ready.
+		conditions.SetSummary(dpuSet, conditions.ExcludeFromSummary(provisioningv1.ConditionDPUFlavorTemplateExists))
 		if err := patcher.Patch(ctx, dpuSet,
 			patch.WithFieldOwner(DPUSetControllerName),
 			patch.WithStatusObservedGeneration{},
@@ -113,14 +116,30 @@ func (r *DPUSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ c
 	conditions.EnsureConditions(dpuSet, provisioningv1.DPUSetConditions)
 
 	if !dpuSet.DeletionTimestamp.IsZero() {
-		return ctrl.Result{}, r.reconcileDelete(ctx, dpuSet)
+		remaining, err := r.reconcileDelete(ctx, dpuSet)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if remaining > 0 {
+			conditions.AddFalse(dpuSet, provisioningv1.ConditionDPUSetReconciled, conditions.ReasonAwaitingDeletion,
+				conditions.ConditionMessage(fmt.Sprintf("%d DPU(s) still exist", remaining)))
+		}
+		return ctrl.Result{}, nil
 	}
 
-	return r.Handle(ctx, dpuSet)
+	res, err := r.Handle(ctx, dpuSet)
+	if err != nil {
+		// DPUsReady may still hold the verdict on the previous spec. Report the failure, so Ready
+		// is not True for a spec whose DPUs were not checked.
+		conditions.AddFalse(dpuSet, provisioningv1.ConditionDPUSetReconciled, conditions.ReasonError,
+			conditions.ConditionMessage(fmt.Sprintf("Error occurred: %s", err.Error())))
+		return ctrl.Result{}, err
+	}
+	return res, nil
 }
 
 // validateDPUSet runs the pre-checks the controller requires before it manages DPUs for the
-// DPUSet, reporting the outcome on ConditionDPUSetReconciled. Every check here must be
+// DPUSet, reporting a failed check on ConditionDPUSetReconciled. Every check here must be
 // decidable from the DPUSet spec and the controller's own configuration, so that a failure
 // is user-actionable and cannot be resolved by retrying.
 //
@@ -141,11 +160,12 @@ func (r *DPUSetReconciler) validateDPUSet(dpuSet *provisioningv1.DPUSet) (dpuSet
 		return dpuSetSelectors{}, err
 	}
 
-	conditions.AddTrue(dpuSet, provisioningv1.ConditionDPUSetReconciled)
 	return selectors, nil
 }
 
-func (r *DPUSetReconciler) reconcileDelete(ctx context.Context, dpuSet *provisioningv1.DPUSet) error {
+// reconcileDelete deletes the DPUs of the DPUSet and returns how many of them still exist. The
+// DPUSet finalizer is removed once none is left.
+func (r *DPUSetReconciler) reconcileDelete(ctx context.Context, dpuSet *provisioningv1.DPUSet) (int, error) {
 	logger := log.FromContext(ctx)
 	logger.Info("Reconcile Delete DPUSet")
 
@@ -154,14 +174,14 @@ func (r *DPUSetReconciler) reconcileDelete(ctx context.Context, dpuSet *provisio
 		cutil.DPUSetNameLabel:      dpuSet.Name,
 		cutil.DPUSetNamespaceLabel: dpuSet.Namespace,
 	}); err != nil {
-		return fmt.Errorf("failed to list DPUs %w", err)
+		return 0, fmt.Errorf("failed to list DPUs %w", err)
 	}
 
 	// Processing logic:
 	// - Iterate over all DPUs.
 	// - If a DPU is already in deletion, log the event and skip it.
 	// - Otherwise, initiate deletion.
-	// - After the loop, check if any DPUs exist. If none remain, return an error to trigger exponential backoff.
+	// - After the loop, report the DPUs that still exist. The DPU watch triggers the next reconcile.
 	for _, dpu := range dpuList.Items {
 		if !dpu.DeletionTimestamp.IsZero() {
 			logger.Info("Waiting for DPU deletion", "DPU", dpu.Name)
@@ -170,28 +190,28 @@ func (r *DPUSetReconciler) reconcileDelete(ctx context.Context, dpuSet *provisio
 
 		if err := r.Delete(ctx, &dpu); err != nil {
 			logger.Error(err, "Failed to delete DPU", "DPU", dpu.Name)
-			return fmt.Errorf("failed to delete DPU %w", err)
+			return 0, fmt.Errorf("failed to delete DPU %w", err)
 		}
 
 		logger.Info("Delete DPU", "DPU", dpu.Name)
 	}
 	if len(dpuList.Items) > 0 {
-		return fmt.Errorf("not all DPUs are deleted")
+		return len(dpuList.Items), nil
 	}
 
 	// All owned DPUs are gone, so release this DPUSet's protection finalizer from
 	// any BlueFieldSoftware that still carries it.
 	if err := r.removeBlueFieldSoftwareFinalizer(ctx, dpuSet, nil); err != nil {
-		return err
+		return 0, err
 	}
 
 	if err := r.cleanupCollisionLabels(ctx, dpuSet); err != nil {
-		return fmt.Errorf("failed to clean up collision labels: %w", err)
+		return 0, fmt.Errorf("failed to clean up collision labels: %w", err)
 	}
 
 	controllerutil.RemoveFinalizer(dpuSet, provisioningv1.DPUSetFinalizer)
 
-	return nil
+	return 0, nil
 }
 
 // addBlueFieldSoftwareFinalizer places this DPUSet's protection finalizer on the
@@ -317,7 +337,8 @@ func (r *DPUSetReconciler) Handle(ctx context.Context, dpuSet *provisioningv1.DP
 	logger.Info(fmt.Sprintf("DPUSet %s/%s selected %d DPUDevices", dpuSet.Namespace, dpuSet.Name, len(dpuDeviceMap)))
 
 	if err := r.validateDPUClusterMetadata(dpuSet, dpuDeviceMap); err != nil {
-		conditions.AddFalse(dpuSet, conditions.TypeReady, conditions.ConditionReason("ClusterMetadataConflict"), conditions.ConditionMessage(err.Error()))
+		conditions.AddFalse(dpuSet, provisioningv1.ConditionDPUSetReconciled,
+			conditions.ConditionReason("ClusterMetadataConflict"), conditions.ConditionMessage(err.Error()))
 		r.Recorder.Eventf(dpuSet, corev1.EventTypeWarning, events.EventClusterMetadataConflictReason, "%v", err)
 		return ctrl.Result{}, nil
 	}
@@ -421,6 +442,9 @@ func (r *DPUSetReconciler) Handle(ctx context.Context, dpuSet *provisioningv1.DP
 		return ctrl.Result{}, fmt.Errorf("failed to update DPUSet status: %w", err)
 	}
 
+	// Set last, so a reconcile that keeps failing leaves the condition False and does not
+	// patch the status on every attempt.
+	conditions.AddTrue(dpuSet, provisioningv1.ConditionDPUSetReconciled)
 	return ctrl.Result{}, nil
 }
 
@@ -1037,7 +1061,7 @@ func (r *DPUSetReconciler) UpdateDPUSetStatus(ctx context.Context, dpuSet *provi
 	if dpusChanged {
 		// DPUs were just created, deleted, or updated - they won't be ready until they reconcile
 		// The DPU watch will trigger a new reconcile when they update their status
-		conditions.AddFalse(dpuSet, conditions.TypeReady, conditions.ReasonPending, "DPUs are being reconciled")
+		conditions.AddFalse(dpuSet, provisioningv1.ConditionDPUsReady, conditions.ReasonPending, "DPUs are being reconciled")
 		return nil
 	}
 
@@ -1066,14 +1090,14 @@ func (r *DPUSetReconciler) UpdateDPUSetStatus(ctx context.Context, dpuSet *provi
 
 	switch {
 	case dpuSetReady && dpusOwnedByOtherDPUSet == 0:
-		conditions.AddTrue(dpuSet, conditions.TypeReady)
+		conditions.AddTrue(dpuSet, provisioningv1.ConditionDPUsReady)
 	case dpusOwnedByOtherDPUSet > 0:
 		dpusOwnedMsg := fmt.Sprintf("%d/%d DPU(s) cannot be provisioned, owned by another DPUSet. To identify the conflicting DPUs, filter the DPUs by the label: %s",
 			dpusOwnedByOtherDPUSet, totalSelectedDPUs, cutil.GenerateDPUSetCollisionLabelKey(dpuSet.Name))
-		conditions.AddFalse(dpuSet, conditions.TypeReady, conditions.ReasonPending,
+		conditions.AddFalse(dpuSet, provisioningv1.ConditionDPUsReady, conditions.ReasonPending,
 			conditions.ConditionMessage(dpusOwnedMsg))
 	default:
-		conditions.AddFalse(dpuSet, conditions.TypeReady, conditions.ReasonPending, "Some DPUs are not ready")
+		conditions.AddFalse(dpuSet, provisioningv1.ConditionDPUsReady, conditions.ReasonPending, "Some DPUs are not ready")
 	}
 
 	return nil

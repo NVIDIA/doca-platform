@@ -469,6 +469,8 @@ func VerifyProvisioning(ctx context.Context, input *systemTestInput) {
 			"DPUSet should track all DPUs")
 		g.Expect(readyDPUs).To(Equal(provisioningExpected.TotalDPUs),
 			"All DPUs should be in Ready phase")
+		g.Expect(conditions.IsTrue(&dpuset, conditions.TypeReady)).To(BeTrue(),
+			"DPUSet Ready condition should be True for the current generation")
 	}).WithTimeout(2 * time.Minute).Should(Succeed())
 
 	By("Waiting for all system pods to be ready in DPU cluster")
@@ -879,14 +881,19 @@ func ValidateDPUSetNotReadyOnClusterMetadataConflict(ctx context.Context, input 
 	ddCur.Spec.Cluster.NodeAnnotations[conflictKey] = "from-dpudevice"
 	Expect(input.client.Patch(ctx, ddCur, ddPatch)).To(Succeed())
 
-	By("Waiting for the DPUSet Ready condition to become False with reason ClusterMetadataConflict")
+	By("Waiting for the DPUSet to report ClusterMetadataConflict and Ready to become False")
 	Eventually(func(g Gomega) {
 		cur := &provisioningv1.DPUSet{}
 		g.Expect(input.client.Get(ctx, client.ObjectKeyFromObject(dpusetCur), cur)).To(Succeed())
-		cond := meta.FindStatusCondition(cur.Status.Conditions, "Ready")
-		g.Expect(cond).NotTo(BeNil(), "DPUSet should have Ready condition")
-		g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
-		g.Expect(cond.Reason).To(Equal("ClusterMetadataConflict"))
+		prereqs := conditions.Get(cur, provisioningv1.ConditionDPUSetReconciled)
+		g.Expect(prereqs).NotTo(BeNil(), "DPUSet should have the prerequisites condition")
+		g.Expect(prereqs.Status).To(Equal(metav1.ConditionFalse))
+		g.Expect(prereqs.Reason).To(Equal("ClusterMetadataConflict"))
+		g.Expect(prereqs.ObservedGeneration).To(Equal(cur.Generation))
+		ready := conditions.Get(cur, conditions.TypeReady)
+		g.Expect(ready).NotTo(BeNil(), "DPUSet should have Ready condition")
+		g.Expect(ready.Status).To(Equal(metav1.ConditionFalse))
+		g.Expect(ready.ObservedGeneration).To(Equal(cur.Generation))
 	}).WithTimeout(timeout).WithPolling(time.Second).Should(Succeed())
 }
 

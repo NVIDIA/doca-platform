@@ -45,6 +45,9 @@ const (
 	// ConditionDPUSetReconciled is the condition type that indicates that the
 	// DPUSet is reconciled.
 	ConditionDPUSetReconciled conditions.ConditionType = "DPUSetPrereqsReconciled"
+	// ConditionDPUsReady is the condition type that indicates that the DPUs
+	// of the DPUSet are provisioned from its current template.
+	ConditionDPUsReady conditions.ConditionType = "DPUsReady"
 	// ConditionDPUFlavorTemplateExists indicates whether the
 	// DPUFlavorTemplate referenced by a template-mode DPUSet exists. It is
 	// only meaningful for template-mode DPUSets, so it is owned but NOT
@@ -57,6 +60,7 @@ var (
 	DPUSetConditions = []conditions.ConditionType{
 		conditions.TypeReady,
 		ConditionDPUSetReconciled,
+		ConditionDPUsReady,
 	}
 
 	DPUSetOwnedConditions = append(append([]conditions.ConditionType{}, DPUSetConditions...),
