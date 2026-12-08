@@ -270,16 +270,10 @@ spec:
                 brcx-r0swp0:
                   addresses:
                     - {{ .rail0_swp0_ip }}
-                  routes:
-                    - to: {{ .rail_network_swp0 }}
-                      via: {{ .rail0_swp0_gw }}
 
                 brcx-r0swp1:
                   addresses:
                     - {{ .rail0_swp1_ip }}
-                  routes:
-                    - to: {{ .rail_network_swp1 }}
-                      via: {{ .rail0_swp1_gw }}
 
         - path: /etc/mellanox/mlnx-bf.conf
           operation: override

@@ -166,13 +166,6 @@ export SOFTWARE_PLANE_ID_BIT_LENGTH=1
 ## RAIL_ID_BIT_LENGTH is the number of address bits identifying the rail within a software plane
 export RAIL_ID_BIT_LENGTH=3
 
-## RAIL_NETWORK_SWP0 is the prefix for the rail network over software plane 0
-## Example: 172.16.0.0/13
-export RAIL_NETWORK_SWP0=
-## RAIL_NETWORK_SWP1 is the prefix for the rail network over software plane 1
-## Example: 172.24.0.0/13
-export RAIL_NETWORK_SWP1=
-
 ## Serial number of DPUs. If you have more than 2 DPUs, you will need to parameterize the system accordingly and expose
 ## additional variables.
 ## All serial numbers must be in lowercase.
@@ -180,23 +173,15 @@ export RAIL_NETWORK_SWP1=
 export DPU1_SERIAL=
 ## Example: 172.16.0.2/31
 export DPU1_RAIL0_SWP0_IP=
-## Example: 172.16.0.3
-export DPU1_RAIL0_SWP0_GW=
 ## Example: 172.24.0.2/31
 export DPU1_RAIL0_SWP1_IP=
-## Example: 172.24.0.3
-export DPU1_RAIL0_SWP1_GW=
 
 ## Example: mt2614604ee5
 export DPU2_SERIAL=
 ## Example: 172.16.0.4/31
 export DPU2_RAIL0_SWP0_IP=
-## Example: 172.16.0.5
-export DPU2_RAIL0_SWP0_GW=
 ## Example: 172.24.0.4/31
 export DPU2_RAIL0_SWP1_IP=
-## Example: 172.24.0.5
-export DPU2_RAIL0_SWP1_GW=
 
 ```
 
@@ -671,16 +656,10 @@ spec:
                 brcx-r0swp0:
                   addresses:
                     - {{ .rail0_swp0_ip }}
-                  routes:
-                    - to: {{ .rail_network_swp0 }}
-                      via: {{ .rail0_swp0_gw }}
 
                 brcx-r0swp1:
                   addresses:
                     - {{ .rail0_swp1_ip }}
-                  routes:
-                    - to: {{ .rail_network_swp1 }}
-                      via: {{ .rail0_swp1_gw }}
 
         - path: /etc/mellanox/mlnx-bf.conf
           operation: override
@@ -734,11 +713,9 @@ kubectl -n dpf-operator-system patch dpudevice --type merge -p "{\"spec\": {\"ni
 
 # patch DPUDevices with E/W Network values
 kubectl -n dpf-operator-system patch dpudevice $DPU1_SERIAL \
-  --type=merge -p "{\"spec\":{\"values\":{\"rail0_swp0_ip\":\"$DPU1_RAIL0_SWP0_IP\",\"rail0_swp0_gw\":\"$DPU1_RAIL0_SWP0_GW\", \"rail_network_swp0\":\"$RAIL_NETWORK_SWP0\",
-  \"rail0_swp1_ip\":\"$DPU1_RAIL0_SWP1_IP\",\"rail0_swp1_gw\":\"$DPU1_RAIL0_SWP1_GW\",\"rail_network_swp1\":\"$RAIL_NETWORK_SWP1\"}}}"
+  --type=merge -p "{\"spec\":{\"values\":{\"rail0_swp0_ip\":\"$DPU1_RAIL0_SWP0_IP\",\"rail0_swp1_ip\":\"$DPU1_RAIL0_SWP1_IP\"}}}"
 kubectl -n dpf-operator-system patch dpudevice $DPU2_SERIAL \
-  --type=merge -p "{\"spec\":{\"values\":{\"rail0_swp0_ip\":\"$DPU2_RAIL0_SWP0_IP\",\"rail0_swp0_gw\":\"$DPU2_RAIL0_SWP0_GW\", \"rail_network_swp0\":\"$RAIL_NETWORK_SWP0\",
-  \"rail0_swp1_ip\":\"$DPU2_RAIL0_SWP1_IP\",\"rail0_swp1_gw\":\"$DPU2_RAIL0_SWP1_GW\",\"rail_network_swp1\":\"$RAIL_NETWORK_SWP1\"}}}"
+  --type=merge -p "{\"spec\":{\"values\":{\"rail0_swp0_ip\":\"$DPU2_RAIL0_SWP0_IP\",\"rail0_swp1_ip\":\"$DPU2_RAIL0_SWP1_IP\"}}}"
 ```
 
 > [!NOTE]

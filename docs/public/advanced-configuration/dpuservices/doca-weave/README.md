@@ -62,6 +62,8 @@ The flow controller expects these bridges to already exist on each DPU (names co
 |------------------|--------------|------|
 | `br-underlay-n0`, `br-underlay-n1` | `underlayInterface` | Underlay fabric egress, carries the address used for VXLAN encapsulation (a `/31` on an IPv4 underlay) |
 
+The underlay gateway is derived from the address on each `underlayInterface`, there is nothing to configure. On IPv4 it is the other address of the `/31`, on IPv6 it is `::2` of the `/64` whose local address is `::1`, following the Spectrum-X RA 3.1 underlay layout, any other prefix length is rejected. `weave-flow-controller` resolves the gateway MAC with a neighbor probe, so the ToR must answer ARP or neighbor discovery for that address and no routes are needed on the underlay interfaces.
+
 ### Bridges created by Weave
 
 DOCA Weave creates per-NIC bridges according to the list you provide in `underlayConfigMapData` (`dhcpBridgeName`, `dropBridgeName`).
@@ -117,12 +119,9 @@ Set these on the `weave-flow-controller` `DPUService` / `DPUServiceConfiguration
 | `UNDERLAY_CONFIG_FILE` | `/var/lib/dpf/weave/flow-controller/underlay-config.yaml` | Underlay YAML configuration file. |
 | `RECONCILE_INTERVAL` | `2m` | Interval between reconciliation attempts for failed items. |
 | `GATEWAY_RESOLVE_INTERVAL` | `30s` | Interval between attempts to resolve underlay-interface gateways. |
-| `ENABLE_SRC_BASED_ROUTE` | `false` | Enables copying kernel routes into OVS for source-based routing. |
 | `ENABLE_OVS_METRICS` | `false` | Enables registration of labeled OVS flow metrics. |
 | `DHCP_AUTH_TOKEN_FILE` | `/var/run/dpf/weave/grpc/weave-dhcp-agent.token` | Authentication token file used to connect to `weave-dhcp-agent`. |
 | `UNDERLAY_IP_FAMILY` | `auto` | Underlay address family: `auto`, `ipv4`, or `ipv6`. `auto` discovers it from the underlay bridge addresses, prefers IPv6 when both families are available (see [Address family](#address-family)). |
-
-When `ENABLE_SRC_BASED_ROUTE` is true, the flow controller mirrors selected kernel routes into OVS, for both address families. It copies main-table routes that have a destination prefix and a non-zero gateway. For policy routing, use `ip rule` entries in `from <source> lookup <table>` form and define the routes in that table so they can sync to OVS route rules. Routes with no destination, on-link routes without a gateway, and rules in other forms are not mirrored.
 
 ### weave-dhcp-agent
 

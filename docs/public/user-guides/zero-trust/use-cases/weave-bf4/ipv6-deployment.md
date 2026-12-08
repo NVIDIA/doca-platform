@@ -67,35 +67,21 @@ export OVERLAY_NETWORK_PREFIX_LENGTH=24
 export SOFTWARE_PLANE_ID_BIT_LENGTH=8
 export RAIL_ID_BIT_LENGTH=8
 
-## RAIL_NETWORK_SWP0 is the prefix for the rail network over software plane 0
-## Example: fd02:0::/32
-export RAIL_NETWORK_SWP0=
-## RAIL_NETWORK_SWP1 is the prefix for the rail network over software plane 1
-## Example: fd02:1::/32
-export RAIL_NETWORK_SWP1=
-
 ## DPU 1, su-id 01 host-id 14
 ## Example: fd02:0:0:114::1/64
 export DPU1_RAIL0_SWP0_IP=
-## Example: fd02:0:0:114::2
-export DPU1_RAIL0_SWP0_GW=
 ## Example: fd02:1:0:114::1/64
 export DPU1_RAIL0_SWP1_IP=
-## Example: fd02:1:0:114::2
-export DPU1_RAIL0_SWP1_GW=
 
 ## DPU 2, su-id 01 host-id 15
 ## Example: fd02:0:0:115::1/64
 export DPU2_RAIL0_SWP0_IP=
-## Example: fd02:0:0:115::2
-export DPU2_RAIL0_SWP0_GW=
 ## Example: fd02:1:0:115::1/64
 export DPU2_RAIL0_SWP1_IP=
-## Example: fd02:1:0:115::2
-export DPU2_RAIL0_SWP1_GW=
 ```
 
-Each underlay interface takes `::1` of its own `/64` and routes its software plane prefix via `::2`, the ToR peer on that rail.
+Each underlay interface takes `::1` of its own `/64`, the ToR peer on that rail is `::2`. Weave derives the underlay
+gateway from that layout.
 
 > [!NOTE]
 > The `weave-flow-controller` chart exposes an `UNDERLAY_IP_FAMILY` environment variable. It defaults to `auto`,
@@ -136,16 +122,10 @@ network:
     brcx-r0swp0:
       addresses:
         - fd02:0:0:114::1/64
-      routes:
-        - to: fd02:0::/32
-          via: fd02:0:0:114::2
 
     brcx-r0swp1:
       addresses:
         - fd02:1:0:114::1/64
-      routes:
-        - to: fd02:1::/32
-          via: fd02:1:0:114::2
 ```
 
 ## Configure network isolation for E/W NICs and send traffic

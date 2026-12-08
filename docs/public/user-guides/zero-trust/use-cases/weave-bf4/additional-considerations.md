@@ -47,36 +47,6 @@ For each E/W NIC (Rail) we expect to have two DPUServiceInterfaces of type patch
 For each E/W NIC (Rail) we expect to have a `switch` in the chain connecting the pair of
 DPUServiceInterfaces described above.
 
-## Kernel routes for multi-rail underlay
-
-On multi-rail nodes, underlay IPv4 alone is not always enough: you usually install kernel routes on each `underlayInterface` so fabric traffic leaves through the right ToR peer (the `/31` gateway on that rail). Install one route per rail toward the cluster underlay aggregate. How you install routes (Netplan, `systemd-networkd`, `ip route`, or your image's network role) is cluster-specific. The examples below use `brcx-r0` / `brcx-r1`.
-
-Illustrative addressing:
-
-| Rail | Address on DPU | Device | ToR peer (gateway) |
-|------|----------------|--------|-------------------|
-| rail0 | `172.16.0.40/31` | `brcx-r0` | `172.16.0.41` |
-| rail1 | `172.17.0.40/31` | `brcx-r1` | `172.17.0.41` |
-
-### Rail routes
-
-Each rail gets a route to the cluster underlay aggregate (`172.16.0.0/12` in this guide) via that rail's ToR peer. Example Netplan-style routes (one block per interface):
-
-```yaml
-# brcx-r0 (rail0)
-routes:
-  - to: 172.16.0.0/12
-    via: 172.16.0.41
-# brcx-r1 (rail1)
-routes:
-  - to: 172.16.0.0/12
-    via: 172.17.0.41
-```
-
-Replace `172.16.0.0/12` with the prefix your network design requires.
-
-The Weave service (`weave-flow-controller`) also programs source-based routing in OVS so underlay traffic for each rail is sent out that rail's NIC, keeping egress aligned with the source address on that interface. Behavior is gated by the `ENABLE_SRC_BASED_ROUTE` environment variable on the `weave-flow-controller` (default `false`).
-
 ## Host DHCP clients for overlay
 
 Host overlay interfaces attached to a Weave virtual network obtain overlay IPv4 addresses and overlay routes from the Weave
