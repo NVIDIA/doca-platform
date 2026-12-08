@@ -43,6 +43,9 @@ const (
 	ConditionCreated  ConditionType = "Created"
 	ConditionReady    ConditionType = "Ready"
 	ConditionUpgraded ConditionType = "Upgraded"
+	// ConditionControlPlaneReady indicates the API server of the cluster
+	// answers the health check of the provisioning controller.
+	ConditionControlPlaneReady ConditionType = "ControlPlaneReady"
 	// ConditionKeepalivedReady indicates the keepalived instances of the
 	// cluster control-plane are deployed.
 	ConditionKeepalivedReady ConditionType = "KeepalivedReady"
@@ -69,6 +72,13 @@ const (
 )
 
 var (
+	// DPUClusterConditions are seeded on every DPUCluster by the provisioning
+	// controller, which is authoritative for them.
+	DPUClusterConditions = []conditions.ConditionType{
+		conditions.TypeReady,
+		conditions.ConditionType(ConditionControlPlaneReady),
+	}
+
 	// DPUClusterManagerConditions are seeded on every DPUCluster by the
 	// cluster manager.
 	DPUClusterManagerConditions = []conditions.ConditionType{

@@ -25,9 +25,10 @@ import (
 	"github.com/nvidia/doca-platform/internal/provisioning/controllers/allocator"
 	cutil "github.com/nvidia/doca-platform/internal/provisioning/controllers/util"
 	"github.com/nvidia/doca-platform/internal/utils/tracing"
+	"github.com/nvidia/doca-platform/pkg/conditions"
 
+	"github.com/fluxcd/pkg/runtime/patch"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -45,6 +46,26 @@ import (
 
 // DPUClusterControllerName is the controllers name that will be used when reporting events
 const DPUClusterControllerName = "dpucluster"
+
+// reasonHealthCheckFailed is the reason of ControlPlaneReady when the API server of the cluster
+// does not answer.
+const reasonHealthCheckFailed conditions.ConditionReason = "HealthCheckFailed"
+
+var (
+	// excludedFromSummary keeps the rotation conditions out of Ready. Their healthy steady state is
+	// False.
+	excludedFromSummary = conditions.ExcludeFromSummary(
+		conditions.ConditionType(provisioningv1.ConditionEtcdEncryptionRotationInProgress),
+		conditions.ConditionType(provisioningv1.ConditionEtcdEncryptionRotationBlocked),
+	)
+
+	patchOptions = []patch.Option{
+		patch.WithFieldOwner(DPUClusterControllerName),
+		patch.WithOwnedConditions{
+			Conditions: conditions.TypesAsStrings(provisioningv1.DPUClusterConditions),
+		},
+	}
+)
 
 // DPUClusterReconciler reconciles a DPUCluster object
 type DPUClusterReconciler struct {
@@ -75,9 +96,35 @@ func (r *DPUClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	defer endSpan(&reterr)
 
 	if !dc.DeletionTimestamp.IsZero() {
+		controlPlaneReady := conditions.Get(dc, conditions.ConditionType(provisioningv1.ConditionControlPlaneReady))
+		if controlPlaneReady == nil || controlPlaneReady.Reason != string(conditions.ReasonAwaitingDeletion) {
+			// The allocator learns about the deletion before the status is patched, so no DPU is
+			// assigned to this cluster while the patch and the next reconcile are on their way.
+			if controllerutil.ContainsFinalizer(dc, provisioningv1.FinalizerInternalCleanUp) {
+				r.Allocator.SaveCluster(dc)
+			}
+			// Patched here and not in a defer: removing the last finalizer deletes the object.
+			patcher := patch.NewSerialPatcher(dc, r.Client)
+			conditions.AddFalse(dc, conditions.ConditionType(provisioningv1.ConditionControlPlaneReady),
+				conditions.ReasonAwaitingDeletion, "DPUCluster is being deleted")
+			conditions.SetSummary(dc, excludedFromSummary)
+			if err := patcher.Patch(ctx, dc, patchOptions...); err != nil {
+				return ctrl.Result{}, fmt.Errorf("failed to patch DPUCluster %w", err)
+			}
+			// The patch changes the resourceVersion. The event it produces reconciles the deletion
+			// with a fresh object.
+			return ctrl.Result{}, nil
+		}
+		// The cluster manager holds its own finalizer. Nothing is left to do here once this
+		// controller's finalizer is removed.
+		if !controllerutil.ContainsFinalizer(dc, provisioningv1.FinalizerInternalCleanUp) {
+			return ctrl.Result{}, nil
+		}
 		return ctrl.Result{}, r.reconcileDelete(ctx, dc)
 	}
 
+	// The finalizer is written with Update on purpose: the cluster manager adds its own finalizer
+	// to the same object, and a patch would replace the whole list.
 	if !controllerutil.ContainsFinalizer(dc, provisioningv1.FinalizerInternalCleanUp) {
 		logger.Info(fmt.Sprintf("add finalizer %s", provisioningv1.FinalizerInternalCleanUp))
 		controllerutil.AddFinalizer(dc, provisioningv1.FinalizerInternalCleanUp)
@@ -85,15 +132,22 @@ func (r *DPUClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 			return ctrl.Result{}, fmt.Errorf("failed to add finalizer %w", err)
 		}
 	}
+
+	patcher := patch.NewSerialPatcher(dc, r.Client)
+	defer func() {
+		conditions.SetSummary(dc, excludedFromSummary)
+		if err := patcher.Patch(ctx, dc, patchOptions...); err != nil {
+			reterr = kerrors.NewAggregate([]error{reterr, err})
+		}
+	}()
+	conditions.EnsureConditions(dc, provisioningv1.DPUClusterConditions)
+
 	r.Allocator.SaveCluster(dc)
 	dc.Status.NodesCount = r.Allocator.GetDPUsCount(dc)
 	logger.V(3).Info(fmt.Sprintf("NodesCount: %d", dc.Status.NodesCount))
 
 	if dc.Status.Phase == provisioningv1.PhasePending {
 		dc.Status.Phase = provisioningv1.PhaseCreating
-		if err := r.Client.Status().Update(ctx, dc); err != nil {
-			return ctrl.Result{}, fmt.Errorf("failed to set Creating phase %w", err)
-		}
 		logger.Info("Start creating cluster")
 		return ctrl.Result{}, nil
 	}
@@ -127,17 +181,18 @@ func (r *DPUClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		}
 
 		if healthCheckErr != nil {
-			cond := cutil.NewCondition(string(provisioningv1.ConditionReady), healthCheckErr, "HealthCheckFailed", "")
-			meta.SetStatusCondition(&dc.Status.Conditions, *cond)
+			conditions.AddFalse(dc, conditions.ConditionType(provisioningv1.ConditionControlPlaneReady),
+				reasonHealthCheckFailed, conditions.ConditionMessage(healthCheckErr.Error()))
 			dc.Status.Phase = provisioningv1.PhaseNotReady
 			errList = append(errList, fmt.Errorf("%s, err: %v", healthCheckMsg, healthCheckErr))
 		} else {
 			logger.Info("Cluster is Ready")
-			cond := cutil.NewCondition(string(provisioningv1.ConditionReady), nil, "HealthCheckPassed", "")
-			meta.SetStatusCondition(&dc.Status.Conditions, *cond)
+			conditions.AddTrue(dc, conditions.ConditionType(provisioningv1.ConditionControlPlaneReady))
 			dc.Status.Phase = provisioningv1.PhaseReady
 		}
 	} else {
+		conditions.AddUnknown(dc, conditions.ConditionType(provisioningv1.ConditionControlPlaneReady),
+			conditions.ReasonPending, "Waiting for the cluster manager conditions")
 		switch dc.Status.Phase {
 		case provisioningv1.PhaseReady, provisioningv1.PhaseNotReady:
 			logger.Info("Cluster is not Ready")
@@ -145,16 +200,13 @@ func (r *DPUClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		default: // no-op
 		}
 	}
-	if err := r.Client.Status().Update(ctx, dc); err != nil {
-		errList = append(errList, fmt.Errorf("failed to update status, err: %v", err))
-		return ctrl.Result{}, kerrors.NewAggregate(errList)
-	}
 	return ctrl.Result{}, kerrors.NewAggregate(errList)
 }
 
 func isDPUClusterReadinessAggregationIgnoredCondition(conditionType provisioningv1.ConditionType) bool {
 	switch conditionType {
-	case provisioningv1.ConditionReady:
+	case provisioningv1.ConditionReady, provisioningv1.ConditionControlPlaneReady:
+		// Written by this controller from the conditions it aggregates here.
 		return true
 	case provisioningv1.ConditionEtcdEncryptionRotationInProgress,
 		provisioningv1.ConditionEtcdEncryptionRotationBlocked:

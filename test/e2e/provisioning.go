@@ -262,6 +262,7 @@ func CreateProvisioningDPUCluster(ctx context.Context, input *systemTestInput) {
 			"DPUCluster %s Phase: %s", cluster.Name, cluster.Status.Phase)
 		g.Expect(cluster.Status.Phase).To(Equal(provisioningv1.PhaseReady),
 			"DPU cluster should reach Ready phase")
+		expectDPUClusterReadyCondition(g, &cluster)
 	}).WithTimeout(5 * time.Minute).WithPolling(time.Second).Should(Succeed())
 
 	By("Creating DPU cluster client connection")

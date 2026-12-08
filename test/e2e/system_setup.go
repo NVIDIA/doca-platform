@@ -657,6 +657,14 @@ func DeployDPFSystemComponents(ctx context.Context, input DeployDPFSystemCompone
 	VerifyDPFOperatorConfigReady(ctx, testClient, 15*time.Minute)
 }
 
+// expectDPUClusterReadyCondition checks that the DPUCluster has a True Ready condition. Only the
+// status is checked: the upgrade jobs install a release that writes Ready without a generation.
+func expectDPUClusterReadyCondition(g Gomega, dpuCluster *provisioningv1.DPUCluster) {
+	readyCondition := conditions.Get(dpuCluster, conditions.ConditionType(provisioningv1.ConditionReady))
+	g.Expect(readyCondition).ToNot(BeNil(), "DPUCluster %s should have a Ready condition", client.ObjectKeyFromObject(dpuCluster))
+	g.Expect(readyCondition.Status).To(Equal(metav1.ConditionTrue), "DPUCluster %s Ready condition should be True", client.ObjectKeyFromObject(dpuCluster))
+}
+
 // WaitForExistingDPUClustersReady waits for each DPUCluster referenced by the
 // e2e config to already exist and report Ready, without creating or mutating
 // them. Used by OCP reuse mode where the DPUClusters are provisioned out of
@@ -711,6 +719,7 @@ func ProvisionDPUClusters(ctx context.Context, input ProvisionDPUClustersInput) 
 		for _, dpuCluster := range input.dpuClusters {
 			g.Expect(input.client.Get(ctx, client.ObjectKeyFromObject(dpuCluster), dpuCluster)).To(Succeed())
 			g.Expect(dpuCluster.Status.Phase).Should(Equal(provisioningv1.PhaseReady))
+			expectDPUClusterReadyCondition(g, dpuCluster)
 			if input.expectedKubernetesVersion != "" {
 				g.Expect(dpuCluster.Status.Version).Should(Equal(input.expectedKubernetesVersion))
 			} else {
