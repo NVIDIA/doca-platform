@@ -21,6 +21,7 @@ post_bmc_components_update() {
 
 bfb_modify_os()
 {
+    dpf_disable_default_ovs_bridges || return 1
 {{- range .CloudInitFiles}}
 cat << \EOF > {{.Path}}
 {{.Content | trimSuffix "\n"}}
@@ -49,4 +50,22 @@ sed -i \
     "$grub_file"
 chroot /mnt env PATH="$CHROOT_PATH" /usr/sbin/update-grub
 {{end -}}
+}
+
+# Update the target OS before mlnx_bf_configure creates bridges on first boot.
+# Cloud-init write_files runs too late.
+dpf_disable_default_ovs_bridges()
+{
+    if [ "${CREATE_OVS_BRIDGES:-}" = "no" ]; then
+        local ovs_conf=/mnt/etc/mellanox/mlnx-ovs.conf
+        mkdir -p /mnt/etc/mellanox || return 1
+        if [ ! -s "$ovs_conf" ]; then
+            printf '%s\n' 'CREATE_OVS_BRIDGES="no"' > "$ovs_conf" || return 1
+        elif grep -q '^[[:space:]]*CREATE_OVS_BRIDGES=' "$ovs_conf"; then
+            sed -i -E 's/^[[:space:]]*CREATE_OVS_BRIDGES=.*/CREATE_OVS_BRIDGES="no"/' "$ovs_conf" || return 1
+        else
+            sed -i '$a\
+CREATE_OVS_BRIDGES="no"' "$ovs_conf" || return 1
+        fi
+    fi
 }
