@@ -361,10 +361,14 @@ The `bfcfgParameters` field accepts a list of `KEY=VALUE` strings that are writt
 | `UPDATE_ATF_UEFI` | Update ATF/UEFI firmware during provisioning (`yes`/`no`) |
 | `UPDATE_DPU_OS` | Update the DPU operating system (`yes`/`no`) |
 | `WITH_NIC_FW_UPDATE` | Update NIC firmware during provisioning (`yes`/`no`) |
+| `CREATE_OVS_BRIDGES` | Set to `no` to disable the BFB's default OVS bridges before first boot. The default DPF BF3 `bf.cfg` template applies this setting to `/etc/mellanox/mlnx-ovs.conf` during installation. |
 | `ubuntu_PASSWORD` | Password hash for the `ubuntu` admin account on the DPU. **If not set, DPF defaults to the well-known `ubuntu:ubuntu` credentials.** It is strongly recommended to set this to a unique hashed password for every deployment |
 
 > [!NOTE]
 > `ubuntu_PASSWORD` is filtered out of the generated `bf.cfg` and applied via cloud-init instead; all other parameters are written directly into the `bf.cfg` file.
+
+If the flavor also overrides `/etc/mellanox/mlnx-ovs.conf` through `configFiles`, retain
+`CREATE_OVS_BRIDGES="no"` in that override to keep the bridges disabled on later boots.
 
 To generate a SHA-512 password hash:
 

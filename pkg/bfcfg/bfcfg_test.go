@@ -20,8 +20,10 @@ import (
 	"bytes"
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"testing"
 	"text/template"
 
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
@@ -39,6 +41,94 @@ import (
 
 func skipFirstEmptyLine(s string) string {
 	return strings.TrimPrefix(s, "\n")
+}
+
+// TestDisableDefaultOVSBridgesBeforeBoot checks that the generated installer hook
+// disables default OVS bridges only when requested and preserves other settings.
+func TestDisableDefaultOVSBridgesBeforeBoot(t *testing.T) {
+	const (
+		ovsPath  = "/etc/mellanox/mlnx-ovs.conf"
+		enabled  = "CREATE_OVS_BRIDGES=\"yes\"\nOVS_DOCA=\"yes\"\n"
+		disabled = "CREATE_OVS_BRIDGES=\"no\"\nOVS_DOCA=\"yes\"\n"
+	)
+	tests := []struct {
+		name    string
+		setting string
+		initial string
+		want    string
+		missing bool
+	}{
+		{
+			name:    "unset leaves BFB defaults unchanged",
+			initial: enabled,
+			want:    enabled,
+		},
+		{
+			name:    "yes leaves BFB defaults unchanged",
+			setting: "yes",
+			initial: disabled,
+			want:    disabled,
+		},
+		{
+			name:    "no disables creation and preserves other settings",
+			setting: "no",
+			initial: enabled,
+			want:    disabled,
+		},
+		{
+			name:    "no adds missing assignment without a trailing newline",
+			setting: "no",
+			initial: "OVS_DOCA=\"yes\"",
+			want:    "OVS_DOCA=\"yes\"\nCREATE_OVS_BRIDGES=\"no\"\n",
+		},
+		{
+			name:    "no adds missing assignment with a trailing newline",
+			setting: "no",
+			initial: "# Keep DOCA enabled.\nOVS_DOCA=\"yes\"\n",
+			want:    "# Keep DOCA enabled.\nOVS_DOCA=\"yes\"\nCREATE_OVS_BRIDGES=\"no\"\n",
+		},
+		{
+			name:    "no writes empty file",
+			setting: "no",
+			want:    "CREATE_OVS_BRIDGES=\"no\"\n",
+		},
+		{
+			name:    "no writes missing file",
+			setting: "no",
+			want:    "CREATE_OVS_BRIDGES=\"no\"\n",
+			missing: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			root := t.TempDir()
+			target := filepath.Join(root, ovsPath)
+			for _, path := range []string{cloudinit.DPFCfgPath, cloudinit.UserDataPath} {
+				g.Expect(os.MkdirAll(filepath.Dir(filepath.Join(root, path)), 0755)).To(Succeed())
+			}
+			if !tt.missing {
+				g.Expect(os.MkdirAll(filepath.Dir(target), 0755)).To(Succeed())
+				g.Expect(os.WriteFile(target, []byte(tt.initial), 0644)).To(Succeed())
+			}
+			flavor := &provisioningv1.DPUFlavor{}
+			if tt.setting != "" {
+				flavor.Spec.BFCfgParameters = []string{"CREATE_OVS_BRIDGES=" + tt.setting}
+			}
+			// Exercise the generated installer hook against a fake target OS.
+			// OOB/Redfish skips the unrelated TMFIFO and GRUB changes.
+			cfg, err := generateDefault(flavor, cloudinit.Params{OOBNetwork: true, RedfishInterface: true})
+			g.Expect(err).NotTo(HaveOccurred())
+			script := "IFS=''\n" + strings.ReplaceAll(string(cfg), "/mnt/", "${TEST_TARGET}/")
+			cmd := exec.Command("bash", "-ec", script+"\nbfb_modify_os\nbfb_modify_os\n")
+			cmd.Env = append(cmd.Environ(), "TEST_TARGET="+root, "CREATE_OVS_BRIDGES=")
+			out, err := cmd.CombinedOutput()
+			g.Expect(err).NotTo(HaveOccurred(), "%s", out)
+			data, err := os.ReadFile(target)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(string(data)).To(Equal(tt.want))
+		})
+	}
 }
 
 // CloudConfig represents the structure of the cloud-init configuration YAML.
@@ -79,6 +169,26 @@ type WriteFile struct {
 }
 
 const (
+	expectedOVSBridgeFunction = `
+# Update the target OS before mlnx_bf_configure creates bridges on first boot.
+# Cloud-init write_files runs too late.
+dpf_disable_default_ovs_bridges()
+{
+    if [ "${CREATE_OVS_BRIDGES:-}" = "no" ]; then
+        local ovs_conf=/mnt/etc/mellanox/mlnx-ovs.conf
+        mkdir -p /mnt/etc/mellanox || return 1
+        if [ ! -s "$ovs_conf" ]; then
+            printf '%s\n' 'CREATE_OVS_BRIDGES="no"' > "$ovs_conf" || return 1
+        elif grep -q '^[[:space:]]*CREATE_OVS_BRIDGES=' "$ovs_conf"; then
+            sed -i -E 's/^[[:space:]]*CREATE_OVS_BRIDGES=.*/CREATE_OVS_BRIDGES="no"/' "$ovs_conf" || return 1
+        else
+            sed -i '$a\
+CREATE_OVS_BRIDGES="no"' "$ovs_conf" || return 1
+        fi
+    fi
+}
+`
+
 	testDPUFlavorYAML = `
 apiVersion: provisioning.dpu.nvidia.com/v1alpha1
 kind: DPUFlavor
@@ -191,6 +301,7 @@ post_bmc_components_update() {
 
 bfb_modify_os()
 {
+    dpf_disable_default_ovs_bridges || return 1
 cat << \EOF > /mnt/etc/cloud/cloud.cfg.d/dpf.cfg
 network:
   config: disabled
@@ -373,7 +484,7 @@ sed -i \
 chroot /mnt env PATH="$CHROOT_PATH" /usr/sbin/update-grub
 {{end -}}
 }
-`
+` + expectedOVSBridgeFunction
 
 			It("should produce identical bf.cfg via default and custom template paths (Zero Trust)", func() {
 				flavor := &provisioningv1.DPUFlavor{}
@@ -667,6 +778,7 @@ post_bmc_components_update() {
 
 bfb_modify_os()
 {
+    dpf_disable_default_ovs_bridges || return 1
 cat << \EOF > /mnt/etc/file1
 content1
 EOF
@@ -680,7 +792,7 @@ cat << \EOF > /mnt/etc/file3
 no-trailing-newline
 EOF
 }
-`)))
+` + expectedOVSBridgeFunction)))
 			})
 
 			It("gNOI mode: tmfifo network, no kubeconfig", func() {

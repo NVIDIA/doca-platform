@@ -29,6 +29,29 @@ Management---|--OOB---|  br-dpu |--ensXf0vf0--|--|--pf0vf0     |
 > for the communication channel between the host and the DPU (`br-comm-ch`) is created on the high-speed
 > interface. If the high-speed ports are not connected, the DPU will fail to join the DPUCluster.
 
+## Known issue: Layer 2 loop during BlueField-3 provisioning
+
+On some BlueField-3 (BF3) BFBs, the default Open vSwitch bridges (`ovsbr1` and `ovsbr2`) can be created
+before cloud-init applies `/etc/mellanox/mlnx-ovs.conf`. In Host Trusted deployments, if management
+traffic is forwarded onto a high-speed port, a broadcast storm can occur **only if the high-speed
+path can return those frames at Layer 2 to the same management broadcast domain**. A routed path
+without a Layer 2 return path cannot close this loop.
+
+To prevent the stock bridges from being created, disable them at BFB installation time:
+
+* With a DPF release that supports the installer setting, add `CREATE_OVS_BRIDGES=no` to
+  `spec.bfcfgParameters` on the BF3 `DPUFlavor` and use the default `bf.cfg` template.
+* With an older DPF release that supports custom `bf.cfg` templates, start from the default
+  template for that release. Update its existing `bfb_modify_os()` hook to set
+  `CREATE_OVS_BRIDGES="no"` in `/mnt/etc/mellanox/mlnx-ovs.conf`. Replace the existing assignment
+  or append it if absent, leaving other settings unchanged. The hook runs during installation,
+  when `/mnt` is the target OS root.
+
+If the `DPUFlavor` also overrides `/etc/mellanox/mlnx-ovs.conf` through `configFiles`, keep
+`CREATE_OVS_BRIDGES="no"` in that override for subsequent boots. A cloud-init override or
+deleting the bridges when the DPU agent starts does not prevent their initial creation.
+The installer setting does not protect against loops introduced by later network configuration.
+
 ## Example Solution - Set Up The Bridge Using Netplan 
 Utilize  [Netplan](https://netplan.readthedocs.io/en/stable/) to configure the necessary network interfaces. Netplan configuration files are executed at boot time before the kubelet process.
 
