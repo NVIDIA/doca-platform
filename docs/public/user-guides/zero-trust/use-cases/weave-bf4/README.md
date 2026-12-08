@@ -718,12 +718,6 @@ kubectl -n dpf-operator-system patch dpudevice $DPU2_SERIAL \
   --type=merge -p "{\"spec\":{\"values\":{\"rail0_swp0_ip\":\"$DPU2_RAIL0_SWP0_IP\",\"rail0_swp1_ip\":\"$DPU2_RAIL0_SWP1_IP\"}}}"
 ```
 
-> [!NOTE]
-> When allocating `/31` subnets for each of the underlay bridges from the overall subnet (`/12`),
-> avoid allocating the first `/31` subnet. Certain dhcp clients, such as `systemd-networkd`, will
-> not handle additional routes for the `/12` subnet properly.
-> Example: For `172.16.0.0/12` do not allocate `172.16.0.0/31` to any of the DPU underlay bridges.
-
 ### 5. XPlane Weave Deployment
 
 #### Deploy DPU cluster components using DPUDeployment

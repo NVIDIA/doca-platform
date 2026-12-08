@@ -8,9 +8,6 @@ interfaces obtain an overlay IPv4 address and overlay routes from the Weave DHCP
 This guidance is **IPv4 DHCP only**. IPv6 overlay prefixes are advertised with Router Advertisement Route Information
 Options, not DHCP option 121.
 
-A related but different `/31` constraint applies to **DPU underlay** addressing. See
-[Populate DPUDevices with E/W Network values](README.md#4-populate-dpudevices-with-ew-network-values).
-
 [[_TOC_]]
 
 ## What Weave DHCP advertises
