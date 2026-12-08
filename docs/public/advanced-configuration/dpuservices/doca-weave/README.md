@@ -38,19 +38,19 @@ The family is discovered rather than configured. `UNDERLAY_IP_FAMILY` on `weave-
 |-|------|------|
 | `VirtualNetwork` subnet | `subnetIpv4`, `--subnet-v4` | `subnetIpv6`, `--subnet-v6` |
 | Host overlay address | leased by `weave-dhcp-agent`, reported in `status.hostIpv4` | depends on `ipv6AssignmentMode`, see below |
-| Host overlay routes | DHCP option 121 | RA Route Information Options |
+| Host overlay routes | DHCP option 121 | on-link prefix (PIO) and default gateway, both from the RA |
 
 `overlayNetworkPrefixLength`, `softwarePlaneIDBitLength` and `railIDBitLength` describe the same address layout in both families. Their values differ because the address widths do.
 
-On IPv6, `underlayConfigMapData.ipv6AssignmentMode` decides how host PFs get their overlay address. It defaults to `slaac` when unset and has no effect on an IPv4 deployment.
+On IPv6, `underlayConfigMapData.ipv6AssignmentMode` decides how the host netdevs get their overlay address. It defaults to `slaac` when unset and has no effect on an IPv4 deployment.
 
 | | `slaac` | `dhcpv6` |
 |-|---------|----------|
 | Host overlay address | autoconfigured from the Router Advertisement prefix | leased by `weave-dhcp-agent` |
 | Attachment status | no address, read it from the host | the leased address in `status.hostIpv6` |
-| Host PF configuration | accept RAs | accept RAs and run a DHCPv6 client |
+| Host netdev configuration | accept RAs | accept RAs and run a DHCPv6 client |
 
-Overlay routes come from RA Route Information Options in both modes, DHCPv6 carries no route option, so host PFs must always accept RAs.
+The on-link prefix (PIO) and default gateway come from the RA in both modes, DHCPv6 carries neither, so the host netdevs must always accept RAs.
 
 The examples on this page use IPv4.
 
@@ -125,7 +125,7 @@ Set these on the `weave-flow-controller` `DPUService` / `DPUServiceConfiguration
 
 ### weave-dhcp-agent
 
-Serves overlay DHCP on bridges such as `br-dhcp-n0` and `br-dhcp-n1`, aligned with `dhcpBridgeName` and `overlayDHCPInterface` in the flow-controller configuration. When `dhcpNetworks.createNADs` is true, the chart creates Multus NetworkAttachmentDefinitions. On an IPv6 overlay the agent only leases addresses under `ipv6AssignmentMode: dhcpv6`, SLAAC bypasses it (see [Address family](#address-family)).
+Serves overlay DHCP on bridges such as `br-dhcp-n0` and `br-dhcp-n1`, aligned with `dhcpBridgeName` and `overlayDHCPInterface` in the flow-controller configuration. When `dhcpNetworks.createNADs` is true, the chart creates Multus NetworkAttachmentDefinitions. On an IPv6 overlay the agent sends the Router Advertisements in both modes and only leases addresses under `ipv6AssignmentMode: dhcpv6` (see [Address family](#address-family)).
 
 #### weave-dhcp-agent environment variables
 

@@ -89,17 +89,16 @@ gateway from that layout.
 
 ## Overlay address assignment
 
-`underlayConfigMapData.ipv6AssignmentMode` decides how host PFs get their overlay address. It defaults to `slaac`,
+`underlayConfigMapData.ipv6AssignmentMode` decides how the host netdevs get their overlay address. It defaults to `slaac`,
 so the manifests set nothing and the rest of this page assumes that mode.
 
 | | `slaac`, the default | `dhcpv6` |
 |-|----------------------|----------|
 | Host overlay address | autoconfigured from the Router Advertisement prefix | leased by `weave-dhcp-agent` |
 | Attachment status | no address, read it from the host | the leased address in `status.hostIpv6` |
-| Netplan on the host PF | `accept-ra: true` | `accept-ra: true` and `dhcp6: true` |
+| Netplan on the host netdev | `accept-ra: true` | `accept-ra: true` and `dhcp6: true` |
 
-Overlay routes come from RA Route Information Options in both modes, DHCPv6 carries no route option, so the PFs
-always need `accept-ra`.
+In both modes `weave-dhcp-agent` sends the Router Advertisement with the on-link prefix and the default gateway.
 
 To lease addresses instead, add the field to `underlayConfigMapData` in
 `manifests/03-xplane-weave-dpudeployment/dpuserviceconfig-doca-weave-flow-controller.yaml`:
@@ -164,15 +163,15 @@ done
 
 ### Obtain overlay addresses
 
-Overlay routes arrive in Router Advertisements, so the PFs always need `accept-ra`. Under `dhcpv6` add `dhcp6: true`
-as well, the address itself is leased rather than autoconfigured. Keep one VRF per rail, both planes still advertise
-overlapping overlay prefixes.
+`weave-dhcp-agent` advertises the on-link prefix and the default gateway in a Router Advertisement. The netdevs need
+`accept-ra: true` in both modes. Under `dhcpv6` add `dhcp6: true` as well, the address itself is leased rather than
+autoconfigured. Use one VRF per software plane of each rail, software planes of the same rail never share a VRF. Each
+netdev learns its own default route from its RA and the VRFs keep them apart.
 
 > [!NOTE]
 > The NetworkManager workaround in
-> [Host DHCP clients for Weave overlay addressing and routes](dhcp-client-guidance.md) is IPv4 only. IPv6 overlay
-> prefixes arrive as RA Route Information Options rather than DHCP option 121, which systemd-networkd, the Netplan
-> default, handles correctly.
+> [Host DHCP clients for Weave overlay addressing and routes](dhcp-client-guidance.md) is IPv4 only. systemd-networkd,
+> the Netplan default, handles the IPv6 overlay correctly.
 
 > [!NOTE]
 > `weave-dhcp-agent` sends the Link MTU RA option. However the link MTU for the interface
@@ -180,7 +179,7 @@ overlapping overlay prefixes.
 > sending IPv6 packets over the interface.
 
 ```shell
-# Create the below netplan file on both worker nodes, add "dhcp6: true" per PF under ipv6AssignmentMode: dhcpv6
+# Create the below netplan file on both worker nodes, add "dhcp6: true" per netdev under ipv6AssignmentMode: dhcpv6
 cat > /etc/netplan/99-rails.yaml << EOF
 network:
   version: 2
@@ -203,7 +202,7 @@ netplan apply
 
 ```
 
-Read the address each PF picked up and confirm the overlay prefixes landed in the rail's table:
+Read the address each netdev picked up and confirm the on-link prefix and the default route landed in the VRF table:
 
 ```shell
 ip -6 addr show dev $NIC0_PF_NAME scope global
@@ -221,7 +220,7 @@ assuming them.
 **Example:**
 
 ```shell
-# On worker node 2, read the global address of each PF, both fall inside the overlay subnet
+# On worker node 2, read the global address of each netdev, both fall inside the overlay subnet
 ip -6 -brief addr show dev $NIC0_PF_NAME scope global
 ip -6 -brief addr show dev $NIC1_PF_NAME scope global
 
@@ -235,9 +234,10 @@ ip vrf exec rail0swp0 ping -6 "$NODE2_SWP0_IP"
 ip vrf exec rail0swp1 ping -6 "$NODE2_SWP1_IP"
 ```
 
-A fabric with more than one rail is reached the same way, the rail ID sits in the overlay address and the ping still
-leaves from the VRF of that rail. This deployment has a single rail, so the target below is illustrative,
-`f001:0:100::/40` is rail 1 on software plane 0, so it is reached from `rail1swp0`:
+A fabric with more than one rail is reached the same way, the software plane and rail IDs sit in the overlay address
+and each software plane of each rail has its own VRF. This deployment has a single rail, so the target below is
+illustrative, `f001:0:100:115::/64` is the prefix of node 2 on rail 1, software plane 0, reached through the default
+route of `rail1swp0`:
 
 ```shell
 # rail 1, software plane 0, suffix read from the remote host as above

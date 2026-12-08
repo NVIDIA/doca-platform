@@ -5,8 +5,8 @@ title: "DOCA Weave DHCP Client Guidance"
 This page is for operators who configure **data-path interfaces** attached to a Weave virtual network so those
 interfaces obtain an overlay IPv4 address and overlay routes from the Weave DHCP agent.
 
-This guidance is **IPv4 DHCP only**. IPv6 overlay prefixes are advertised with Router Advertisement Route Information
-Options, not DHCP option 121.
+This guidance is **IPv4 DHCP only**. On IPv6 the on-link prefix and default gateway are advertised in Router
+Advertisements, not DHCP option 121.
 
 [[_TOC_]]
 
@@ -177,7 +177,8 @@ network:
 
 > [!WARNING]
 > Do not disable link-local on these interfaces with netplan's `link-local: []`. That key covers IPv6 as well, and
-> the IPv6 overlay prefixes arrive in Router Advertisements that need an IPv6 link-local address on the interface.
+> the IPv6 overlay prefix and default gateway arrive in Router Advertisements that need an IPv6 link-local address on
+> the interface.
 
 `netplan apply` does not remove an address that is already on a device, so flush the leftover one after fixing the
 configuration, then apply netplan again so NetworkManager retries the lease.
