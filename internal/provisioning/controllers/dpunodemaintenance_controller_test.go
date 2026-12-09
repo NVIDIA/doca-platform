@@ -25,6 +25,7 @@ import (
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	operatorcontroller "github.com/nvidia/doca-platform/internal/operator/controllers"
 	cutil "github.com/nvidia/doca-platform/internal/provisioning/controllers/util"
+	"github.com/nvidia/doca-platform/pkg/conditions"
 
 	nvidiaNodeMaintenancev1 "github.com/Mellanox/maintenance-operator/api/v1alpha1"
 	. "github.com/onsi/ginkgo/v2"
@@ -264,6 +265,14 @@ var _ = Describe("DPUNodeMaintenance", func() {
 				}
 				fetchedDPUNode.Labels["test-label"] = "test-value"
 				g.Expect(k8sClient.Patch(ctx, fetchedDPUNode, client.MergeFrom(orig))).To(Succeed())
+			}, 10*time.Second).Should(Succeed())
+
+			By("expecting Ready to follow NodeEffectApplied")
+			Eventually(func(g Gomega) {
+				fetchedObj := &provisioningv1.DPUNodeMaintenance{}
+				g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(obj), fetchedObj)).To(Succeed())
+				g.Expect(conditions.IsTrue(fetchedObj, provisioningv1.ConditionNodeEffectApplied)).To(BeTrue())
+				g.Expect(conditions.IsTrue(fetchedObj, conditions.TypeReady)).To(BeTrue())
 			}, 10*time.Second).Should(Succeed())
 
 			// NOTE: DPUNodeMaintenance Deletion Pattern

@@ -2575,6 +2575,9 @@ func verifyDPUNodeMaintenanceHasRequestor(g Gomega, ctx context.Context, c clien
 			cond := conditions.Get(dpuNodeMaintenance, provisioningv1.ConditionNodeEffectApplied)
 			g.Expect(cond != nil && cond.Status == metav1.ConditionTrue).To(BeTrue(),
 				"DPUNodeMaintenance should be active (ConditionNodeEffectApplied is True)")
+			ready := conditions.Get(dpuNodeMaintenance, conditions.TypeReady)
+			g.Expect(ready != nil && ready.Status == metav1.ConditionTrue).To(BeTrue(),
+				"DPUNodeMaintenance should be Ready")
 		}
 	}
 	g.Expect(foundDPUNodeMaintenance).To(BeTrue(), "Should find a DPUNodeMaintenance for the drained host node")

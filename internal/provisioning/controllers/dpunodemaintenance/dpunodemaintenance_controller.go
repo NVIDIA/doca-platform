@@ -88,15 +88,25 @@ func (r *DPUNodeMaintenanceReconciler) Reconcile(ctx context.Context, req ctrl.R
 	// Defer a patch call to always patch the object when Reconcile exits.
 	defer func() {
 		logger.Info("Patching")
+		if dpunodemaintenance.GetDeletionTimestamp().IsZero() {
+			conditions.SetSummary(dpunodemaintenance)
+		}
 		if err := patcher.Patch(ctx, dpunodemaintenance,
 			patch.WithFieldOwner(DPUNodeMaintenanceControllerName),
 			patch.WithStatusObservedGeneration{},
+			patch.WithOwnedConditions{Conditions: conditions.TypesAsStrings(provisioningv1.DPUNodeMaintenanceConditions)},
 		); err != nil {
 			reterr = kerrors.NewAggregate([]error{reterr, err})
 		}
 	}()
 
 	r.ensureStatusDefaults(dpunodemaintenance)
+	// A deleting object keeps its conditions as they are. The node effect stays applied until the
+	// last requestor is gone, and a status change cannot be patched in the reconcile that removes
+	// the finalizer.
+	if dpunodemaintenance.GetDeletionTimestamp().IsZero() {
+		conditions.EnsureConditions(dpunodemaintenance, provisioningv1.DPUNodeMaintenanceConditions)
+	}
 
 	// Add finalizer only when the object is not being deleted. Adding it during deletion would
 	// re-block teardown (e.g. after the operator strips the finalizer on DPFOperatorConfig removal).
@@ -295,7 +305,8 @@ func (r *DPUNodeMaintenanceReconciler) checkMaxUnavailableAndSyncWaitTime(ctx co
 		// If maxUnavailableDPUNodes is set, check if the number of not ready nodes is greater than maxUnavailableDPUNodes
 		condition := conditions.Get(dpunodemaintenance, provisioningv1.ConditionNodeEffectApplied)
 		logger.V(3).Info(fmt.Sprintf("condition: %+v", condition))
-		if condition == nil || (condition.Status == metav1.ConditionFalse && condition.Reason != "NodeEffectIsProcessing") {
+		// A condition that is not True yet, seeded or False, has not started the node effect.
+		if condition == nil || (condition.Status != metav1.ConditionTrue && condition.Reason != "NodeEffectIsProcessing") {
 			if dpunodemaintenance.Status.MaxUnavailableDPUNodes != nil && nodeNotReadyCount >= *dpunodemaintenance.Status.MaxUnavailableDPUNodes {
 				logger.V(3).Info(fmt.Sprintf("Number of not ready nodes would exceed maxUnavailableDPUNodes: %d >= %d", nodeNotReadyCount, *dpunodemaintenance.Status.MaxUnavailableDPUNodes))
 				msg := fmt.Sprintf("Number of not ready nodes would exceed maxUnavailableDPUNodes: %d >= %d", nodeNotReadyCount, *dpunodemaintenance.Status.MaxUnavailableDPUNodes)

@@ -43,6 +43,13 @@ const (
 	ConditionNodeEffectRemoved conditions.ConditionType = "NodeEffectRemoved"
 )
 
+// DPUNodeMaintenanceConditions are the conditions the DPUNodeMaintenance
+// controller reports and owns. Ready is the summary of NodeEffectApplied.
+var DPUNodeMaintenanceConditions = []conditions.ConditionType{
+	conditions.TypeReady,
+	ConditionNodeEffectApplied,
+}
+
 var _ conditions.GetSet = &DPUNodeMaintenance{}
 
 func (c *DPUNodeMaintenance) GetConditions() []metav1.Condition {

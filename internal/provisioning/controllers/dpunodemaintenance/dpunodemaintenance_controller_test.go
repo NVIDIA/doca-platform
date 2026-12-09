@@ -106,7 +106,7 @@ var _ = Describe("DPUNodeMaintenanceReconciler", func() {
 		fakeClient := fake.NewClientBuilder().
 			WithScheme(scheme).
 			WithObjects(objects...).
-			WithStatusSubresource(&provisioningv1.DPUNodeMaintenance{}).
+			WithStatusSubresource(&provisioningv1.DPUNodeMaintenance{}, &provisioningv1.DPUNode{}).
 			Build()
 
 		return &DPUNodeMaintenanceReconciler{
@@ -115,8 +115,110 @@ var _ = Describe("DPUNodeMaintenanceReconciler", func() {
 				MultiDPUOperationsSyncWaitTime: 30 * time.Second,
 				MaxUnavailableDPUNodes:         50,
 			},
+			Recorder: record.NewFakeRecorder(10),
 		}, fakeClient
 	}
+
+	// noEffectDPUNodeMaintenance returns a DPUNodeMaintenance with a NoEffect node effect and one
+	// requestor, as the DPU controller creates it, with the finalizer already set.
+	noEffectDPUNodeMaintenance := func() *provisioningv1.DPUNodeMaintenance {
+		return &provisioningv1.DPUNodeMaintenance{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:       objName,
+				Namespace:  namespace,
+				Finalizers: []string{provisioningv1.DPUNodeMaintenanceFinalizer},
+				Generation: 1,
+			},
+			Spec: provisioningv1.DPUNodeMaintenanceSpec{
+				DPUNodeName: dpuNodeName,
+				NodeEffect: &provisioningv1.NodeEffect{
+					Action: provisioningv1.Action{
+						NoEffect: ptr.To(true),
+					},
+				},
+				Requestor: []string{requestor},
+			},
+		}
+	}
+
+	// dpuNodeNamed returns a DPUNode with no status.
+	dpuNodeNamed := func(name string) *provisioningv1.DPUNode {
+		return &provisioningv1.DPUNode{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      name,
+				Namespace: namespace,
+			},
+		}
+	}
+
+	// reconciled reconciles obj once and returns it as stored.
+	reconciled := func(reconciler *DPUNodeMaintenanceReconciler, fakeClient client.Client, obj *provisioningv1.DPUNodeMaintenance) *provisioningv1.DPUNodeMaintenance {
+		_, err := reconciler.Reconcile(ctx, ctrl.Request{
+			NamespacedName: client.ObjectKeyFromObject(obj),
+		})
+		Expect(err).NotTo(HaveOccurred())
+		got := &provisioningv1.DPUNodeMaintenance{}
+		Expect(fakeClient.Get(ctx, client.ObjectKeyFromObject(obj), got)).To(Succeed())
+		return got
+	}
+
+	// expectCondition checks the status and the reason of a condition observed at the generation
+	// of the object.
+	expectCondition := func(obj *provisioningv1.DPUNodeMaintenance, conditionType conditions.ConditionType, status metav1.ConditionStatus, reason conditions.ConditionReason) {
+		condition := conditions.Get(obj, conditionType)
+		Expect(condition).NotTo(BeNil(), string(conditionType))
+		Expect(condition.Status).To(Equal(status), string(conditionType))
+		Expect(condition.Reason).To(Equal(string(reason)), string(conditionType))
+		Expect(condition.ObservedGeneration).To(Equal(obj.Generation), string(conditionType))
+	}
+
+	It("reports Ready False on a new object until the node effect is applied", func() {
+		obj := noEffectDPUNodeMaintenance()
+		obj.Finalizers = nil
+		reconciler, fakeClient := newReconciler(obj, dpuNodeNamed(dpuNodeName))
+
+		got := reconciled(reconciler, fakeClient, obj)
+
+		Expect(got.Finalizers).To(ContainElement(provisioningv1.DPUNodeMaintenanceFinalizer))
+		expectCondition(got, provisioningv1.ConditionNodeEffectApplied, metav1.ConditionUnknown, conditions.ReasonPending)
+		expectCondition(got, conditions.TypeReady, metav1.ConditionFalse, conditions.ReasonPending)
+	})
+
+	It("reports Ready True once the node effect is applied", func() {
+		obj := noEffectDPUNodeMaintenance()
+		reconciler, fakeClient := newReconciler(obj, dpuNodeNamed(dpuNodeName))
+
+		got := reconciled(reconciler, fakeClient, obj)
+
+		expectCondition(got, provisioningv1.ConditionNodeEffectApplied, metav1.ConditionTrue, conditions.ReasonSuccess)
+		expectCondition(got, conditions.TypeReady, metav1.ConditionTrue, conditions.ReasonSuccess)
+	})
+
+	It("holds the node effect of a new object while too many DPUNodes are unavailable", func() {
+		obj := noEffectDPUNodeMaintenance()
+		obj.Spec.NodeEffect.Force = ptr.To(false)
+		obj.Status.MaxUnavailableDPUNodes = ptr.To(int32(1))
+		reconciler, fakeClient := newReconciler(obj, dpuNodeNamed(dpuNodeName), dpuNodeNamed("other-dpu-node"))
+
+		got := reconciled(reconciler, fakeClient, obj)
+
+		expectCondition(got, provisioningv1.ConditionNodeEffectApplied, metav1.ConditionFalse, conditions.ReasonPending)
+		Expect(conditions.Get(got, provisioningv1.ConditionNodeEffectApplied).Message).To(ContainSubstring("would exceed maxUnavailableDPUNodes"))
+		expectCondition(got, conditions.TypeReady, metav1.ConditionFalse, conditions.ReasonPending)
+	})
+
+	It("leaves the conditions of a deleting object that a requestor still holds as they are", func() {
+		obj := orphanedNoEffectDPUNodeMaintenance()
+		stored := obj.DeepCopy().Status.Conditions
+		reconciler, fakeClient := newReconciler(obj, dpuNodeNamed(dpuNodeName))
+
+		got := reconciled(reconciler, fakeClient, obj)
+
+		Expect(got.Finalizers).To(ContainElement(provisioningv1.DPUNodeMaintenanceFinalizer))
+		Expect(got.Status.Conditions).To(HaveLen(len(stored)))
+		Expect(conditions.Get(got, provisioningv1.ConditionNodeEffectApplied).Status).To(Equal(metav1.ConditionTrue))
+		Expect(conditions.Get(got, provisioningv1.ConditionNodeEffectApplied).ObservedGeneration).To(Equal(stored[0].ObservedGeneration))
+	})
 
 	It("finalizes orphaned NoEffect DPUNodeMaintenance when DPUNode was deleted out-of-band", func() {
 		obj := orphanedNoEffectDPUNodeMaintenance()
