@@ -37,15 +37,20 @@ traffic is forwarded onto a high-speed port, a broadcast storm can occur **only 
 path can return those frames at Layer 2 to the same management broadcast domain**. A routed path
 without a Layer 2 return path cannot close this loop.
 
-To prevent the stock bridges from being created, disable them at BFB installation time:
+The default DPF BF3 `bf.cfg` template disables the stock bridges during BFB installation,
+before the first Arm boot. To opt out, add `CREATE_OVS_BRIDGES=yes` to
+`spec.bfcfgParameters` on the `DPUFlavor`. This leaves the BFB's bridge configuration
+unchanged during installation; it does not force bridge creation.
 
-* With a DPF release that supports the installer setting, add `CREATE_OVS_BRIDGES=no` to
-  `spec.bfcfgParameters` on the BF3 `DPUFlavor` and use the default `bf.cfg` template.
-* With an older DPF release that supports custom `bf.cfg` templates, start from the default
-  template for that release. Update its existing `bfb_modify_os()` hook to set
+For releases with earlier installer behavior, or when using a custom `bf.cfg` template:
+
+* If the default template supports `CREATE_OVS_BRIDGES` but does not default it to `no`,
+  add `CREATE_OVS_BRIDGES=no` to `spec.bfcfgParameters` on the BF3 `DPUFlavor`.
+* With a custom template, update its existing `bfb_modify_os()` hook to set
   `CREATE_OVS_BRIDGES="no"` in `/mnt/etc/mellanox/mlnx-ovs.conf`. Replace the existing assignment
   or append it if absent, leaving other settings unchanged. The hook runs during installation,
-  when `/mnt` is the target OS root.
+  when `/mnt` is the target OS root. For an older release that lacks the installer setting but
+  supports custom templates, start from that release's default template.
 
 If the `DPUFlavor` also overrides `/etc/mellanox/mlnx-ovs.conf` through `configFiles`, keep
 `CREATE_OVS_BRIDGES="no"` in that override for subsequent boots. A cloud-init override or

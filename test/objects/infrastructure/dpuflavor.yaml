@@ -5,8 +5,6 @@ metadata:
   namespace: dpf-operator-system
 spec:
   bfcfgParameters:
-    # Disable the BFB's default OVS bridges before the first Arm boot.
-    - CREATE_OVS_BRIDGES=no
     - UPDATE_ATF_UEFI=yes
     - UPDATE_DPU_OS=yes
     - WITH_NIC_FW_UPDATE=no

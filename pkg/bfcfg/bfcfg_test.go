@@ -44,7 +44,7 @@ func skipFirstEmptyLine(s string) string {
 }
 
 // TestDisableDefaultOVSBridgesBeforeBoot checks that the generated installer hook
-// disables default OVS bridges only when requested and preserves other settings.
+// disables default OVS bridges unless the flavor opts out and preserves other settings.
 func TestDisableDefaultOVSBridgesBeforeBoot(t *testing.T) {
 	const (
 		ovsPath  = "/etc/mellanox/mlnx-ovs.conf"
@@ -59,12 +59,18 @@ func TestDisableDefaultOVSBridgesBeforeBoot(t *testing.T) {
 		missing bool
 	}{
 		{
-			name:    "unset leaves BFB defaults unchanged",
+			name:    "unset disables creation and preserves other settings",
+			initial: enabled,
+			want:    disabled,
+		},
+		{
+			name:    "yes preserves enabled BFB setting",
+			setting: "yes",
 			initial: enabled,
 			want:    enabled,
 		},
 		{
-			name:    "yes leaves BFB defaults unchanged",
+			name:    "yes preserves disabled BFB setting",
 			setting: "yes",
 			initial: disabled,
 			want:    disabled,
@@ -72,6 +78,12 @@ func TestDisableDefaultOVSBridgesBeforeBoot(t *testing.T) {
 		{
 			name:    "no disables creation and preserves other settings",
 			setting: "no",
+			initial: enabled,
+			want:    disabled,
+		},
+		{
+			name:    "unexpected value does not opt out",
+			setting: "n0",
 			initial: enabled,
 			want:    disabled,
 		},
@@ -93,8 +105,7 @@ func TestDisableDefaultOVSBridgesBeforeBoot(t *testing.T) {
 			want:    "CREATE_OVS_BRIDGES=\"no\"\n",
 		},
 		{
-			name:    "no writes missing file",
-			setting: "no",
+			name:    "unset writes missing file",
 			want:    "CREATE_OVS_BRIDGES=\"no\"\n",
 			missing: true,
 		},
@@ -117,11 +128,14 @@ func TestDisableDefaultOVSBridgesBeforeBoot(t *testing.T) {
 			}
 			// Exercise the generated installer hook against a fake target OS.
 			// OOB/Redfish skips the unrelated TMFIFO and GRUB changes.
-			cfg, err := generateDefault(flavor, cloudinit.Params{OOBNetwork: true, RedfishInterface: true})
+			cfg, err := generateDefault(flavor, cloudinit.Params{
+				OOBNetwork:       true,
+				RedfishInterface: true,
+			})
 			g.Expect(err).NotTo(HaveOccurred())
-			script := "IFS=''\n" + strings.ReplaceAll(string(cfg), "/mnt/", "${TEST_TARGET}/")
+			script := "IFS=''\nunset CREATE_OVS_BRIDGES\n" + strings.ReplaceAll(string(cfg), "/mnt/", "${TEST_TARGET}/")
 			cmd := exec.Command("bash", "-ec", script+"\nbfb_modify_os\nbfb_modify_os\n")
-			cmd.Env = append(cmd.Environ(), "TEST_TARGET="+root, "CREATE_OVS_BRIDGES=")
+			cmd.Env = append(cmd.Environ(), "TEST_TARGET="+root)
 			out, err := cmd.CombinedOutput()
 			g.Expect(err).NotTo(HaveOccurred(), "%s", out)
 			data, err := os.ReadFile(target)
@@ -171,10 +185,10 @@ type WriteFile struct {
 const (
 	expectedOVSBridgeFunction = `
 # Update the target OS before mlnx_bf_configure creates bridges on first boot.
-# Cloud-init write_files runs too late.
+# Cloud-init write_files runs too late. DPUFlavors can opt out with CREATE_OVS_BRIDGES=yes.
 dpf_disable_default_ovs_bridges()
 {
-    if [ "${CREATE_OVS_BRIDGES:-}" = "no" ]; then
+    if [ "${CREATE_OVS_BRIDGES:-}" != "yes" ]; then
         local ovs_conf=/mnt/etc/mellanox/mlnx-ovs.conf
         mkdir -p /mnt/etc/mellanox || return 1
         if [ ! -s "$ovs_conf" ]; then
