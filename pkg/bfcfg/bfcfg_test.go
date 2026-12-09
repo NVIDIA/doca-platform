@@ -145,6 +145,60 @@ func TestDisableDefaultOVSBridgesBeforeBoot(t *testing.T) {
 	}
 }
 
+// TestBFCfgParamsExcludesUbuntuPassword checks that ubuntu_PASSWORD never reaches bf.cfg,
+// regardless of whether its value contains '='.
+func TestBFCfgParamsExcludesUbuntuPassword(t *testing.T) {
+	tests := []struct {
+		name   string
+		params []string
+		want   []string
+	}{
+		{
+			name:   "plain password",
+			params: []string{"UPDATE_DPU_OS=yes", "ubuntu_PASSWORD=secret"},
+			want:   []string{"UPDATE_DPU_OS=yes"},
+		},
+		{
+			name:   "md5 hash without '='",
+			params: []string{"ubuntu_PASSWORD=$1$rvRv4qpw$mS6kYODr8oMxORt.TkiTB0", "UPDATE_DPU_OS=yes"},
+			want:   []string{"UPDATE_DPU_OS=yes"},
+		},
+		{
+			name:   "sha512 hash with rounds=",
+			params: []string{"UPDATE_DPU_OS=yes", "ubuntu_PASSWORD=$6$rounds=656000$salt$hash"},
+			want:   []string{"UPDATE_DPU_OS=yes"},
+		},
+		{
+			name:   "quoted hash with trailing '='",
+			params: []string{"ubuntu_PASSWORD='$6$abc$def=='"},
+			want:   nil,
+		},
+		{
+			name:   "key surrounded by spaces",
+			params: []string{"  ubuntu_PASSWORD = secret  ", "UPDATE_DPU_OS=yes"},
+			want:   []string{"UPDATE_DPU_OS=yes"},
+		},
+		{
+			name:   "empty value",
+			params: []string{"ubuntu_PASSWORD="},
+			want:   nil,
+		},
+		{
+			name:   "other params with multiple '=' are kept",
+			params: []string{"FOO=a=b", "NO_EQUALS", "ubuntu_PASSWORD_HINT=x"},
+			want:   []string{"FOO=a=b", "NO_EQUALS", "ubuntu_PASSWORD_HINT=x"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			flavor := &provisioningv1.DPUFlavor{}
+			flavor.Spec.BFCfgParameters = tt.params
+			g.Expect(bfcfgParams(flavor)).To(Equal(tt.want))
+		})
+	}
+}
+
 // CloudConfig represents the structure of the cloud-init configuration YAML.
 type CloudConfig struct {
 	Debug      DebugConfig  `json:"debug"`       // Debug settings

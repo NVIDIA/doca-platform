@@ -215,15 +215,12 @@ func generateDefault(flavor *provisioningv1.DPUFlavor, params cloudinit.Params) 
 func bfcfgParams(flavor *provisioningv1.DPUFlavor) []string {
 	var ret []string
 	for _, param := range flavor.Spec.BFCfgParameters {
-		info := strings.Split(param, "=")
-		if len(info) != 2 {
-			ret = append(ret, param)
+		// Password hashes may contain '=' (e.g. "$6$rounds=656000$..."), so split on the first one only.
+		key, _, found := strings.Cut(param, "=")
+		if found && strings.TrimSpace(key) == "ubuntu_PASSWORD" {
 			continue
 		}
-		key := strings.TrimSpace(info[0])
-		if key != "ubuntu_PASSWORD" {
-			ret = append(ret, param)
-		}
+		ret = append(ret, param)
 	}
 	return ret
 }
