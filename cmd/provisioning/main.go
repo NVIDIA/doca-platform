@@ -44,6 +44,7 @@ import (
 	"github.com/nvidia/doca-platform/internal/provisioning/controllers/dpunodemaintenance"
 	"github.com/nvidia/doca-platform/internal/provisioning/controllers/dpuset"
 	httputils "github.com/nvidia/doca-platform/internal/provisioning/utils/http"
+	"github.com/nvidia/doca-platform/internal/provisioning/utils/netaddr"
 	provisioningwebhooks "github.com/nvidia/doca-platform/internal/provisioning/webhooks"
 	"github.com/nvidia/doca-platform/internal/utils/tracing"
 	"github.com/nvidia/doca-platform/pkg/certmanager"
@@ -303,11 +304,15 @@ func resolveBFBRegistry(flags *cliFlags) (string, error) {
 	if flags.bfbRegistryLoadBalancerAddress != "" {
 		registryAddress = flags.bfbRegistryLoadBalancerAddress
 	} else if flags.dpuInstallInterface == string(provisioningv1.InstallViaRedFish) {
-		vip := bfbregistry.APIServerVIPFromDMSPodEnvs(flags.dmsPodEnvs)
+		vip := strings.ToLower(bfbregistry.APIServerVIPFromDMSPodEnvs(flags.dmsPodEnvs))
 		if net.ParseIP(vip) == nil && len(validation.IsDNS1123Subdomain(vip)) != 0 {
 			return "", fmt.Errorf("KubernetesAPIServerVIP %q must be an IP or a DNS name", vip)
 		}
-		registryAddress = "https://" + vip
+		host, err := netaddr.URLHost(vip)
+		if err != nil {
+			return "", fmt.Errorf("KubernetesAPIServerVIP %q: %w", vip, err)
+		}
+		registryAddress = "https://" + host
 	} else {
 		registryAddress = defaultBFBRegistryAddress
 	}

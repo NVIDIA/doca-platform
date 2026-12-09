@@ -248,14 +248,31 @@ type Overrides struct {
 	// +kubebuilder:validation:MinLength=1
 	DPUOptLibraryPath *string `json:"dpuOptLibraryPath,omitempty"`
 
-	// KubernetesAPIServerVIP is the VIP the Kubernetes API server is accessible
-	// at. This setting enables specific underlying components deployed
-	// directly or indirectly by the DPF Operator to reach the Kubernetes API
-	// Server when the ClusterIP Kubernetes Service is not functional. If set,
-	// it should be set to an IP to ensure that components work even if DNS is
-	// not available in the cluster.
+	// KubernetesAPIServerVIP is the IPv4 VIP the Kubernetes API server is
+	// accessible at. This setting enables specific underlying components
+	// deployed directly or indirectly by the DPF Operator to reach the
+	// Kubernetes API Server when the ClusterIP Kubernetes Service is not
+	// functional. If set, it should be set to an IP to ensure that components
+	// work even if DNS is not available in the cluster. An IP must be a
+	// canonical global or private IPv4 address; a DNS name may have up to 253
+	// characters and must resolve to IPv4. With ipFamilyPolicy IPv6 or
+	// DualStack, the DPUs use kubernetesAPIServerVIPv6 instead, and this VIP
+	// is only needed for BMCs reached over IPv4, which download the BFB
+	// through it.
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:XValidation:rule="isIP(self) ? (ip(self).family() == 4 && ip.isCanonical(self) && ip(self).isGlobalUnicast()) : self.matches('^[A-Za-z0-9]([-A-Za-z0-9]{0,61}[A-Za-z0-9])?([.][A-Za-z0-9]([-A-Za-z0-9]{0,61}[A-Za-z0-9])?)*$')",message="kubernetesAPIServerVIP must be a canonical global or private IPv4 address, or a DNS name"
 	// +optional
 	KubernetesAPIServerVIP *string `json:"kubernetesAPIServerVIP,omitempty"`
+
+	// KubernetesAPIServerVIPv6 is the IPv6 VIP the Kubernetes API server is
+	// accessible at. The DPUs use it when ipFamilyPolicy is IPv6 or DualStack:
+	// those policies require it, and only they allow it. It must be a
+	// canonical global or unique-local IPv6 address, or a DNS name of up to
+	// 253 characters that resolves to IPv6.
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:XValidation:rule="isIP(self) ? (ip(self).family() == 6 && ip.isCanonical(self) && ip(self).isGlobalUnicast()) : self.matches('^[A-Za-z0-9]([-A-Za-z0-9]{0,61}[A-Za-z0-9])?([.][A-Za-z0-9]([-A-Za-z0-9]{0,61}[A-Za-z0-9])?)*$')",message="kubernetesAPIServerVIPv6 must be a canonical global or unique-local IPv6 address, or a DNS name"
+	// +optional
+	KubernetesAPIServerVIPv6 *string `json:"kubernetesAPIServerVIPv6,omitempty"`
 
 	// KubernetesAPIServerPort is the port the Kubernetes API server is
 	// accessible at. This setting is usually used together with the
@@ -324,6 +341,22 @@ type Networking struct {
 	// +kubebuilder:validation:MaxLength=15
 	// +optional
 	DPUNodeOOBBridgeName *string `json:"dpuNodeOOBBridgeName,omitempty"`
+
+	// IPFamilyPolicy sets the families of DPU OOB ports (oob_net0) and DPU
+	// clusters. BMC communication follows the configured BMC address; IPv4
+	// BMCs are allowed with IPv6 DPU networking. The management cluster must
+	// support every required family. IPv4 is the default. The policy cannot
+	// be changed after DPFOperatorConfig is created.
+	// +optional
+	IPFamilyPolicy IPFamilyPolicy `json:"ipFamilyPolicy,omitempty"`
+}
+
+// GetIPFamilyPolicy returns the configured policy, or IPv4 when it is omitted.
+func (n *Networking) GetIPFamilyPolicy() IPFamilyPolicy {
+	if n == nil || n.IPFamilyPolicy == "" {
+		return IPFamilyPolicyIPv4
+	}
+	return n.IPFamilyPolicy
 }
 
 // GetDPUNodeOOBBridgeName returns the configured OOB bridge name, defaulting to
@@ -350,6 +383,21 @@ const (
 	DeploymentModeHostTrusted DeploymentMode = "host-trusted"
 )
 
+// IPFamilyPolicy is the IP family of a DPF deployment. Only IPv4 is accepted
+// until IPv6 and DualStack support is complete.
+// +kubebuilder:validation:Enum=IPv4
+type IPFamilyPolicy string
+
+const (
+	// IPFamilyPolicyIPv4 is IPv4 only, as DPF has always been.
+	IPFamilyPolicyIPv4 IPFamilyPolicy = "IPv4"
+	// IPFamilyPolicyIPv6 is IPv6 only.
+	IPFamilyPolicyIPv6 IPFamilyPolicy = "IPv6"
+	// IPFamilyPolicyDualStack is IPv4 and IPv6 together: both must work, and
+	// IPv6 is preferred. There is no fallback to IPv4.
+	IPFamilyPolicyDualStack IPFamilyPolicy = "DualStack"
+)
+
 // TODO: remove after v30.0.
 // Rules referencing deploymentMode must guard with !has(self.deploymentMode):
 // x-kubernetes-validations run on status-subresource writes too, and
@@ -365,6 +413,9 @@ const (
 // a bundle. Either moves the name between the default and a named one, which
 // is the rename this forbids.
 
+// An omitted ipFamilyPolicy means IPv4 in controllers and validation; it is
+// not persisted as a CRD default.
+
 // DPFOperatorConfigSpec defines the desired state of DPFOperatorConfig
 // +kubebuilder:validation:XValidation:rule="!has(self.deploymentMode) || self.deploymentMode != 'zero-trust' || (has(self.provisioningController.installInterface) && has(self.provisioningController.installInterface.installViaRedfish))",message="deploymentMode zero-trust requires provisioningController.installInterface.installViaRedfish"
 // +kubebuilder:validation:XValidation:rule="!has(self.deploymentMode) || self.deploymentMode != 'host-trusted' || !has(self.provisioningController.installInterface) || !has(self.provisioningController.installInterface.installViaRedfish)",message="deploymentMode host-trusted does not support provisioningController.installInterface.installViaRedfish"
@@ -375,6 +426,12 @@ const (
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.security) || !has(oldSelf.security.spiffe) || (has(self.security) && has(self.security.spiffe))",message="spec.security.spiffe cannot be removed once set; SPIFFE-mode DPUs depend on this configuration. Disable SPIFFE for the cluster by deleting and recreating DPFOperatorConfig (DR escape hatch); existing SPIFFE-mode DPUs require re-provisioning."
 // +kubebuilder:validation:XValidation:rule="!has(self.kamajiClusterManager) || !has(self.kamajiClusterManager.etcdEncryptionAtRest) || self.kamajiClusterManager.etcdEncryptionAtRest.provider != 'vaultKMS' || (has(self.security) && has(self.security.vaultKMS) && (!has(self.security.vaultKMS.disable) || self.security.vaultKMS.disable == false))",message="kamajiClusterManager.etcdEncryptionAtRest.provider vaultKMS requires spec.security.vaultKMS to be enabled"
 // +kubebuilder:validation:XValidation:rule="(has(self.security) && has(self.security.certManagement) && has(self.security.certManagement.trustBundleConfigMapName) ? self.security.certManagement.trustBundleConfigMapName : 'dpf-ca-trust-bundle') == (has(oldSelf.security) && has(oldSelf.security.certManagement) && has(oldSelf.security.certManagement.trustBundleConfigMapName) ? oldSelf.security.certManagement.trustBundleConfigMapName : 'dpf-ca-trust-bundle')",message="spec.security.certManagement.trustBundleConfigMapName is immutable, including the default it falls back to when the certManagement block is absent: the name reaches each DPU in the provisioning configuration it is installed with, so changing it leaves the DPUs already provisioned reading a ConfigMap DPF no longer maintains"
+// +kubebuilder:validation:XValidation:rule="(has(oldSelf.networking) && has(oldSelf.networking.ipFamilyPolicy) ? oldSelf.networking.ipFamilyPolicy : 'IPv4') == (has(self.networking) && has(self.networking.ipFamilyPolicy) ? self.networking.ipFamilyPolicy : 'IPv4')",message="ipFamilyPolicy can't be changed after DPFOperatorConfig is created; changing the family of a running deployment isn't supported in this release"
+// +kubebuilder:validation:XValidation:rule="!has(self.deploymentMode) || self.deploymentMode == 'zero-trust' || !has(self.networking) || !has(self.networking.ipFamilyPolicy) || self.networking.ipFamilyPolicy == 'IPv4'",message="ipFamilyPolicy IPv6 and DualStack require deploymentMode zero-trust"
+// +kubebuilder:validation:XValidation:rule="(has(self.networking) && has(self.networking.ipFamilyPolicy) ? self.networking.ipFamilyPolicy : 'IPv4') == 'IPv4' || (has(self.overrides) && has(self.overrides.kubernetesAPIServerVIPv6))",message="IPv6 and DualStack require kubernetesAPIServerVIPv6"
+// +kubebuilder:validation:XValidation:rule="!has(self.overrides) || !has(self.overrides.kubernetesAPIServerVIPv6) || (has(self.networking) && has(self.networking.ipFamilyPolicy) ? self.networking.ipFamilyPolicy : 'IPv4') != 'IPv4'",message="kubernetesAPIServerVIPv6 is only allowed for IPv6 and DualStack"
+// +kubebuilder:validation:XValidation:rule="!has(self.security) || !has(self.security.spiffe) || !self.security.spiffe.spireServerAddress.startsWith('[') || (has(self.networking) && has(self.networking.ipFamilyPolicy) ? self.networking.ipFamilyPolicy : 'IPv4') != 'IPv4'",message="an IPv6 spireServerAddress needs ipFamilyPolicy IPv6 or DualStack"
+// +kubebuilder:validation:XValidation:rule="!has(self.security) || !has(self.security.spiffe) || self.security.spiffe.spireServerAddress.startsWith('[') || !self.security.spiffe.spireServerAddress.contains(':') || !isIP(self.security.spiffe.spireServerAddress.substring(0, self.security.spiffe.spireServerAddress.lastIndexOf(':'))) || ip(self.security.spiffe.spireServerAddress.substring(0, self.security.spiffe.spireServerAddress.lastIndexOf(':'))).family() != 4 || (has(self.networking) && has(self.networking.ipFamilyPolicy) ? self.networking.ipFamilyPolicy : 'IPv4') != 'IPv6'",message="an IPv4 spireServerAddress needs ipFamilyPolicy IPv4 or DualStack"
 type DPFOperatorConfigSpec struct {
 	// +optional
 	Overrides *Overrides `json:"overrides,omitempty"`

@@ -690,6 +690,40 @@ var _ = Describe("ResolveParams registry scheme", func() {
 		Expect(params.DPUAgentRepoURL).To(Equal("https://bfb-registry.example.com/deb"))
 	})
 
+	It("keeps an IPv6 load balancer address in brackets", func() {
+		scheme := runtime.NewScheme()
+		Expect(corev1.AddToScheme(scheme)).To(Succeed())
+		Expect(operatorv1.AddToScheme(scheme)).To(Succeed())
+		Expect(provisioningv1.AddToScheme(scheme)).To(Succeed())
+
+		operatorConfig := &operatorv1.DPFOperatorConfig{
+			ObjectMeta: metav1.ObjectMeta{Name: "config", Namespace: "dpf-operator-system"},
+			Spec: operatorv1.DPFOperatorConfigSpec{
+				Networking: &operatorv1.Networking{ControlPlaneMTU: ptr.To(1500)},
+			},
+		}
+		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(operatorConfig).Build()
+		ctrlCtx := &util.ControllerContext{
+			Client: c,
+			Options: util.DPUOptions{
+				DPUInstallInterface:     string(provisioningv1.InstallViaRedFish),
+				BFBRegistryLoadBalancer: "https://[fd00:10:110::20]:30443",
+			},
+		}
+		dpu := &provisioningv1.DPU{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "dpu-1",
+				Namespace: "default",
+			},
+		}
+		flavor := &provisioningv1.DPUFlavor{}
+
+		params, _, err := ResolveParams(context.Background(), ctrlCtx, dpu, flavor)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(params.BFBRegistryURL).To(Equal("https://[fd00:10:110::20]:30443"))
+		Expect(params.DPUAgentRepoURL).To(Equal("https://[fd00:10:110::20]:30443/deb"))
+	})
+
 	It("resolves the trust bundle name the agent keeps syncing from", func() {
 		scheme := runtime.NewScheme()
 		Expect(corev1.AddToScheme(scheme)).To(Succeed())

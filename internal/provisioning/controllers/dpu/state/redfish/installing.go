@@ -22,7 +22,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"path/filepath"
+	"path"
 	"strings"
 	"sync"
 	"time"
@@ -445,7 +445,7 @@ func installOsBf4(ctx context.Context, dpu *provisioningv1.DPU, ctrlCtx *dutil.C
 		return *state, err
 	}
 
-	imageURI := filepath.Join(bfbRegistryAddr, bluefieldSoftware.Status.DownloadedComponents.OsIso)
+	imageURI := path.Join(bfbRegistryAddr, bluefieldSoftware.Status.DownloadedComponents.OsIso)
 	if err := reconcileBf4ArmTransfer(ctx, logger, dpu, state, client, ctrlCtx, provisioningv1.DPUCondIsoTransferred, imageURI, client.InstallBluefieldArmImage, "ISO"); err != nil {
 		logger.Error(err, "ISO transfer step failed")
 		return *state, err
@@ -472,7 +472,7 @@ func installOsBf4(ctx context.Context, dpu *provisioningv1.DPU, ctrlCtx *dutil.C
 		return *state, err
 	}
 
-	configURI := filepath.Join(bfbRegistryAddr, dpu.Status.BFCFGFile)
+	configURI := path.Join(bfbRegistryAddr, dpu.Status.BFCFGFile)
 	if err := reconcileBf4ArmTransfer(ctx, logger, dpu, state, client, ctrlCtx, provisioningv1.DPUCondConfigTransferred, configURI, client.InstallBluefieldArmConfig, "config"); err != nil {
 		logger.Error(err, "Config transfer step failed")
 		return *state, err
@@ -764,7 +764,7 @@ func concatBFBAndBFCFGPath(bfbRegistry string, bfbFile string, bfcfgFile string)
 		bfbRegistry = strings.TrimPrefix(bfbRegistry, prefix)
 	}
 	bfCfg := strings.TrimPrefix(bfcfgFile, "/"+cutil.BFBBaseDir+"/")
-	return filepath.Join(bfbRegistry, cutil.BFBBaseDir, fmt.Sprintf("??%s,%s?", filepath.Base(bfbFile), bfCfg), "bfb-to-install")
+	return path.Join(bfbRegistry, cutil.BFBBaseDir, fmt.Sprintf("??%s,%s?", path.Base(bfbFile), bfCfg), "bfb-to-install")
 }
 
 // responseBodyMaxChars trims a Redfish response body so we don't blow up the

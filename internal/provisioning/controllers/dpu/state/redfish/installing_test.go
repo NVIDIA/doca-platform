@@ -227,6 +227,15 @@ var _ = Describe("Installing", func() {
 			Expect(concatBFBAndBFCFGPath("http://"+registry, bfbFile, bfcfgFile)).To(Equal(expected))
 			Expect(concatBFBAndBFCFGPath("https://"+registry, bfbFile, bfcfgFile)).To(Equal(expected))
 		})
+
+		It("keeps a bracketed IPv6 registry host", func() {
+			registry := "[fd00:10:110::10]:30443"
+			bfcfgFile := "/bfb/bfcfg/dpu.cfg"
+			expected := registry + "/bfb/??dpf-operator-system-bfb-bundle.bfb,bfcfg/dpu.cfg?/bfb-to-install"
+
+			Expect(concatBFBAndBFCFGPath(registry, testBFBFile, bfcfgFile)).To(Equal(expected))
+			Expect(concatBFBAndBFCFGPath("https://"+registry, testBFBFile, bfcfgFile)).To(Equal(expected))
+		})
 	})
 
 	It("should submit and monitor BFB installation task", func() {

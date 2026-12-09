@@ -825,6 +825,19 @@ var _ = Describe("GetBFBRegistryAddressWithPort", func() {
 		Expect(addr).To(Equal("https://bfb-registry:30443"))
 	})
 
+	It("appends the NodePort to a bracketed IPv6 host", func() {
+		c := newClientWithService(30443)
+		addr, err := GetBFBRegistryAddressWithPort(context.Background(), c, ns, "https://[fd00:10:110::10]")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(addr).To(Equal("https://[fd00:10:110::10]:30443"))
+	})
+
+	It("returns an error for an IPv6 host without brackets", func() {
+		c := newClientWithService(30443)
+		_, err := GetBFBRegistryAddressWithPort(context.Background(), c, ns, "https://fd00:10:110::10")
+		Expect(err).To(HaveOccurred())
+	})
+
 	It("returns an error when the base address is empty", func() {
 		c := newClientWithService(30443)
 		_, err := GetBFBRegistryAddressWithPort(context.Background(), c, ns, "")

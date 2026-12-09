@@ -27,6 +27,7 @@ import (
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	rfclient "github.com/nvidia/doca-platform/internal/provisioning/controllers/dpu/state/redfish/client"
 	"github.com/nvidia/doca-platform/internal/provisioning/controllers/util"
+	"github.com/nvidia/doca-platform/internal/provisioning/utils/netaddr"
 	"github.com/nvidia/doca-platform/internal/utils/tracing"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -177,10 +178,16 @@ func (c *CrawlerService) worker(ctx context.Context, wg *sync.WaitGroup, jobs <-
 	logger := log.FromContext(ctx)
 
 	for ip := range jobs {
-		address := fmt.Sprintf("%s:%d", uint32ToIP(ip).String(), port)
 		ipOnly := uint32ToIP(ip).String()
-		logger.Info("Processing IP", "ip", address, "port", port)
 		result := CrawlResult{IPAddress: ipOnly, Port: port}
+		address, err := netaddr.HostPort(ipOnly, int(port))
+		if err != nil {
+			logger.Error(err, "Failed to build the BMC address", "ip", ipOnly, "port", port)
+			result.Error = err
+			results <- result
+			continue
+		}
+		logger.Info("Processing IP", "ip", address, "port", port)
 
 		// Skip if IP already has an associated DPU device
 		if existingIPs[ipOnly] {

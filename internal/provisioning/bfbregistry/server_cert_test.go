@@ -87,3 +87,27 @@ var _ = Describe("ServerCertSANs", func() {
 		))
 	})
 })
+
+var _ = Describe("loadBalancerSANHost", func() {
+	DescribeTable("returns the host of registry.loadBalancerAddress",
+		func(address, want string) {
+			Expect(loadBalancerSANHost(address)).To(Equal(want))
+		},
+		Entry("empty", "", ""),
+		Entry("IPv4", "10.0.0.20", "10.0.0.20"),
+		Entry("IPv4 URL with a port", "https://10.0.0.20:30443", "10.0.0.20"),
+		Entry("name", "bfb.example.com", "bfb.example.com"),
+		Entry("IPv6 URL with brackets", "https://[fd00:10:110::20]", "fd00:10:110::20"),
+		Entry("IPv6 URL with brackets and a port", "https://[fd00:10:110::20]:30443", "fd00:10:110::20"),
+		// A URL needs brackets around an IPv6 address. The registry downloads
+		// can't parse the address without them, so it gets no SAN either.
+		Entry("IPv6 URL without brackets", "https://fd00:10:110::20", ""),
+		Entry("IPv6 without brackets or a scheme", "fd00:10:110::20", ""),
+		Entry("IPv6 with a zone", "fe80::1%eth0", ""),
+	)
+
+	It("gives ServerCertSANs an IPv6 load balancer address as an IP SAN", func() {
+		_, ips := ServerCertSANs("dpf-provisioning", "10.0.0.3", "https://[fd00:10:110::20]:30443")
+		Expect(ips).To(ConsistOf("10.0.0.3", "fd00:10:110::20"))
+	})
+})

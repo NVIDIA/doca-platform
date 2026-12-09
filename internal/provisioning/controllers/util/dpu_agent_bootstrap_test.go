@@ -846,6 +846,42 @@ var _ = Describe("ZT Bootstrap", func() {
 			Expect(proxyURL).To(BeEmpty())
 		})
 
+		It("zero trust writes an IPv6 VIP in brackets", func() {
+			vip := "fd00:10:110::10"
+			port := 6443
+			overrides := &operatorv1.Overrides{
+				KubernetesAPIServerVIP:  &vip,
+				KubernetesAPIServerPort: &port,
+			}
+			addr, proxyURL, err := ResolveAPIServerAddress(overrides, true)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(addr).To(Equal("https://[fd00:10:110::10]:6443"))
+			Expect(proxyURL).To(BeEmpty())
+		})
+
+		It("zero trust keeps a DNS name VIP as given", func() {
+			vip := "api.example.com"
+			port := 6443
+			overrides := &operatorv1.Overrides{
+				KubernetesAPIServerVIP:  &vip,
+				KubernetesAPIServerPort: &port,
+			}
+			addr, _, err := ResolveAPIServerAddress(overrides, true)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(addr).To(Equal("https://api.example.com:6443"))
+		})
+
+		It("zero trust rejects a VIP that can't be a URL host", func() {
+			vip := "fe80::1%eth0"
+			port := 6443
+			overrides := &operatorv1.Overrides{
+				KubernetesAPIServerVIP:  &vip,
+				KubernetesAPIServerPort: &port,
+			}
+			_, _, err := ResolveAPIServerAddress(overrides, true)
+			Expect(err).To(HaveOccurred())
+		})
+
 		It("trusted host with VIP and Port configured", func() {
 			vip := testVIP
 			port := 6443

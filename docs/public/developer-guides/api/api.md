@@ -794,6 +794,26 @@ _Appears in:_
 
 
 
+#### IPFamilyPolicy
+
+_Underlying type:_ _string_
+
+IPFamilyPolicy is the IP family of a DPF deployment. Only IPv4 is accepted
+until IPv6 and DualStack support is complete.
+
+_Validation:_
+- Enum: [IPv4]
+
+_Appears in:_
+- [Networking](#networking)
+
+| Field | Description |
+| --- | --- |
+| `IPv4` | IPFamilyPolicyIPv4 is IPv4 only, as DPF has always been.<br /> |
+| `IPv6` | IPFamilyPolicyIPv6 is IPv6 only.<br /> |
+| `DualStack` | IPFamilyPolicyDualStack is IPv4 and IPv6 together: both must work, and<br />IPv6 is preferred. There is no fallback to IPv4.<br /> |
+
+
 #### Image
 
 _Underlying type:_ _string_
@@ -1088,6 +1108,7 @@ _Appears in:_
 | `controlPlaneMTU` _integer_ | ControlPlaneMTU is the MTU value to be set on the management network. In<br />zero-trust mode this value is applied to the DPU OOB interface<br />(oob_net0), which does not support jumbo frames; it must not exceed 1500<br />when deploymentMode is zero-trust. The default is 1500. | 1500 | Maximum: 9216 <br />Minimum: 1280 <br />Optional: \{\} <br /> |
 | `highSpeedMTU` _integer_ | HighSpeedMTU is the MTU value to be set on the high-speed interface.<br />The default is 1500. | 1500 | Maximum: 9216 <br />Minimum: 1280 <br />Optional: \{\} <br /> |
 | `dpuNodeOOBBridgeName` _string_ | DPUNodeOOBBridgeName is the name of the Linux bridge on the host used for<br />out-of-band DPU management traffic. If not specified, defaults to<br />"br-dpu". This setting applies only to host-trusted deployments. | br-dpu | MaxLength: 15 <br />MinLength: 1 <br />Pattern: `^[a-z][a-z0-9-]*$` <br />Optional: \{\} <br /> |
+| `ipFamilyPolicy` _[IPFamilyPolicy](#ipfamilypolicy)_ | IPFamilyPolicy sets the families of DPU OOB ports (oob_net0) and DPU<br />clusters. BMC communication follows the configured BMC address; IPv4<br />BMCs are allowed with IPv6 DPU networking. The management cluster must<br />support every required family. IPv4 is the default. The policy cannot<br />be changed after DPFOperatorConfig is created. |  | Enum: [IPv4] <br />Optional: \{\} <br /> |
 
 
 #### NodeProblemDetectorConfiguration
@@ -1276,7 +1297,8 @@ _Appears in:_
 | `dpuOpenvSwitchSystemSharedLib64Path` _string_ | DPUOpenvSwitchSystemSharedLib64Path is the path at which the system lib64<br />used by OVS components can be found on the DPU. If this field is not set,<br />no lib64 volume mount will be configured in the SFC Controller component.<br />This setting does not change where components are installed. Installation<br />location fixed in the BFB. |  | MinLength: 1 <br />Optional: \{\} <br /> |
 | `dpuLinkerCachePath` _string_ | DPULinkerCachePath is the path on the DPU at which the prebuilt<br />dynamic-linker cache file can be found. When set, this file is mounted<br />read-only into the SFC Controller container so that host OVS binaries<br />can resolve shared libraries using the DPU's linker configuration. If<br />not set, no linker cache mount is added. This setting does not change<br />where components are installed. Installation location fixed in the BFB. |  | MinLength: 1 <br />Optional: \{\} <br /> |
 | `dpuOptLibraryPath` _string_ | DPUOptLibraryPath is the path on the DPU at which an additional library<br />directory can be found. When set, this directory is mounted read-only<br />into the SFC Controller container. Useful on distributions that install<br />vendor libraries outside the standard paths (e.g. /usr/opt on RHCOS<br />BFB). If not set, no additional library directory is mounted. This<br />setting does not change where components are installed. Installation<br />location fixed in the BFB. |  | MinLength: 1 <br />Optional: \{\} <br /> |
-| `kubernetesAPIServerVIP` _string_ | KubernetesAPIServerVIP is the VIP the Kubernetes API server is accessible<br />at. This setting enables specific underlying components deployed<br />directly or indirectly by the DPF Operator to reach the Kubernetes API<br />Server when the ClusterIP Kubernetes Service is not functional. If set,<br />it should be set to an IP to ensure that components work even if DNS is<br />not available in the cluster. |  | Optional: \{\} <br /> |
+| `kubernetesAPIServerVIP` _string_ | KubernetesAPIServerVIP is the IPv4 VIP the Kubernetes API server is<br />accessible at. This setting enables specific underlying components<br />deployed directly or indirectly by the DPF Operator to reach the<br />Kubernetes API Server when the ClusterIP Kubernetes Service is not<br />functional. If set, it should be set to an IP to ensure that components<br />work even if DNS is not available in the cluster. An IP must be a<br />canonical global or private IPv4 address; a DNS name may have up to 253<br />characters and must resolve to IPv4. With ipFamilyPolicy IPv6 or<br />DualStack, the DPUs use kubernetesAPIServerVIPv6 instead, and this VIP<br />is only needed for BMCs reached over IPv4, which download the BFB<br />through it. |  | MaxLength: 253 <br />Optional: \{\} <br /> |
+| `kubernetesAPIServerVIPv6` _string_ | KubernetesAPIServerVIPv6 is the IPv6 VIP the Kubernetes API server is<br />accessible at. The DPUs use it when ipFamilyPolicy is IPv6 or DualStack:<br />those policies require it, and only they allow it. It must be a<br />canonical global or unique-local IPv6 address, or a DNS name of up to<br />253 characters that resolves to IPv6. |  | MaxLength: 253 <br />Optional: \{\} <br /> |
 | `kubernetesAPIServerPort` _integer_ | KubernetesAPIServerPort is the port the Kubernetes API server is<br />accessible at. This setting is usually used together with the<br />kubernetesAPIServerVIP setting. It enables specific underlying<br />components deployed directly or indirectly by the DPF Operator to reach<br />the Kubernetes API Server when the ClusterIP Kubernetes Service is<br />not functional. |  | Optional: \{\} <br /> |
 | `argoCDNamespace` _string_ | ArgoCDNamespace is the namespace where ArgoCD is deployed. AppProjects<br />and cluster secrets required by DPF will be created in this namespace.<br />Defaults to the namespace of the DPFOperatorConfig. |  | MaxLength: 63 <br />MinLength: 1 <br />Optional: \{\} <br /> |
 | `provisioningIssuerCASecretName` _string_ | ProvisioningIssuerCASecretName overrides the CA secret of the<br />provisioning Issuer during a rotation. The provisioning certificates are<br />signed by the platform intermediate CA now, and a rotation of it is<br />driven by cert-manager rather than by repointing an Issuer, so this only<br />still pins the provisioning Issuer of the CA chain the platform<br />intermediate CA is taking over from, on a cluster the upgrade has not<br />finished migrating. It has no effect once that chain is gone, which<br />is every cluster installed since.<br />Deprecated: This field is deprecated and will be removed with v31.0.0. |  | MinLength: 1 <br />Optional: \{\} <br /> |
@@ -1358,7 +1380,7 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `address` _string_ | Address is the address used to access the BFB Registry. The address must<br />start with "http://" or "https://". By default, the BFB Registry can be<br />accessed via its Service. For non-kubernetes environments, this must be<br />set due to the lack of kubelet on worker nodes. For zero-trust<br />environments, this must be set so that the BFB Registry can be accessed<br />from DPU BMC.<br />Deprecated: Address is deprecated and will be removed in a future<br />release. |  | Pattern: `^https?://` <br />Optional: \{\} <br /> |
 | `port` _integer_ | Port is the port on which the registry instances will listen<br />Deprecated: Port is deprecated and will be removed in a future release. |  | Maximum: 65535 <br />Minimum: 1 <br />Optional: \{\} <br /> |
-| `loadBalancerAddress` _string_ | LoadBalancerAddress is the address of the load balancer for the BFB<br />Registry which the hostagent/redfish use to fetch the BFB and generated<br />bf.cfg. To enable the load balancer, you need to deploy your own load<br />balancer controller and configure the LoadBalancerAddress field. Then<br />check the bfb-registry nodeport service and make your load balancer<br />controller to distribute the requests to the bfb-registry nodeport. |  | Pattern: `^https?://` <br />Optional: \{\} <br /> |
+| `loadBalancerAddress` _string_ | LoadBalancerAddress is the address of the load balancer for the BFB<br />Registry which the hostagent/redfish use to fetch the BFB and generated<br />bf.cfg. To enable the load balancer, you need to deploy your own load<br />balancer controller and configure the LoadBalancerAddress field. Then<br />check the bfb-registry nodeport service and make your load balancer<br />controller to distribute the requests to the bfb-registry nodeport.<br />An IPv6 address is written in brackets, as in any URL, for example<br />https://[fd00:10:110::20]:30443. |  | MaxLength: 2048 <br />Pattern: `^https?://` <br />Optional: \{\} <br /> |
 | `replicas` _integer_ | Replicas is the number of bfb-registry Pods. It only applies when<br />bfbPVCName is a ReadWriteMany PVC: the Operator then runs bfb-registry<br />as a Deployment, 1 replica when unset. Otherwise (hostPath or another<br />access mode) the provisioning controller runs a single Pod and this<br />value is ignored. Zero is not a valid replica count; omit the field to<br />get the default. |  | Minimum: 1 <br />Optional: \{\} <br /> |
 
 
@@ -1479,7 +1501,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `spireServerAddress` _string_ | SPIREServerAddress is the address of the pre-installed SPIRE Server in<br />host:port form (e.g. "spire-server.spire-system.svc:8081"). |  | MaxLength: 263 <br />MinLength: 1 <br />Required: \{\} <br /> |
+| `spireServerAddress` _string_ | SPIREServerAddress is the address of the pre-installed SPIRE Server in<br />host:port form (e.g. "spire-server.spire-system.svc:8081"). The DPUs<br />connect to it, so an IP address must be in their family: IPv4 with<br />ipFamilyPolicy IPv4, IPv6 in brackets with IPv6, either with DualStack. |  | MaxLength: 263 <br />MinLength: 1 <br />Required: \{\} <br /> |
 | `spireTrustDomain` _string_ | SPIRETrustDomain is the SPIRE-internal trust domain (e.g. "cs.internal")<br />embedded in the DPU Agent SVID URI. |  | MaxLength: 253 <br />MinLength: 1 <br />Pattern: `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` <br />Required: \{\} <br /> |
 | `dpuAgentSPIFFEIDTemplate` _string_ | DPUAgentSPIFFEIDTemplate renders the local SPIFFE workload identity<br />registered with SPIRE. It uses Go text/template syntax and receives<br />TrustDomain, normalized SerialNumber, DPUMeta, DPUSpec, DPUDeviceMeta,<br />and DPUDeviceSpec. Metadata labels and annotations can be accessed with<br />the built-in index function. The rendered identity must use<br />SPIRETrustDomain and depend on the DPU serial. |  | MaxLength: 2048 <br />MinLength: 1 <br />Optional: \{\} <br /> |
 | `dpuAgentExchangedSPIFFEIDTemplate` _string_ | DPUAgentExchangedSPIFFEIDTemplate renders the post-exchange SPIFFE ID<br />subject. It receives the same Go template data as<br />DPUAgentSPIFFEIDTemplate. The rendered identity may use a different trust<br />domain and must depend on the DPU serial. |  | MaxLength: 2048 <br />MinLength: 1 <br />Optional: \{\} <br /> |
@@ -2641,6 +2663,7 @@ _Appears in:_
 | `nodesCount` _integer_ | NodesCount is the number of DPUs assigned to the cluster |  | Minimum: 0 <br />Optional: \{\} <br /> |
 | `etcdEncryptionAtRest` _[DPUClusterEtcdEncryptionAtRestStatus](#dpuclusteretcdencryptionatreststatus)_ | EtcdEncryptionAtRest exposes the observed encryption-at-rest state for<br />the cluster. |  | Optional: \{\} <br /> |
 | `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.34/#condition-v1-meta) array_ |  |  | Optional: \{\} <br /> |
+| `ipFamilies` _[IPFamily](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.34/#ipfamily-v1-core) array_ | IPFamilies are the IP families the cluster runs with, preferred first:<br />[IPv4], [IPv6] or [IPv6, IPv4]. The DPUCluster controller sets them on<br />every reconcile, and they never change. Today every DPU cluster is IPv4. |  | MaxItems: 2 <br />Optional: \{\} <br /> |
 
 
 

@@ -144,5 +144,49 @@ spec:
 				return objFetched.Finalizers
 			}).WithTimeout(10 * time.Second).Should(ConsistOf([]string{provisioningv1.FinalizerInternalCleanUp}))
 		})
+
+		DescribeTable("sets status.ipFamilies to IPv4",
+			func(clusterType string) {
+				obj := createObj("obj-dpucluster-families-" + clusterType)
+				obj.Spec.Type = clusterType
+				obj.Spec.MaxNodes = 10
+				Expect(k8sClient.Create(ctx, obj)).To(Succeed())
+				DeferCleanup(k8sClient.Delete, ctx, obj)
+
+				objFetched := &provisioningv1.DPUCluster{}
+				Eventually(func(g Gomega) []corev1.IPFamily {
+					g.Expect(k8sClient.Get(ctx, getObjKey(obj), objFetched)).To(Succeed())
+					return objFetched.Status.IPFamilies
+				}).WithTimeout(10 * time.Second).Should(Equal([]corev1.IPFamily{corev1.IPv4Protocol}))
+			},
+			Entry("on a static cluster", "static"),
+			Entry("on a kamaji cluster", "kamaji"),
+		)
+
+		It("sets status.ipFamilies on a cluster whose status doesn't have it, as after an upgrade", func() {
+			obj := createObj("obj-dpucluster-families-upgrade")
+			obj.Spec.Type = "static"
+			obj.Spec.MaxNodes = 10
+			Expect(k8sClient.Create(ctx, obj)).To(Succeed())
+			DeferCleanup(k8sClient.Delete, ctx, obj)
+
+			objFetched := &provisioningv1.DPUCluster{}
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, getObjKey(obj), objFetched)).To(Succeed())
+				g.Expect(objFetched.Status.IPFamilies).NotTo(BeEmpty())
+			}).WithTimeout(10 * time.Second).Should(Succeed())
+
+			By("removing status.ipFamilies, as a status written by the previous release has none")
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, getObjKey(obj), objFetched)).To(Succeed())
+				objFetched.Status.IPFamilies = nil
+				g.Expect(k8sClient.Status().Update(ctx, objFetched)).To(Succeed())
+			}).WithTimeout(10 * time.Second).Should(Succeed())
+
+			Eventually(func(g Gomega) []corev1.IPFamily {
+				g.Expect(k8sClient.Get(ctx, getObjKey(obj), objFetched)).To(Succeed())
+				return objFetched.Status.IPFamilies
+			}).WithTimeout(10 * time.Second).Should(Equal([]corev1.IPFamily{corev1.IPv4Protocol}))
+		})
 	})
 })

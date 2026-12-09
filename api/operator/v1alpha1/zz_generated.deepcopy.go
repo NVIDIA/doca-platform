@@ -1243,6 +1243,11 @@ func (in *Overrides) DeepCopyInto(out *Overrides) {
 		*out = new(string)
 		**out = **in
 	}
+	if in.KubernetesAPIServerVIPv6 != nil {
+		in, out := &in.KubernetesAPIServerVIPv6, &out.KubernetesAPIServerVIPv6
+		*out = new(string)
+		**out = **in
+	}
 	if in.KubernetesAPIServerPort != nil {
 		in, out := &in.KubernetesAPIServerPort, &out.KubernetesAPIServerPort
 		*out = new(int)

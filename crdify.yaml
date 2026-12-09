@@ -72,3 +72,17 @@ validations:
           kind: "NodeSRIOVDevicePluginConfig"
           field: ".spec.devicePluginResources[*].ranges"
           error: "maximum constraint added when there was none previously : 1024"
+        # Breaking changes since 30.0
+        # kubernetesAPIServerVIP is an IP or a DNS name, and a DNS name has at
+        # most 253 characters. The new validation only rejects values that never
+        # worked.
+        - apiVersion: "operator.dpu.nvidia.com/v1alpha1"
+          kind: "DPFOperatorConfig"
+          field: ".spec.overrides.kubernetesAPIServerVIP"
+          error: "maximum constraint added when there was none previously : 253"
+        # registry.loadBalancerAddress is a load balancer URL. The limit keeps
+        # the cost of its CEL rule low; real addresses are far shorter.
+        - apiVersion: "operator.dpu.nvidia.com/v1alpha1"
+          kind: "DPFOperatorConfig"
+          field: ".spec.provisioningController.registry.loadBalancerAddress"
+          error: "maximum constraint added when there was none previously : 2048"

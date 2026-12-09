@@ -21,6 +21,7 @@ import (
 
 	"github.com/nvidia/doca-platform/pkg/conditions"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -169,6 +170,13 @@ type DPUClusterStatus struct {
 
 	// +optional
 	Conditions []metav1.Condition `json:"conditions"`
+
+	// IPFamilies are the IP families the cluster runs with, preferred first:
+	// [IPv4], [IPv6] or [IPv6, IPv4]. The DPUCluster controller sets them on
+	// every reconcile, and they never change. Today every DPU cluster is IPv4.
+	// +kubebuilder:validation:MaxItems=2
+	// +optional
+	IPFamilies []corev1.IPFamily `json:"ipFamilies,omitempty"`
 }
 
 // DPUClusterEtcdEncryptionAtRestStatus defines the observed

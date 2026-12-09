@@ -28,6 +28,7 @@ import (
 	"github.com/nvidia/doca-platform/pkg/conditions"
 
 	"github.com/fluxcd/pkg/runtime/patch"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -145,6 +146,9 @@ func (r *DPUClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	r.Allocator.SaveCluster(dc)
 	dc.Status.NodesCount = r.Allocator.GetDPUsCount(dc)
 	logger.V(3).Info(fmt.Sprintf("NodesCount: %d", dc.Status.NodesCount))
+	// A cluster's families will come from its own Service ranges. DPU clusters don't
+	// have Service ranges of their own yet, so every cluster is IPv4.
+	dc.Status.IPFamilies = []corev1.IPFamily{corev1.IPv4Protocol}
 
 	if dc.Status.Phase == provisioningv1.PhasePending {
 		dc.Status.Phase = provisioningv1.PhaseCreating

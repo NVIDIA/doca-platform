@@ -32,6 +32,7 @@ import (
 	"sync"
 
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
+	"github.com/nvidia/doca-platform/internal/provisioning/utils/netaddr"
 
 	"github.com/go-resty/resty/v2"
 	corev1 "k8s.io/api/core/v1"
@@ -736,6 +737,17 @@ type CSRInfo struct {
 	CSRString string
 }
 
+// generateCSRURL returns the URL of the Redfish GenerateCSR action on the BMC at host, an IP
+// address. An IPv6 address is written in brackets. The URL has no port, so the request goes to
+// the HTTPS default, 443.
+func generateCSRURL(host string) (string, error) {
+	urlHost, err := netaddr.URLHost(host)
+	if err != nil {
+		return "", err
+	}
+	return url.JoinPath("https://"+urlHost, RedfishAPIs.Path("APIGenerateCSR"))
+}
+
 // GenerateCSR generates a server CSR that can be signed by external CA. For more information, refer to
 // https://docs.nvidia.com/networking/display/bluefieldbmcv2410/redfish+certificate+management#src-704886301_RedfishCertificateManagement-forth
 func (c *Client) GenerateCSR(ctx context.Context, cn string) (*resty.Response, *CSRInfo, error) {
@@ -743,7 +755,7 @@ func (c *Client) GenerateCSR(ctx context.Context, cn string) (*resty.Response, *
 	if err != nil {
 		return nil, nil, err
 	}
-	urlString, err := url.JoinPath("https://", cn, RedfishAPIs.Path("APIGenerateCSR"))
+	urlString, err := generateCSRURL(cn)
 	if err != nil {
 		return nil, nil, err
 	}

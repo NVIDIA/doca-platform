@@ -582,8 +582,16 @@ BENCHMARK_PKGS ?= $$(grep -rl 'go:build benchmark' --include='*_test.go' . | gre
 # The tools under hack/tools are nested Go modules, which `go list ./...` above does not see.
 TOOL_MODULE_DIRS ?= $(shell find hack/tools -name go.mod -exec dirname {} \;)
 
+# The CRD upgrade test (test/crdupgrade) starts from the CRDs of the previous release, which
+# previous-release-crds copies from git. Without them the test is skipped, except in CI, where it fails.
+export PREVIOUS_RELEASE_CRDS_DIR ?= $(ARTIFACTS_DIR)/previous-release-crds
+
+.PHONY: previous-release-crds
+previous-release-crds: ## Copy the CRDs of the previous DPF release for the CRD upgrade test.
+	@hack/scripts/previous-release-crds.sh || echo "⚠️ Could not copy the previous release's CRDs. The CRD upgrade test is skipped without them, and fails in CI."
+
 .PHONY: test
-test: envtest helm test-benchmark test-tools ## Run tests (incl. benchmarks and the tool modules).
+test: envtest helm test-benchmark test-tools previous-release-crds ## Run tests (incl. benchmarks and the tool modules).
 	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(TOOLSDIR) -p path)" go test -timeout 0 $(TESTPKGS) $(GO_TEST_ARGS)
 
 .PHONY: test-tools
@@ -594,7 +602,7 @@ test-tools: ## Run the tests of the nested Go modules under hack/tools.
 	done
 
 .PHONY: test-report
-test-report: envtest helm gotestsum test-benchmark ## Run tests and generate a junit style report
+test-report: envtest helm gotestsum test-benchmark previous-release-crds ## Run tests and generate a junit style report
 	set +o errexit; GOTOOLCHAIN=$(GOTOOLCHAIN) KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(TOOLSDIR) -p path)" go test -timeout 0 -count 1 -race -json $(TESTPKGS) -coverprofile cover.out -coverpkg=$(COVERPKGS) > junit.stdout; echo $$? > junit.exitcode;
 	# The tool modules add their results to the same report, a failure keeps the exit code.
 	@for dir in $(TOOL_MODULE_DIRS); do \

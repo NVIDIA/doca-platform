@@ -29,6 +29,7 @@ import (
 	operatorv1 "github.com/nvidia/doca-platform/api/operator/v1alpha1"
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	providentity "github.com/nvidia/doca-platform/internal/provisioning/utils/certificate/identity"
+	"github.com/nvidia/doca-platform/internal/provisioning/utils/netaddr"
 	"github.com/nvidia/doca-platform/internal/spire"
 	dpfutils "github.com/nvidia/doca-platform/internal/utils"
 
@@ -669,8 +670,11 @@ func ResolveAPIServerAddress(overrides *operatorv1.Overrides, isZeroTrust bool) 
 		if overrides == nil || overrides.KubernetesAPIServerVIP == nil || overrides.KubernetesAPIServerPort == nil {
 			return "", "", fmt.Errorf("KubernetesAPIServerVIP and KubernetesAPIServerPort must be set in DPFOperatorConfig for zero-trust mode")
 		}
-		addr := fmt.Sprintf("https://%s:%d", *overrides.KubernetesAPIServerVIP, *overrides.KubernetesAPIServerPort)
-		return addr, "", nil
+		u, err := netaddr.HTTPSURL(*overrides.KubernetesAPIServerVIP, *overrides.KubernetesAPIServerPort)
+		if err != nil {
+			return "", "", fmt.Errorf("KubernetesAPIServerVIP and KubernetesAPIServerPort in DPFOperatorConfig: %w", err)
+		}
+		return u.String(), "", nil
 	}
 
 	host := defaultHost

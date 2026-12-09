@@ -1403,6 +1403,16 @@ spec:
                     maximum: 9216
                     minimum: 1280
                     type: integer
+                  ipFamilyPolicy:
+                    description: |-
+                      IPFamilyPolicy sets the families of DPU OOB ports (oob_net0) and DPU
+                      clusters. BMC communication follows the configured BMC address; IPv4
+                      BMCs are allowed with IPv6 DPU networking. The management cluster must
+                      support every required family. IPv4 is the default. The policy cannot
+                      be changed after DPFOperatorConfig is created.
+                    enum:
+                    - IPv4
+                    type: string
                 type: object
               nodeSRIOVDevicePluginController:
                 description: |-
@@ -1773,13 +1783,38 @@ spec:
                     type: integer
                   kubernetesAPIServerVIP:
                     description: |-
-                      KubernetesAPIServerVIP is the VIP the Kubernetes API server is accessible
-                      at. This setting enables specific underlying components deployed
-                      directly or indirectly by the DPF Operator to reach the Kubernetes API
-                      Server when the ClusterIP Kubernetes Service is not functional. If set,
-                      it should be set to an IP to ensure that components work even if DNS is
-                      not available in the cluster.
+                      KubernetesAPIServerVIP is the IPv4 VIP the Kubernetes API server is
+                      accessible at. This setting enables specific underlying components
+                      deployed directly or indirectly by the DPF Operator to reach the
+                      Kubernetes API Server when the ClusterIP Kubernetes Service is not
+                      functional. If set, it should be set to an IP to ensure that components
+                      work even if DNS is not available in the cluster. An IP must be a
+                      canonical global or private IPv4 address; a DNS name may have up to 253
+                      characters and must resolve to IPv4. With ipFamilyPolicy IPv6 or
+                      DualStack, the DPUs use kubernetesAPIServerVIPv6 instead, and this VIP
+                      is only needed for BMCs reached over IPv4, which download the BFB
+                      through it.
+                    maxLength: 253
                     type: string
+                    x-kubernetes-validations:
+                    - message: kubernetesAPIServerVIP must be a canonical global or
+                        private IPv4 address, or a DNS name
+                      rule: 'isIP(self) ? (ip(self).family() == 4 && ip.isCanonical(self)
+                        && ip(self).isGlobalUnicast()) : self.matches(''^[A-Za-z0-9]([-A-Za-z0-9]{0,61}[A-Za-z0-9])?([.][A-Za-z0-9]([-A-Za-z0-9]{0,61}[A-Za-z0-9])?)*$'')'
+                  kubernetesAPIServerVIPv6:
+                    description: |-
+                      KubernetesAPIServerVIPv6 is the IPv6 VIP the Kubernetes API server is
+                      accessible at. The DPUs use it when ipFamilyPolicy is IPv6 or DualStack:
+                      those policies require it, and only they allow it. It must be a
+                      canonical global or unique-local IPv6 address, or a DNS name of up to
+                      253 characters that resolves to IPv6.
+                    maxLength: 253
+                    type: string
+                    x-kubernetes-validations:
+                    - message: kubernetesAPIServerVIPv6 must be a canonical global
+                        or unique-local IPv6 address, or a DNS name
+                      rule: 'isIP(self) ? (ip(self).family() == 6 && ip.isCanonical(self)
+                        && ip(self).isGlobalUnicast()) : self.matches(''^[A-Za-z0-9]([-A-Za-z0-9]{0,61}[A-Za-z0-9])?([.][A-Za-z0-9]([-A-Za-z0-9]{0,61}[A-Za-z0-9])?)*$'')'
                   paused:
                     description: |-
                       Paused disables all reconciliation of the DPFOperatorConfig when set to
@@ -2250,8 +2285,15 @@ spec:
                           balancer controller and configure the LoadBalancerAddress field. Then
                           check the bfb-registry nodeport service and make your load balancer
                           controller to distribute the requests to the bfb-registry nodeport.
+                          An IPv6 address is written in brackets, as in any URL, for example
+                          https://[fd00:10:110::20]:30443.
+                        maxLength: 2048
                         pattern: ^https?://
                         type: string
+                        x-kubernetes-validations:
+                        - message: write an IPv6 address in brackets, for example
+                            https://[fd00:10:110::20]:30443
+                          rule: '!self.matches(''^https?://([^/?#@]*@)?[^/?#@[]*:[^/?#@]*:'')'
                       port:
                         description: |-
                           Port is the port on which the registry instances will listen
@@ -2517,7 +2559,9 @@ spec:
                       spireServerAddress:
                         description: |-
                           SPIREServerAddress is the address of the pre-installed SPIRE Server in
-                          host:port form (e.g. "spire-server.spire-system.svc:8081").
+                          host:port form (e.g. "spire-server.spire-system.svc:8081"). The DPUs
+                          connect to it, so an IP address must be in their family: IPv4 with
+                          ipFamilyPolicy IPv4, IPv6 in brackets with IPv6, either with DualStack.
                         maxLength: 263
                         minLength: 1
                         type: string
@@ -2580,11 +2624,17 @@ spec:
                     type: object
                     x-kubernetes-validations:
                     - message: spireServerAddress must be host:port with a valid DNS-1123
-                        host (e.g. spire-server.spire-system.svc:8081)
+                        host (e.g. spire-server.spire-system.svc:8081); an IPv6 host
+                        is written [addr]:port
                       rule: self.spireServerAddress.matches('^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?([.][A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*:[1-9][0-9]{0,4}$')
+                        || (self.spireServerAddress.matches('^[[][0-9a-fA-F:]+[]]:[1-9][0-9]{0,4}$')
+                        && isIP(self.spireServerAddress.substring(1, self.spireServerAddress.lastIndexOf(']')))
+                        && ip(self.spireServerAddress.substring(1, self.spireServerAddress.lastIndexOf(']'))).family()
+                        == 6)
                     - message: spireServerAddress port must be in 1-65535
-                      rule: '!self.spireServerAddress.contains('':'') || (int(self.spireServerAddress.split('':'')[1])
-                        >= 1 && int(self.spireServerAddress.split('':'')[1]) <= 65535)'
+                      rule: '!self.spireServerAddress.matches('':[0-9]{1,5}$'') ||
+                        int(self.spireServerAddress.substring(self.spireServerAddress.lastIndexOf('':'')
+                        + 1)) <= 65535'
                   vaultKMS:
                     description: |-
                       VaultKMS is the configuration for the standalone Vault/OpenBao KMS plugin
@@ -3444,6 +3494,36 @@ spec:
                 == (has(oldSelf.security) && has(oldSelf.security.certManagement)
                 && has(oldSelf.security.certManagement.trustBundleConfigMapName) ?
                 oldSelf.security.certManagement.trustBundleConfigMapName : ''dpf-ca-trust-bundle'')'
+            - message: ipFamilyPolicy can't be changed after DPFOperatorConfig is
+                created; changing the family of a running deployment isn't supported
+                in this release
+              rule: '(has(oldSelf.networking) && has(oldSelf.networking.ipFamilyPolicy)
+                ? oldSelf.networking.ipFamilyPolicy : ''IPv4'') == (has(self.networking)
+                && has(self.networking.ipFamilyPolicy) ? self.networking.ipFamilyPolicy
+                : ''IPv4'')'
+            - message: ipFamilyPolicy IPv6 and DualStack require deploymentMode zero-trust
+              rule: '!has(self.deploymentMode) || self.deploymentMode == ''zero-trust''
+                || !has(self.networking) || !has(self.networking.ipFamilyPolicy) ||
+                self.networking.ipFamilyPolicy == ''IPv4'''
+            - message: IPv6 and DualStack require kubernetesAPIServerVIPv6
+              rule: '(has(self.networking) && has(self.networking.ipFamilyPolicy)
+                ? self.networking.ipFamilyPolicy : ''IPv4'') == ''IPv4'' || (has(self.overrides)
+                && has(self.overrides.kubernetesAPIServerVIPv6))'
+            - message: kubernetesAPIServerVIPv6 is only allowed for IPv6 and DualStack
+              rule: '!has(self.overrides) || !has(self.overrides.kubernetesAPIServerVIPv6)
+                || (has(self.networking) && has(self.networking.ipFamilyPolicy) ?
+                self.networking.ipFamilyPolicy : ''IPv4'') != ''IPv4'''
+            - message: an IPv6 spireServerAddress needs ipFamilyPolicy IPv6 or DualStack
+              rule: '!has(self.security) || !has(self.security.spiffe) || !self.security.spiffe.spireServerAddress.startsWith(''['')
+                || (has(self.networking) && has(self.networking.ipFamilyPolicy) ?
+                self.networking.ipFamilyPolicy : ''IPv4'') != ''IPv4'''
+            - message: an IPv4 spireServerAddress needs ipFamilyPolicy IPv4 or DualStack
+              rule: '!has(self.security) || !has(self.security.spiffe) || self.security.spiffe.spireServerAddress.startsWith(''['')
+                || !self.security.spiffe.spireServerAddress.contains('':'') || !isIP(self.security.spiffe.spireServerAddress.substring(0,
+                self.security.spiffe.spireServerAddress.lastIndexOf('':''))) || ip(self.security.spiffe.spireServerAddress.substring(0,
+                self.security.spiffe.spireServerAddress.lastIndexOf('':''))).family()
+                != 4 || (has(self.networking) && has(self.networking.ipFamilyPolicy)
+                ? self.networking.ipFamilyPolicy : ''IPv4'') != ''IPv6'''
           status:
             description: DPFOperatorConfigStatus defines the observed state of DPFOperatorConfig
             properties:

@@ -17,7 +17,8 @@ limitations under the License.
 package v1alpha1
 
 import (
-	"fmt"
+	"net"
+	"strconv"
 
 	"github.com/nvidia/doca-platform/pkg/conditions"
 
@@ -580,12 +581,16 @@ func (d *DPUDevice) SetConditions(conditions []metav1.Condition) {
 	d.Status.Conditions = conditions
 }
 
+// BMCAddress returns the base URL of the BMC's Redfish service, for example
+// https://10.0.110.121:443 or https://[fd00:10:110::201]:443. It returns ""
+// until status records the BMC address and port.
 func (d *DPUDevice) BMCAddress() string {
 	if d.Status.BMCIP == nil || d.Status.BMCPort == nil {
 		return ""
 	}
 
-	return fmt.Sprintf("https://%s:%d", *d.Status.BMCIP, *d.Status.BMCPort)
+	port := strconv.FormatUint(uint64(*d.Status.BMCPort), 10)
+	return "https://" + net.JoinHostPort(*d.Status.BMCIP, port)
 }
 
 // +kubebuilder:object:root=true

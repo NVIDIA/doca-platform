@@ -1072,6 +1072,17 @@ func TestResolveNICFirmwareDownloadURL(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "https://registry.example.com/fw.bin", got)
 	})
+
+	t.Run("joins a registry URL with an IPv6 host in brackets", func(t *testing.T) {
+		got, err := resolveNICFirmwareDownloadURL("https://[fd00:10:110::20]:30443", "/bfb/components/fw.bin")
+		require.NoError(t, err)
+		assert.Equal(t, "https://[fd00:10:110::20]:30443/bfb/components/fw.bin", got)
+	})
+
+	t.Run("rejects a registry URL with an IPv6 host without brackets", func(t *testing.T) {
+		_, err := resolveNICFirmwareDownloadURL("https://fd00:10:110::20", "/bfb/components/fw.bin")
+		require.Error(t, err)
+	})
 }
 
 func TestNICProvisioning_ensureNICFirmwareImageSignature(t *testing.T) {

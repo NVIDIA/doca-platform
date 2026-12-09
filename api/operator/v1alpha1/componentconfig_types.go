@@ -402,7 +402,11 @@ type RegistryConfiguration struct {
 	// balancer controller and configure the LoadBalancerAddress field. Then
 	// check the bfb-registry nodeport service and make your load balancer
 	// controller to distribute the requests to the bfb-registry nodeport.
+	// An IPv6 address is written in brackets, as in any URL, for example
+	// https://[fd00:10:110::20]:30443.
 	// +kubebuilder:validation:Pattern="^https?://"
+	// +kubebuilder:validation:MaxLength=2048
+	// +kubebuilder:validation:XValidation:rule="!self.matches('^https?://([^/?#@]*@)?[^/?#@[]*:[^/?#@]*:')",message="write an IPv6 address in brackets, for example https://[fd00:10:110::20]:30443"
 	// +optional
 	LoadBalancerAddress *string `json:"loadBalancerAddress,omitempty"`
 
@@ -462,11 +466,13 @@ const DefaultDPUServiceSPIFFEIDTemplate = "spiffe://{{ .TrustDomain }}/dpu/{{ .S
 
 // SPIFFEConfiguration is the per-cluster SPIFFE bootstrap parameter set
 //
-// +kubebuilder:validation:XValidation:rule="self.spireServerAddress.matches('^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?([.][A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*:[1-9][0-9]{0,4}$')",message="spireServerAddress must be host:port with a valid DNS-1123 host (e.g. spire-server.spire-system.svc:8081)"
-// +kubebuilder:validation:XValidation:rule="!self.spireServerAddress.contains(':') || (int(self.spireServerAddress.split(':')[1]) >= 1 && int(self.spireServerAddress.split(':')[1]) <= 65535)",message="spireServerAddress port must be in 1-65535"
+// +kubebuilder:validation:XValidation:rule="self.spireServerAddress.matches('^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?([.][A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*:[1-9][0-9]{0,4}$') || (self.spireServerAddress.matches('^[[][0-9a-fA-F:]+[]]:[1-9][0-9]{0,4}$') && isIP(self.spireServerAddress.substring(1, self.spireServerAddress.lastIndexOf(']'))) && ip(self.spireServerAddress.substring(1, self.spireServerAddress.lastIndexOf(']'))).family() == 6)",message="spireServerAddress must be host:port with a valid DNS-1123 host (e.g. spire-server.spire-system.svc:8081); an IPv6 host is written [addr]:port"
+// +kubebuilder:validation:XValidation:rule="!self.spireServerAddress.matches(':[0-9]{1,5}$') || int(self.spireServerAddress.substring(self.spireServerAddress.lastIndexOf(':') + 1)) <= 65535",message="spireServerAddress port must be in 1-65535"
 type SPIFFEConfiguration struct {
 	// SPIREServerAddress is the address of the pre-installed SPIRE Server in
-	// host:port form (e.g. "spire-server.spire-system.svc:8081").
+	// host:port form (e.g. "spire-server.spire-system.svc:8081"). The DPUs
+	// connect to it, so an IP address must be in their family: IPv4 with
+	// ipFamilyPolicy IPv4, IPv6 in brackets with IPv6, either with DualStack.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=263
 	// +required

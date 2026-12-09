@@ -246,6 +246,18 @@ spec:
                 required:
                 - provider
                 type: object
+              ipFamilies:
+                description: |-
+                  IPFamilies are the IP families the cluster runs with, preferred first:
+                  [IPv4], [IPv6] or [IPv6, IPv4]. The DPUCluster controller sets them on
+                  every reconcile, and they never change. Today every DPU cluster is IPv4.
+                items:
+                  description: |-
+                    IPFamily represents the IP Family (IPv4 or IPv6). This type is used
+                    to express the family of an IP expressed by a type (e.g. service.spec.ipFamilies).
+                  type: string
+                maxItems: 2
+                type: array
               nodesCount:
                 description: NodesCount is the number of DPUs assigned to the cluster
                 minimum: 0

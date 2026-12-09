@@ -1,0 +1,221 @@
+# Objects as the previous release stores them, one set per deployment mode, of
+# every kind the IPv6 and dual-stack work changes. The CRD upgrade test creates
+# them with the previous release's CRDs and writes each status block through the
+# status subresource. Every object must stay valid there: the test fails on
+# create otherwise.
+apiVersion: operator.dpu.nvidia.com/v1alpha1
+kind: DPFOperatorConfig
+metadata:
+  name: dpfoperatorconfig
+  namespace: zero-trust
+spec:
+  deploymentMode: zero-trust
+  overrides:
+    kubernetesAPIServerVIP: 10.0.110.10
+    kubernetesAPIServerPort: 6443
+  networking:
+    controlPlaneMTU: 1500
+  flannel:
+    podCIDR: 10.244.0.0/14
+  dpuDetector:
+    disable: true
+  provisioningController:
+    dmsTimeout: 900
+    installInterface:
+      installViaRedfish:
+        skipDPUNodeDiscovery: false
+    registry:
+      loadBalancerAddress: https://10.0.110.20:30443
+  kamajiClusterManager:
+    disable: false
+status:
+  observedGeneration: 1
+  conditions:
+  - type: Ready
+    status: "True"
+    reason: Success
+    message: ""
+    lastTransitionTime: "2026-11-01T10:00:00Z"
+---
+apiVersion: operator.dpu.nvidia.com/v1alpha1
+kind: DPFOperatorConfig
+metadata:
+  name: dpfoperatorconfig
+  namespace: host-trusted
+spec:
+  deploymentMode: host-trusted
+  overrides:
+    kubernetesAPIServerVIP: 10.0.100.10
+    kubernetesAPIServerPort: 6443
+  networking:
+    controlPlaneMTU: 9000
+    highSpeedMTU: 9000
+    dpuNodeOOBBridgeName: br-oob
+  provisioningController:
+    dmsTimeout: 900
+    installInterface:
+      installViaHostAgent: {}
+  kamajiClusterManager:
+    disable: false
+  nodeSRIOVDevicePluginController:
+    disable: false
+status:
+  observedGeneration: 1
+  conditions:
+  - type: Ready
+    status: "True"
+    reason: Success
+    message: ""
+    lastTransitionTime: "2026-11-01T10:00:00Z"
+---
+apiVersion: provisioning.dpu.nvidia.com/v1alpha1
+kind: DPUCluster
+metadata:
+  name: dpu-cplane-tenant1
+  namespace: zero-trust
+spec:
+  type: kamaji
+  maxNodes: 1000
+  clusterEndpoint:
+    keepalived:
+      interface: br-oob
+      vip: 10.0.110.200
+      virtualRouterID: 126
+      nodeSelector:
+        node-role.kubernetes.io/control-plane: ""
+status:
+  phase: Ready
+  version: v1.33.5
+  nodesCount: 2
+  conditions:
+  - type: Ready
+    status: "True"
+    reason: Success
+    message: ""
+    lastTransitionTime: "2026-11-01T10:00:00Z"
+---
+apiVersion: provisioning.dpu.nvidia.com/v1alpha1
+kind: DPUCluster
+metadata:
+  name: dpu-cplane-static
+  namespace: host-trusted
+spec:
+  type: static
+  maxNodes: 10
+  kubeconfig: dpu-cplane-static-admin-conf
+status:
+  phase: Ready
+  version: v1.33.5
+  nodesCount: 1
+  conditions:
+  - type: Ready
+    status: "True"
+    reason: Success
+    message: ""
+    lastTransitionTime: "2026-11-01T10:00:00Z"
+---
+apiVersion: provisioning.dpu.nvidia.com/v1alpha1
+kind: DPUDevice
+metadata:
+  name: mt2402xz0001
+  namespace: zero-trust
+spec:
+  serialNumber: MT2402XZ0001
+  bmcIp: 10.0.110.201
+  bmcPort: 443
+status:
+  serialNumber: MT2402XZ0001
+  bmcIp: 10.0.110.201
+  bmcPort: 443
+  conditions:
+  - type: Ready
+    status: "True"
+    reason: Success
+    message: ""
+    lastTransitionTime: "2026-11-01T10:00:00Z"
+---
+apiVersion: provisioning.dpu.nvidia.com/v1alpha1
+kind: DPUDevice
+metadata:
+  name: mt2402xz0002
+  namespace: host-trusted
+spec:
+  serialNumber: MT2402XZ0002
+status:
+  serialNumber: MT2402XZ0002
+  conditions:
+  - type: Ready
+    status: "True"
+    reason: Success
+    message: ""
+    lastTransitionTime: "2026-11-01T10:00:00Z"
+---
+apiVersion: provisioning.dpu.nvidia.com/v1alpha1
+kind: DPUDiscovery
+metadata:
+  name: dpu-discovery
+  namespace: zero-trust
+spec:
+  ipRangeSpec:
+    ipRange:
+      startIP: 10.0.110.201
+      endIP: 10.0.110.220
+      port: 443
+  scanInterval: 1h0m0s
+status:
+  observedGeneration: 1
+  lastScanTime: "2026-11-01T10:00:00Z"
+  foundDPUs: 1
+---
+apiVersion: provisioning.dpu.nvidia.com/v1alpha1
+kind: DPU
+metadata:
+  name: worker-1-mt2402xz0001
+  namespace: zero-trust
+spec:
+  dpuNodeName: worker-1
+  dpuDeviceName: mt2402xz0001
+  serialNumber: MT2402XZ0001
+  bfb: bf-bundle
+  dpuFlavor: dpf-provisioning-hbn
+  nodeEffect:
+    noEffect: true
+  cluster:
+    name: dpu-cplane-tenant1
+    namespace: zero-trust
+status:
+  phase: Ready
+  conditions:
+  - type: Ready
+    status: "True"
+    reason: Success
+    message: ""
+    lastTransitionTime: "2026-11-01T10:00:00Z"
+---
+apiVersion: provisioning.dpu.nvidia.com/v1alpha1
+kind: DPU
+metadata:
+  name: worker-2-mt2402xz0002
+  namespace: host-trusted
+spec:
+  dpuNodeName: worker-2
+  dpuDeviceName: mt2402xz0002
+  serialNumber: MT2402XZ0002
+  bfb: bf-bundle
+  dpuFlavor: dpf-provisioning-hbn
+  nodeEffect:
+    taint:
+      key: dpu
+      value: provisioning
+      effect: NoSchedule
+  cluster:
+    name: dpu-cplane-static
+    namespace: host-trusted
+status:
+  phase: Ready
+  conditions:
+  - type: Ready
+    status: "True"
+    reason: Success
+    message: ""
+    lastTransitionTime: "2026-11-01T10:00:00Z"

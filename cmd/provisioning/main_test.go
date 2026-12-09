@@ -22,6 +22,7 @@ import (
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 )
 
+// TestResolveBFBRegistry checks URL formatting and API VIP validation.
 func TestResolveBFBRegistry(t *testing.T) {
 	tests := []struct {
 		name         string
@@ -46,6 +47,24 @@ func TestResolveBFBRegistry(t *testing.T) {
 			name:         "redfish with hostname VIP returns https host without port",
 			installIface: string(provisioningv1.InstallViaRedFish),
 			dmsPodEnvs:   []string{"KUBERNETES_SERVICE_HOST=api.example.com", "KUBERNETES_SERVICE_PORT=6443"},
+			want:         "https://api.example.com",
+		},
+		{
+			name:         "redfish with IPv6 API VIP returns the host in brackets",
+			installIface: string(provisioningv1.InstallViaRedFish),
+			dmsPodEnvs:   []string{"KUBERNETES_SERVICE_HOST=fd00:10:110::10", "KUBERNETES_SERVICE_PORT=6443"},
+			want:         "https://[fd00:10:110::10]",
+		},
+		{
+			name:         "load balancer with a bracketed IPv6 address is preserved",
+			lbAddress:    "https://[fd00:10:110::20]:30443",
+			installIface: string(provisioningv1.InstallViaRedFish),
+			want:         "https://[fd00:10:110::20]:30443",
+		},
+		{
+			name:         "redfish lowercases an uppercase DNS VIP",
+			installIface: string(provisioningv1.InstallViaRedFish),
+			dmsPodEnvs:   []string{"KUBERNETES_SERVICE_HOST=API.Example.com"},
 			want:         "https://api.example.com",
 		},
 		{
