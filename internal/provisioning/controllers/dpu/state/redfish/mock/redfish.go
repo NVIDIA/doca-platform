@@ -84,7 +84,8 @@ type RedfishMockServer struct {
 	dpuVersion                      DpuVersion               // Current DPU version
 	model                           string                   // DPU model string (optional override)
 	taskState                       string                   // Current task state: "Completed", "Exception", etc.
-	taskMessages                    []map[string]interface{} // Task messages for Exception state
+	taskStatus                      string                   // Task health: "OK", "Critical", etc. Omitted when empty.
+	taskMessages                    []map[string]interface{} // Task messages for Exception state or Critical status
 	concurrentUpdateBusyRemaining   int                      // Number of InstallBFB calls that return HTTP 400 "Another update is in progress"
 	concurrentUpdateBusyServed      int                      // How many 400 "Another update" responses were actually sent
 	installBFBStatus                int                      // Override HTTP status returned by InstallBFB; 0 means default 202
@@ -924,9 +925,12 @@ func (r *RedfishMockServer) handleGetTask(w http.ResponseWriter, req *http.Reque
 		"TaskState":       r.taskState,
 		"PercentComplete": 100,
 	}
+	if r.taskStatus != "" {
+		taskInfo["TaskStatus"] = r.taskStatus
+	}
 
-	// Add messages if taskState is Exception
-	if r.taskState == "Exception" && len(r.taskMessages) > 0 {
+	// Add messages if the task failed
+	if (r.taskState == "Exception" || r.taskStatus == "Critical") && len(r.taskMessages) > 0 {
 		taskInfo["Messages"] = r.taskMessages
 	}
 
@@ -1757,6 +1761,11 @@ func (r *RedfishMockServer) GetArmShutdownRequests() int {
 // SetTaskState sets the task state for the mock server
 func (r *RedfishMockServer) SetTaskState(state string) {
 	r.taskState = state
+}
+
+// SetTaskStatus sets the task health status (e.g. "OK", "Critical") for the mock server
+func (r *RedfishMockServer) SetTaskStatus(status string) {
+	r.taskStatus = status
 }
 
 // SetTaskMessages sets the task messages for the mock server

@@ -252,6 +252,23 @@ func (e pldmTaskExceptionError) Error() string {
 	return fmt.Sprintf("task %s is in Exception state", e.taskID)
 }
 
+// pldmTaskCriticalError is a Redfish firmware-update task that reached Completed with
+// TaskStatus Critical: the BMC finished the task but rejected components of the bundle
+// (e.g. VerificationFailed). Resubmitting the same bundle fails the same way, so callers
+// must fail the update instead of retrying or waiting for the Arm to shut down.
+type pldmTaskCriticalError struct {
+	taskID   string
+	messages []map[string]interface{}
+}
+
+// Error returns the task failure and any critical BMC messages.
+func (e pldmTaskCriticalError) Error() string {
+	if cause := diag.JoinCriticalMessages(e.messages); cause != "" {
+		return fmt.Sprintf("task %s completed with Critical status: %s", e.taskID, cause)
+	}
+	return fmt.Sprintf("task %s completed with Critical status", e.taskID)
+}
+
 // pldmTaskNotFoundError means the BMC no longer has the task record. This can happen after a
 // BMC restart even when the multipart upload completed, so callers must verify the staged
 // firmware inventory before deciding whether to continue or resubmit.
@@ -280,6 +297,14 @@ func monitorTask(ctx context.Context, client *rc.Client, taskID string) (bool, e
 	// nolint:goconst
 	if prog.TaskState == "Exception" {
 		return false, pldmTaskExceptionError{taskID: taskID, messages: prog.Messages}
+	}
+
+	// nolint:goconst
+	if prog.TaskState == "Completed" && prog.TaskStatus == "Critical" {
+		return false, pldmTaskCriticalError{
+			taskID:   taskID,
+			messages: prog.Messages,
+		}
 	}
 
 	if prog.PercentComplete < 100 {
@@ -521,6 +546,15 @@ func updatePldmFwBundle(ctx context.Context, dpu *provisioningv1.DPU, ctrlCtx *d
 			logger.Info("firmware update task is gone but the bundle is staged, continuing", "taskID", lostTask.taskID)
 			completed, err = true, nil
 		}
+	}
+
+	var taskCritical pldmTaskCriticalError
+	if errors.As(err, &taskCritical) {
+		logger.Error(err, "PLDM firmware update task completed with Critical status", "taskID", taskID)
+		cutil.SetDPUCondition(state, cutil.NewCondition(provisioningv1.DPUCondFwBundleUpdated.String(), err, "PldmTaskCompletedWithCriticalStatus", err.Error()))
+		state.RedfishTaskID = nil
+		state.Phase = provisioningv1.DPUError
+		return *state, nil
 	}
 
 	if err != nil {

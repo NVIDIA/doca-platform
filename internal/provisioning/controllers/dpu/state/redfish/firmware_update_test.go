@@ -1053,6 +1053,71 @@ var _ = Describe("FirmwareUpdate", func() {
 		Expect(status.RedfishTaskID).NotTo(BeNil())
 	})
 
+	It("should fail the firmware update without resubmitting when the task completed with Critical status", func() {
+		mockServer := createBF4MockRedfishServer()
+		defer mockServer.Stop()
+		mockServer.SetFirmwareVersions("old-bmc", "old-erot", "old-sbios", "old-nic")
+		mockServer.SetTaskState("Completed")
+		mockServer.SetTaskStatus("Critical")
+		mockServer.SetTaskMessages([]map[string]interface{}{
+			{
+				"Message":         "The task with Id '0' has completed with errors.",
+				"MessageId":       "TaskEvent.1.0.3.TaskCompletedWarning",
+				"MessageSeverity": "Critical",
+				"Resolution":      "None.",
+			},
+			{
+				"Message":    "Component image is identical.",
+				"MessageId":  "Update.1.0.ComponentImageIsIdentical",
+				"Resolution": "None.",
+				"Severity":   "OK",
+			},
+			{
+				"Message":    "Verification of image '26.11-0012' at 'BlueField_FW_CPU_0' failed.",
+				"MessageId":  "Update.1.0.VerificationFailed",
+				"Resolution": "None.",
+				"Severity":   "Critical",
+			},
+		})
+
+		createBMCAndMTLSSecretsForBF4(mockServer)
+		prepareBF4DPUDevice(mockServer)
+
+		pldmPath := createTempPldmFwBundle()
+		defer func() { _ = os.Remove(pldmPath) }()
+		createBlueFieldSoftware(pldmPath, true)
+
+		dpu := dpuObj(defaultDPUName)
+		dpu.Spec.DPUDeviceName = defaultDPUDeviceName
+		dpu.Spec.BlueFieldSoftware = ptr.To(defaultBlueFieldSWName)
+		dpu.Status.Phase = provisioningv1.DPUUpdateFirmware
+		dpu.Status.DPUType = provisioningv1.DPUTypeBlueField4
+		cutil.SetDPUCondition(&dpu.Status, cutil.NewCondition(
+			provisioningv1.DPUCondFwBundleSubmitted.String(),
+			nil,
+			"Submitting",
+			"Submitting PLDM Firmware",
+		))
+		taskID := "0"
+		dpu.Status.RedfishTaskID = &taskID
+
+		status, err := FirmwareUpdate(ctx, dpu, &dutil.ControllerContext{Client: k8sClient})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(status.Phase).To(Equal(provisioningv1.DPUError))
+		Expect(status.RedfishTaskID).To(BeNil())
+		criticalMsg := "task 0 completed with Critical status: The task with Id '0' has completed with errors.; Verification of image '26.11-0012' at 'BlueField_FW_CPU_0' failed."
+		Expect(status.Conditions).To(ContainElement(
+			And(
+				HaveField("Type", provisioningv1.DPUCondFwBundleUpdated.String()),
+				HaveField("Status", metav1.ConditionFalse),
+				HaveField("Reason", "PldmTaskCompletedWithCriticalStatus"),
+				HaveField("Message", criticalMsg),
+			),
+		))
+		Expect(mockServer.GetArmShutdownRequests()).To(Equal(0))
+		Expect(mockServer.GetPldmMultipartPOSTs()).To(Equal(0))
+	})
+
 	Context("submitted firmware update task", func() {
 		const lostTaskID = "lost-task"
 
