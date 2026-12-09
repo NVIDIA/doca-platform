@@ -97,7 +97,7 @@ type Params struct {
 	DPUAgentRepoURL      string
 	// DPUFlavorYAML is the marshaled DPUFlavor for custom bf.cfg templates.
 	// Default user-data does not write it; dpu-agent loads DPUFlavor from the API.
-	// DPUFlavorYAML is deprecated because DPUFlavor is loaded from the API instead.
+	// Custom templates can use it during early provisioning before API access is available.
 	DPUFlavorYAML  string
 	UbuntuPassword string
 	ConfigFiles    []WriteFile
