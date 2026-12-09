@@ -101,6 +101,10 @@ var _ = BeforeSuite(func() {
 	// Writes on the manager client bypass the cache and go directly to the API server.
 	Expect(testClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: utils.NSIObjectsNamespace}})).To(Succeed())
 
+	// set defaultRequeueAfter to 100 milliseconds, and the batch period before the NodeServiceInterfaces controller takes it
+	defaultRequeueAfter = 100 * time.Millisecond
+	nsiSyncBatchPeriod = 100 * time.Millisecond
+
 	reconciler := &ServiceChainSetReconciler{
 		Client: testClient,
 		Scheme: testManager.GetScheme(),
@@ -115,8 +119,12 @@ var _ = BeforeSuite(func() {
 	err = sisr.SetupWithManager(ctx, testManager)
 	Expect(err).ToNot(HaveOccurred())
 
-	// set defaultRequeueAfter to 100 milliseconds
-	defaultRequeueAfter = 100 * time.Millisecond
+	nsir := &NodeServiceInterfacesReconciler{
+		Client:    testClient,
+		APIReader: testManager.GetAPIReader(),
+	}
+	err = nsir.SetupWithManager(ctx, testManager)
+	Expect(err).ToNot(HaveOccurred())
 
 	// Enable NSI path for both SFC and VPC sets for the duration of the test suite.
 	featuregatetesting.SetFeatureGateDuringTest(GinkgoT(), features.MutableGates, features.NSIPathForSFC, true)

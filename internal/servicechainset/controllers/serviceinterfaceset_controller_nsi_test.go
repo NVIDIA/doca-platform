@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"testing"
 	"time"
 
 	dpuservicev1 "github.com/nvidia/doca-platform/api/dpuservice/v1alpha1"
@@ -536,6 +537,51 @@ var _ = Describe("ServiceInterfaceSet Controller — NSI path", func() {
 			}, timeout*3, interval).Should(Succeed())
 		})
 
+		It("should drop the per-set field managers of an older release on the next write", func() {
+			matchLabels := map[string]string{"role": "nsi-upgrade"}
+			nodeName := "nsi-upgrade-node"
+			cleanupObjects = append(cleanupObjects, createNode(ctx, nodeName, matchLabels))
+			sis := createServiceInterfaceSet(ctx, testNS.Name, &metav1.LabelSelector{MatchLabels: matchLabels})
+			cleanupObjects = append(cleanupObjects, sis)
+			entryName := interfaceEntryName(testNS.Name, svcIfcSetName)
+			nsiKey := client.ObjectKey{Namespace: utils.NSIObjectsNamespace, Name: nsiName(nodeName, dpuservicev1.NSITypeSFC)}
+
+			By("Applying the entry with a per-set field manager, as an older release did")
+			nsi := &dpuservicev1.NodeServiceInterfaces{}
+			Eventually(func(g Gomega) {
+				g.Expect(testClient.Get(ctx, nsiKey, nsi)).To(Succeed())
+				g.Expect(nsi.Spec.Interfaces).To(ConsistOf(HaveField("Name", entryName)))
+			}, timeout*3, interval).Should(Succeed())
+			legacy := &dpuservicev1.NodeServiceInterfaces{
+				ObjectMeta: metav1.ObjectMeta{Name: nsiKey.Name, Namespace: nsiKey.Namespace},
+				Spec:       nsi.Spec,
+			}
+			legacy.SetGroupVersionKind(dpuservicev1.NodeServiceInterfacesGroupVersionKind)
+			legacyManager := legacyNSIFieldManagerPrefix + testNS.Name + "_" + svcIfcSetName
+			Expect(testClient.Patch(ctx, legacy, client.Apply, client.ForceOwnership, client.FieldOwner(legacyManager))).To(Succeed())
+
+			By("Changing the set so its entry is written again")
+			got := &dpuservicev1.ServiceInterfaceSet{}
+			Expect(testClient.Get(ctx, client.ObjectKeyFromObject(sis), got)).To(Succeed())
+			updated := got.DeepCopy()
+			updated.Spec.Template.Labels = mergeMaps(updated.Spec.Template.Labels, map[string]string{"upgraded": "true"})
+			Expect(testClient.Patch(ctx, updated, client.MergeFrom(got))).To(Succeed())
+
+			By("Expecting the entry updated in place and the older release's field manager gone")
+			Eventually(func(g Gomega) {
+				g.Expect(testClient.Get(ctx, nsiKey, nsi)).To(Succeed())
+				g.Expect(nsi.Spec.Interfaces).To(ConsistOf(And(
+					HaveField("Name", entryName),
+					HaveField("Labels", HaveKeyWithValue("upgraded", "true")),
+				)))
+				managers := make([]string, 0, len(nsi.ManagedFields))
+				for _, entry := range nsi.ManagedFields {
+					managers = append(managers, entry.Manager)
+				}
+				g.Expect(managers).NotTo(ContainElement(legacyManager))
+			}, timeout*3, interval).Should(Succeed())
+		})
+
 		It("should not create duplicate entries when the same field manager reconciles multiple times", func() {
 			By("Creating 1 matching node")
 			matchLabels := map[string]string{"role": "nsi-idem"}
@@ -902,3 +948,114 @@ var _ = Describe("ServiceInterfaceSet Controller — NSI path", func() {
 		})
 	})
 })
+
+func TestNextNSIEntries(t *testing.T) {
+	entry := func(name string) dpuservicev1.InterfaceEntry {
+		e := testInterfaceEntry()
+		e.Name = name
+		return e
+	}
+	terminating := func(e dpuservicev1.InterfaceEntry) dpuservicev1.InterfaceEntry {
+		e.Terminating = true
+		return e
+	}
+	nsiOf := func(entries ...dpuservicev1.InterfaceEntry) *dpuservicev1.NodeServiceInterfaces {
+		return &dpuservicev1.NodeServiceInterfaces{
+			Spec: dpuservicev1.NodeServiceInterfacesSpec{Node: "node1", Type: dpuservicev1.NSITypeSFC, Interfaces: entries},
+		}
+	}
+	released := func(nsi *dpuservicev1.NodeServiceInterfaces, entryName string) *dpuservicev1.NodeServiceInterfaces {
+		for i := range nsi.Spec.Interfaces {
+			if nsi.Spec.Interfaces[i].Name != entryName {
+				continue
+			}
+			status := dpuservicev1.InterfaceEntryStatus{
+				Name:       entryName,
+				Conditions: []metav1.Condition{{Type: string(dpuservicev1.ResourceReleased), Status: metav1.ConditionTrue, Reason: "Success"}},
+			}
+			status.SetObservedSpecHash(&nsi.Spec.Interfaces[i])
+			nsi.Status.InterfaceStatuses = append(nsi.Status.InterfaceStatuses, status)
+		}
+		return nsi
+	}
+	desiredOf := func(entries ...dpuservicev1.InterfaceEntry) map[string]dpuservicev1.InterfaceEntry {
+		desired := map[string]dpuservicev1.InterfaceEntry{}
+		for _, e := range entries {
+			desired[e.Name] = e
+		}
+		return desired
+	}
+	relabeled := entry("ns_a")
+	relabeled.Labels = map[string]string{"a": "2"}
+
+	tests := []struct {
+		name    string
+		current *dpuservicev1.NodeServiceInterfaces
+		desired map[string]dpuservicev1.InterfaceEntry
+		// want lists the entries, written as name or name(terminating), or the label value for ns_a.
+		want []string
+	}{
+		{
+			name: "no NSI and nothing desired",
+		},
+		{
+			name:    "new entries of a missing NSI are sorted by name",
+			desired: desiredOf(entry("ns_b"), entry("ns_a")),
+			want:    []string{"ns_a", "ns_b"},
+		},
+		{
+			name:    "existing entries keep their place and new ones are added after them",
+			current: nsiOf(entry("ns_c")),
+			desired: desiredOf(entry("ns_a"), entry("ns_c")),
+			want:    []string{"ns_c", "ns_a"},
+		},
+		{
+			name:    "a changed entry is updated in place",
+			current: nsiOf(entry("ns_a")),
+			desired: desiredOf(relabeled),
+			want:    []string{"ns_a=2"},
+		},
+		{
+			name:    "an entry not desired anymore is marked Terminating",
+			current: nsiOf(entry("ns_a"), entry("ns_b")),
+			desired: desiredOf(entry("ns_b")),
+			want:    []string{"ns_a(terminating)", "ns_b"},
+		},
+		{
+			name:    "a Terminating entry waits for its release",
+			current: nsiOf(terminating(entry("ns_a"))),
+			want:    []string{"ns_a(terminating)"},
+		},
+		{
+			name:    "a released entry is removed",
+			current: released(nsiOf(terminating(entry("ns_a"))), "ns_a"),
+		},
+		{
+			name:    "a Terminating entry desired again is revived",
+			current: nsiOf(terminating(entry("ns_a"))),
+			desired: desiredOf(entry("ns_a")),
+			want:    []string{"ns_a"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			var got []string
+			for _, e := range nextNSIEntries(tt.current, tt.desired) {
+				name := e.Name
+				if e.Terminating {
+					name += "(terminating)"
+				}
+				if e.Name == "ns_a" && e.Labels["a"] == "2" {
+					name += "=2"
+				}
+				got = append(got, name)
+			}
+			if tt.want == nil {
+				g.Expect(got).To(BeEmpty())
+				return
+			}
+			g.Expect(got).To(Equal(tt.want))
+		})
+	}
+}

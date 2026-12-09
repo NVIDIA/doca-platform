@@ -103,6 +103,9 @@ func main() {
 	var enableHTTP2 bool
 	var syncPeriod time.Duration
 	var leaderElectionNamespace string
+	var kubeAPIQPS float32
+	var kubeAPIBurst int
+	var nsiWorkers int
 	var tracingOpts tracing.FlagOptions
 	fs.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "The address the metric endpoint binds to.")
 	fs.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
@@ -121,6 +124,9 @@ func main() {
 		"If set, HTTP/2 will be enabled for the metrics and webhook servers")
 	fs.DurationVar(&syncPeriod, "sync-period", 10*time.Minute,
 		"The minimum interval at which watched resources are reconciled.")
+	fs.Float32Var(&kubeAPIQPS, "kube-api-qps", 50, "The QPS limit of the client to the API server.")
+	fs.IntVar(&kubeAPIBurst, "kube-api-burst", 100, "The burst limit of the client to the API server.")
+	fs.IntVar(&nsiWorkers, "nsi-workers", 10, "The number of nodes the NodeServiceInterfaces controller syncs at once.")
 	tracing.AddFlags(&tracingOpts, fs)
 	logsv1.AddFlags(logOptions, fs)
 	features.MutableGates.AddFlag(fs)
@@ -186,7 +192,10 @@ func main() {
 		}
 	}
 
-	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
+	restConfig := ctrl.GetConfigOrDie()
+	restConfig.QPS = kubeAPIQPS
+	restConfig.Burst = kubeAPIBurst
+	mgr, err := ctrl.NewManager(restConfig, ctrl.Options{
 		Scheme:                  scheme,
 		Metrics:                 metricsOpts,
 		PprofBindAddress:        pprofBindAddr,
@@ -209,7 +218,7 @@ func main() {
 		os.Exit(1)
 	}
 	ctx := ctrl.SetupSignalHandler()
-	if err := setupControllers(ctx, mgr); err != nil {
+	if err := setupControllers(ctx, mgr, nsiWorkers); err != nil {
 		setupLog.Error(err, "unable to create controller")
 		os.Exit(1)
 	}
@@ -242,12 +251,19 @@ func managerCacheOptions(syncPeriod time.Duration) cache.Options {
 }
 
 // setupControllers registers all the controllers of this binary with mgr.
-func setupControllers(ctx context.Context, mgr ctrl.Manager) error {
+func setupControllers(ctx context.Context, mgr ctrl.Manager, nsiWorkers int) error {
 	if err := (&sfcsetcontroller.ServiceInterfaceSetReconciler{
 		Client: mgr.GetClient(),
 		Scheme: mgr.GetScheme(),
 	}).SetupWithManager(ctx, mgr); err != nil {
 		return fmt.Errorf("ServiceInterfaceSet: %w", err)
+	}
+	if err := (&sfcsetcontroller.NodeServiceInterfacesReconciler{
+		Client:                  mgr.GetClient(),
+		APIReader:               mgr.GetAPIReader(),
+		MaxConcurrentReconciles: nsiWorkers,
+	}).SetupWithManager(ctx, mgr); err != nil {
+		return fmt.Errorf("NodeServiceInterfaces: %w", err)
 	}
 	if err := (&sfcsetcontroller.ServiceChainSetReconciler{
 		Client: mgr.GetClient(),

@@ -91,3 +91,57 @@ func TestServiceChainSetCreateOrUpdateChildWritesNoTraceContextWithoutUpstream(t
 	g.Expect(serviceChains.Items).To(HaveLen(1))
 	g.Expect(serviceChains.Items[0].Annotations).ToNot(HaveKey(tracing.GeneratedTraceParentAnnotation))
 }
+
+func TestNSIWriteTrigger(t *testing.T) {
+	entry := func(name, label string) dpuservicev1.InterfaceEntry {
+		return dpuservicev1.InterfaceEntry{Name: name, Labels: map[string]string{"l": label}}
+	}
+	setA := &dpuservicev1.ServiceInterfaceSet{ObjectMeta: metav1.ObjectMeta{Name: "a"}}
+	setB := &dpuservicev1.ServiceInterfaceSet{ObjectMeta: metav1.ObjectMeta{Name: "b"}}
+	setsByEntry := map[string]*dpuservicev1.ServiceInterfaceSet{"ns_a": setA, "ns_b": setB}
+	old := []dpuservicev1.InterfaceEntry{entry("ns_a", "1"), entry("ns_b", "1")}
+
+	tests := []struct {
+		name string
+		next []dpuservicev1.InterfaceEntry
+		want *dpuservicev1.ServiceInterfaceSet
+	}{
+		{name: "nothing changed", next: old},
+		{name: "a changed entry", next: []dpuservicev1.InterfaceEntry{entry("ns_a", "1"), entry("ns_b", "2")}, want: setB},
+		{name: "a removed entry", next: []dpuservicev1.InterfaceEntry{entry("ns_b", "1")}, want: setA},
+		{name: "the first changed entry by name", next: []dpuservicev1.InterfaceEntry{entry("ns_a", "2"), entry("ns_b", "2")}, want: setA},
+		{name: "a new entry of a set that is gone", next: []dpuservicev1.InterfaceEntry{entry("ns_a", "1"), entry("ns_b", "1"), entry("ns_gone", "1")}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			g.Expect(nsiWriteTrigger(old, tt.next, setsByEntry)).To(BeIdenticalTo(tt.want))
+		})
+	}
+}
+
+func TestInjectNSITracePropagatesTraceContextOfTheSet(t *testing.T) {
+	t.Cleanup(tracing.EnableForTest())
+	g := NewWithT(t)
+	set := &dpuservicev1.ServiceInterfaceSet{ObjectMeta: metav1.ObjectMeta{
+		Name:        "set",
+		Annotations: map[string]string{tracing.GeneratedTraceParentAnnotation: testTraceparent},
+	}}
+	nsi := &dpuservicev1.NodeServiceInterfaces{}
+
+	injectNSITrace(nsi, set)
+
+	g.Expect(nsi.Annotations).To(HaveKeyWithValue(tracing.GeneratedTraceParentAnnotation, testTraceparent))
+}
+
+func TestInjectNSITraceRemovesTheTraceOfAnEarlierChangeWithoutTrigger(t *testing.T) {
+	t.Cleanup(tracing.EnableForTest())
+	g := NewWithT(t)
+	nsi := &dpuservicev1.NodeServiceInterfaces{ObjectMeta: metav1.ObjectMeta{
+		Annotations: map[string]string{tracing.GeneratedTraceParentAnnotation: testTraceparent, "other": "kept"},
+	}}
+
+	injectNSITrace(nsi, nil)
+
+	g.Expect(nsi.Annotations).To(Equal(map[string]string{"other": "kept"}))
+}

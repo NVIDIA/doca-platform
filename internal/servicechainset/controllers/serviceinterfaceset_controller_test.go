@@ -32,11 +32,13 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	utilrand "k8s.io/apimachinery/pkg/util/rand"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
@@ -1072,90 +1074,59 @@ func TestServiceInterfaceUpToDate(t *testing.T) {
 	}
 }
 
+// TestNodesWithoutNSIEntryOfAnOlderTemplate covers a template change whose entries are not written yet. The set must
+// not count the old entries, or it would be reported Ready on them.
+func TestNodesWithoutNSIEntryOfAnOlderTemplate(t *testing.T) {
+	g := NewWithT(t)
+	scheme := runtime.NewScheme()
+	g.Expect(dpuservicev1.AddToScheme(scheme)).To(Succeed())
+
+	set := &dpuservicev1.ServiceInterfaceSet{
+		ObjectMeta: metav1.ObjectMeta{Name: "set", Namespace: "ns"},
+		Spec: dpuservicev1.ServiceInterfaceSetSpec{
+			Template: dpuservicev1.ServiceInterfaceSpecTemplate{
+				Spec: dpuservicev1.ServiceInterfaceSpec{
+					InterfaceType: dpuservicev1.InterfaceTypeVF,
+					VF:            &dpuservicev1.VF{VFID: 0},
+				},
+			},
+		},
+	}
+	entryName := interfaceEntryName(set.Namespace, set.Name)
+	nsi := func(node string) *dpuservicev1.NodeServiceInterfaces {
+		return &dpuservicev1.NodeServiceInterfaces{
+			ObjectMeta: metav1.ObjectMeta{Name: node + "-sfc", Namespace: utils.NSIObjectsNamespace},
+			Spec: dpuservicev1.NodeServiceInterfacesSpec{
+				Node: node, Type: dpuservicev1.NSITypeSFC,
+				Interfaces: []dpuservicev1.InterfaceEntry{buildInterfaceEntry(set, entryName, node)},
+			},
+		}
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).
+		WithObjects(nsi("node-1"), nsi("node-2")).
+		WithIndex(&dpuservicev1.NodeServiceInterfaces{}, nsiEntryNameField, nsiEntryNames).
+		Build()
+	r := &ServiceInterfaceSetReconciler{Client: c}
+	nodes := &corev1.NodeList{Items: []corev1.Node{
+		{ObjectMeta: metav1.ObjectMeta{Name: "node-1"}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "node-2"}},
+	}}
+
+	missing, err := r.nodesWithoutNSIEntry(context.Background(), set, nodes)
+	g.Expect(err).ToNot(HaveOccurred())
+	g.Expect(missing).To(BeEmpty())
+
+	set.Spec.Template.Spec.VF.VFID = 7
+	missing, err = r.nodesWithoutNSIEntry(context.Background(), set, nodes)
+	g.Expect(err).ToNot(HaveOccurred())
+	g.Expect(missing).To(Equal([]string{"node-1", "node-2"}))
+}
+
 func testInterfaceEntry() dpuservicev1.InterfaceEntry {
 	return dpuservicev1.InterfaceEntry{
 		Name:          "ns_set",
 		Labels:        map[string]string{"a": "1"},
 		InterfaceType: dpuservicev1.InterfaceTypeVF,
 		VF:            &dpuservicev1.VF{VFID: 0, PFID: 1},
-	}
-}
-
-func testOwnedNSIEntry() ownedNSIEntry {
-	return ownedNSIEntry{
-		NSI: &dpuservicev1.NodeServiceInterfaces{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: nsiName("node1", dpuservicev1.NSITypeSFC),
-				Labels: map[string]string{
-					nsiNodeLabel: "node1",
-					nsiTypeLabel: dpuservicev1.NSITypeSFC,
-				},
-			},
-			Spec: dpuservicev1.NodeServiceInterfacesSpec{
-				Node:       "node1",
-				Type:       dpuservicev1.NSITypeSFC,
-				Interfaces: []dpuservicev1.InterfaceEntry{testInterfaceEntry()},
-			},
-		},
-		Entry: testInterfaceEntry(),
-	}
-}
-
-func TestNSIEntryUpToDate(t *testing.T) {
-	tests := []struct {
-		name    string
-		owned   func(*ownedNSIEntry)
-		desired func(*dpuservicev1.InterfaceEntry)
-		nsiType string
-		want    bool
-	}{
-		{name: "identical", want: true},
-		{
-			name:    "nil and empty annotations are equal",
-			desired: func(e *dpuservicev1.InterfaceEntry) { e.Annotations = map[string]string{} },
-			want:    true,
-		},
-		{
-			name:  "entry terminating",
-			owned: func(o *ownedNSIEntry) { o.Entry.Terminating = true },
-			want:  false,
-		},
-		{
-			name:  "entry field differs",
-			owned: func(o *ownedNSIEntry) { o.Entry.VF.VFID = 7 },
-			want:  false,
-		},
-		{
-			name:    "NSI type differs",
-			nsiType: dpuservicev1.NSITypeVPC,
-			want:    false,
-		},
-		{
-			name:  "type label missing",
-			owned: func(o *ownedNSIEntry) { delete(o.NSI.Labels, nsiTypeLabel) },
-			want:  false,
-		},
-		{
-			name:  "node label differs",
-			owned: func(o *ownedNSIEntry) { o.NSI.Labels[nsiNodeLabel] = "node2" },
-			want:  false,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			g := NewWithT(t)
-			owned, desired := testOwnedNSIEntry(), testInterfaceEntry()
-			if tt.owned != nil {
-				tt.owned(&owned)
-			}
-			if tt.desired != nil {
-				tt.desired(&desired)
-			}
-			nsiType := dpuservicev1.NSITypeSFC
-			if tt.nsiType != "" {
-				nsiType = tt.nsiType
-			}
-			g.Expect(nsiEntryUpToDate(owned, desired, "node1", nsiType)).To(Equal(tt.want))
-		})
 	}
 }

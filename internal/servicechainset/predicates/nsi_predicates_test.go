@@ -1,0 +1,130 @@
+/*
+Copyright 2026 NVIDIA
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package predicates
+
+import (
+	"testing"
+
+	dpuservicev1 "github.com/nvidia/doca-platform/api/dpuservice/v1alpha1"
+	"github.com/nvidia/doca-platform/pkg/conditions"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+)
+
+var ready, released = string(conditions.TypeReady), string(dpuservicev1.ResourceReleased)
+
+// testStatus returns an entry status with spec hash and the given conditions set to true.
+func testStatus(hash string, conds ...string) dpuservicev1.InterfaceEntryStatus {
+	s := dpuservicev1.InterfaceEntryStatus{Name: "ns_set", ObservedSpecHash: hash}
+	for _, c := range conds {
+		s.Conditions = append(s.Conditions, metav1.Condition{Type: c, Status: metav1.ConditionTrue})
+	}
+	return s
+}
+
+// testNSI returns an NSI with generation and the given entry statuses.
+func testNSI(generation int64, statuses ...dpuservicev1.InterfaceEntryStatus) *dpuservicev1.NodeServiceInterfaces {
+	return &dpuservicev1.NodeServiceInterfaces{
+		ObjectMeta: metav1.ObjectMeta{Generation: generation},
+		Status:     dpuservicev1.NodeServiceInterfacesStatus{InterfaceStatuses: statuses},
+	}
+}
+
+func TestNSIPredicate(t *testing.T) {
+	status, nsi := testStatus, testNSI
+	tests := []struct {
+		name     string
+		old, new *dpuservicev1.NodeServiceInterfaces
+		want     bool
+	}{
+		{name: "nothing changed", old: nsi(1, status("h1", ready)), new: nsi(1, status("h1", ready)), want: false},
+		{name: "spec change", old: nsi(1), new: nsi(2), want: true},
+		{name: "entry becomes ready", old: nsi(1, status("h1")), new: nsi(1, status("h1", ready)), want: true},
+		{name: "new spec hash", old: nsi(1, status("h1")), new: nsi(1, status("h2")), want: true},
+		{name: "entry is released", old: nsi(1, status("h1")), new: nsi(1, status("h1", released)), want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := (NSIPredicate{}).Update(event.UpdateEvent{ObjectOld: tt.old, ObjectNew: tt.new}); got != tt.want {
+				t.Errorf("Update() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestNSIReleasedPredicate(t *testing.T) {
+	status, nsi := testStatus, testNSI
+	tests := []struct {
+		name     string
+		old, new *dpuservicev1.NodeServiceInterfaces
+		want     bool
+	}{
+		{name: "spec change", old: nsi(1), new: nsi(2), want: false},
+		{name: "entry becomes ready", old: nsi(1, status("h1")), new: nsi(1, status("h1", ready)), want: false},
+		{name: "entry is released", old: nsi(1, status("h1", ready)), new: nsi(1, status("h1", released)), want: true},
+		{name: "new entry status already released", old: nsi(1), new: nsi(1, status("h1", released)), want: true},
+		{name: "released for a new hash", old: nsi(1, status("h1", released)), new: nsi(1, status("h2", released)), want: true},
+		{name: "still released", old: nsi(1, status("h1", released)), new: nsi(1, status("h1", released)), want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := (NSIReleasedPredicate{}).Update(event.UpdateEvent{ObjectOld: tt.old, ObjectNew: tt.new}); got != tt.want {
+				t.Errorf("Update() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+
+	if (NSIReleasedPredicate{}).Create(event.CreateEvent{Object: nsi(1)}) {
+		t.Error("Create() = true, want false")
+	}
+	if !(NSIReleasedPredicate{}).Delete(event.DeleteEvent{Object: nsi(1)}) {
+		t.Error("Delete() = false, want true")
+	}
+}
+
+func TestServiceInterfaceSetEntriesChangedPredicate(t *testing.T) {
+	set := func(change func(*dpuservicev1.ServiceInterfaceSet)) *dpuservicev1.ServiceInterfaceSet {
+		s := &dpuservicev1.ServiceInterfaceSet{ObjectMeta: metav1.ObjectMeta{Generation: 1}}
+		change(s)
+		return s
+	}
+	unchanged := func(*dpuservicev1.ServiceInterfaceSet) {}
+
+	tests := []struct {
+		name   string
+		change func(*dpuservicev1.ServiceInterfaceSet)
+		want   bool
+	}{
+		{name: "nothing changed", change: unchanged, want: false},
+		{name: "status changed", change: func(s *dpuservicev1.ServiceInterfaceSet) { s.Status.ObservedGeneration = 1 }, want: false},
+		{name: "spec changed", change: func(s *dpuservicev1.ServiceInterfaceSet) { s.Generation = 2 }, want: true},
+		{name: "labels changed", change: func(s *dpuservicev1.ServiceInterfaceSet) { s.Labels = map[string]string{"a": "b"} }, want: true},
+		{name: "annotations changed", change: func(s *dpuservicev1.ServiceInterfaceSet) { s.Annotations = map[string]string{"a": "b"} }, want: true},
+		{name: "finalizers changed", change: func(s *dpuservicev1.ServiceInterfaceSet) { s.Finalizers = []string{"a"} }, want: true},
+		{name: "deletion started", change: func(s *dpuservicev1.ServiceInterfaceSet) { s.DeletionTimestamp = ptr.To(metav1.Now()) }, want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := event.UpdateEvent{ObjectOld: set(unchanged), ObjectNew: set(tt.change)}
+			if got := ServiceInterfaceSetEntriesChangedPredicate().Update(e); got != tt.want {
+				t.Errorf("Update() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}

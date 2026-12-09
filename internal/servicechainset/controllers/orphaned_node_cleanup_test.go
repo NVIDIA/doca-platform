@@ -345,8 +345,10 @@ var _ = Describe("Cleanup of objects left behind by a node that no longer exists
 		})
 
 		It("doesn't delete an NSI that got a new entry after it was read as empty", func() {
-			// The NSI is never empty in the cluster: running controllers delete empty NSIs of absent nodes, which would
-			// race with the spec. Only the copy read earlier is emptied, so that it looks like a stale empty read.
+			// The NSI is never empty in the cluster and its node exists: the running controller deletes empty NSIs and the
+			// NSIs of absent nodes right away, which would race with the spec. Only the copy read earlier is emptied,
+			// so that it looks like a stale empty read.
+			newNode("orphan-nsi-stale")
 			entry := func(name string) dpuservicev1.InterfaceEntry {
 				return dpuservicev1.InterfaceEntry{
 					Name:          name,
@@ -363,31 +365,25 @@ var _ = Describe("Cleanup of objects left behind by a node that no longer exists
 			updated.Spec.Interfaces = append(updated.Spec.Interfaces, entry("late-entry"))
 			Expect(testClient.Patch(ctx, updated, client.MergeFrom(nsi))).To(Succeed())
 
-			reconciler := &ServiceInterfaceSetReconciler{Client: testClient}
-			Expect(apierrors.IsConflict(reconciler.deleteNSIIfEmpty(ctx, stale))).To(BeTrue())
+			nsir := &NodeServiceInterfacesReconciler{Client: testClient, APIReader: testClient}
+			Expect(apierrors.IsConflict(nsir.deleteNSI(ctx, stale))).To(BeTrue())
 			Expect(testClient.Get(ctx, client.ObjectKeyFromObject(nsi), &dpuservicev1.NodeServiceInterfaces{})).To(Succeed())
 		})
 
-		It("doesn't try to delete an empty NSI that is already being deleted", func() {
+		It("keeps the finalizer of an NSI being deleted while its node exists", func() {
 			newNode("orphan-nsi-live")
 			nsi := createEmptyNSI("orphan-nsi-live", dpuservicev1.NodeServiceInterfacesFinalizer)
 			Expect(testClient.Delete(ctx, nsi)).To(Succeed())
 
-			By("Reading the NSI once it is seen as being deleted, then changing it so that the copy is stale")
-			stale := &dpuservicev1.NodeServiceInterfaces{}
-			Eventually(func(g Gomega) {
-				g.Expect(testClient.Get(ctx, client.ObjectKeyFromObject(nsi), stale)).To(Succeed())
-				g.Expect(stale.DeletionTimestamp.IsZero()).To(BeFalse())
-			}, timeout, interval).Should(Succeed())
-			bumpResourceVersion(nsi)
-
-			reconciler := &ServiceInterfaceSetReconciler{Client: testClient}
-			Expect(reconciler.deleteNSIIfEmpty(ctx, stale)).To(Succeed())
-			Expect(testClient.Get(ctx, client.ObjectKeyFromObject(nsi), nsi)).To(Succeed())
-			Expect(nsi.Finalizers).To(ConsistOf(dpuservicev1.NodeServiceInterfacesFinalizer))
+			Consistently(func(g Gomega) {
+				g.Expect(testClient.Get(ctx, client.ObjectKeyFromObject(nsi), nsi)).To(Succeed())
+				g.Expect(nsi.Finalizers).To(ConsistOf(dpuservicev1.NodeServiceInterfacesFinalizer))
+			}, 3*time.Second, interval).Should(Succeed())
 		})
 
 		It("doesn't release finalizers of an object that changed after it was read", func() {
+			// Its node exists, so the running controller never releases the finalizer, which would race with the spec.
+			newNode("orphan-nsi-lock")
 			nsi := createEmptyNSI("orphan-nsi-lock", dpuservicev1.NodeServiceInterfacesFinalizer)
 			stale := nsi.DeepCopy()
 			bumpResourceVersion(nsi)

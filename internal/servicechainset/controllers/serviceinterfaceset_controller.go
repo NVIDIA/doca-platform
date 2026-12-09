@@ -75,7 +75,8 @@ const (
 
 var _ serviceSetReconciler = &ServiceInterfaceSetReconciler{}
 
-// ServiceInterfaceSetReconciler reconciles a ServiceInterfaceSet object
+// ServiceInterfaceSetReconciler reconciles a ServiceInterfaceSet object. In NSI mode the NodeServiceInterfaces
+// controller writes its entries, the reconciler reports their status and holds the finalizer until they are gone.
 type ServiceInterfaceSetReconciler struct {
 	client.Client
 	Scheme *runtime.Scheme
@@ -86,7 +87,7 @@ type ServiceInterfaceSetReconciler struct {
 // +kubebuilder:rbac:groups=svc.dpu.nvidia.com,resources=serviceinterfacesets/finalizers,verbs=update
 // +kubebuilder:rbac:groups=svc.dpu.nvidia.com,resources=serviceinterfaces,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=svc.dpu.nvidia.com,resources=serviceinterfaces/finalizers,verbs=update
-// +kubebuilder:rbac:groups=svc.dpu.nvidia.com,resources=nodeserviceinterfaces,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=svc.dpu.nvidia.com,resources=nodeserviceinterfaces,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=nodes,verbs=get;list;watch
 
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
@@ -206,7 +207,7 @@ func (r *ServiceInterfaceSetReconciler) reconcile(ctx context.Context, serviceIn
 			return ctrl.Result{}, fmt.Errorf("get node list: %w", err)
 		}
 
-		err = r.reconcileNSI(ctx, serviceInterfaceSet, nodeList)
+		missing, err := r.nodesWithoutNSIEntry(ctx, serviceInterfaceSet, nodeList)
 		if err != nil {
 			conditions.AddFalse(
 				serviceInterfaceSet,
@@ -215,6 +216,16 @@ func (r *ServiceInterfaceSetReconciler) reconcile(ctx context.Context, serviceIn
 				conditions.ConditionMessage(fmt.Sprintf("Error occurred: %s", err.Error())),
 			)
 			return ctrl.Result{}, err
+		}
+		if len(missing) > 0 {
+			// The NodeServiceInterfaces controller writes the entries, the set is reconciled once all are there.
+			conditions.AddFalse(
+				serviceInterfaceSet,
+				dpuservicev1.ConditionServiceInterfacesReconciled,
+				conditions.ReasonPending,
+				conditions.ConditionMessage(conditions.ReadyConditionMessage("NSI entries not written yet for nodes", missing)),
+			)
+			return ctrl.Result{RequeueAfter: defaultRequeueAfter}, nil
 		}
 
 		legacyServiceInterfaceMap, err := r.legacyChildMap(ctx, serviceInterfaceSet)
@@ -332,7 +343,7 @@ func (r *ServiceInterfaceSetReconciler) legacyChildMap(ctx context.Context, set 
 // deleted immediately, rather than waiting for a Ready entry that will never appear.
 // It returns the descriptors of the entries still awaited, keyed as <nsi>/<node>/<entry>.
 func (r *ServiceInterfaceSetReconciler) deleteLegacyChildrenWithReadyEntries(ctx context.Context, set *dpuservicev1.ServiceInterfaceSet, children map[string]client.Object, nodeList *corev1.NodeList) ([]string, error) {
-	owned, err := r.listNSIEntriesForServiceInterfaceSet(ctx, set)
+	owned, err := listNSIEntriesForServiceInterfaceSet(ctx, r.Client, set)
 	if err != nil {
 		return nil, fmt.Errorf("list owned NSI entries: %w", err)
 	}
@@ -534,12 +545,6 @@ type ownedNSIEntry struct {
 	Entry dpuservicev1.InterfaceEntry
 }
 
-// nsiFieldManager returns the SSA field manager name for a given ServiceInterfaceSet.
-// It is unique per (namespace, name) pair and stable across restarts.
-func nsiFieldManager(set *dpuservicev1.ServiceInterfaceSet) string {
-	return "serviceinterfaceset_" + set.Namespace + "_" + set.Name
-}
-
 // nsiName returns the name for the NodeServiceInterfaces object for the given
 // node and NSI type. Both inputs are included in the hash so that long node
 // names that cause base truncation do not collapse different (node, type) pairs
@@ -567,205 +572,49 @@ func nsiTypeForSet(set *dpuservicev1.ServiceInterfaceSet) string {
 	return dpuservicev1.NSITypeSFC
 }
 
-// reconcileNSI handles the NSI path of the main reconcile loop.
-func (r *ServiceInterfaceSetReconciler) reconcileNSI(ctx context.Context, set *dpuservicev1.ServiceInterfaceSet, nodeList *corev1.NodeList) error {
-	nsiType := nsiTypeForSet(set)
-
-	interfaceEntries, err := r.listNSIEntriesForServiceInterfaceSet(ctx, set)
+// nodesWithoutNSIEntry returns the selected nodes that have no active, up to date entry of set yet, sorted. An entry
+// of an older template doesn't count, so the set isn't reported Ready on the old entries before the new ones are written.
+func (r *ServiceInterfaceSetReconciler) nodesWithoutNSIEntry(ctx context.Context, set *dpuservicev1.ServiceInterfaceSet, nodeList *corev1.NodeList) ([]string, error) {
+	owned, err := listNSIEntriesForServiceInterfaceSet(ctx, r.Client, set)
 	if err != nil {
-		return fmt.Errorf("list interface entries for service interface set: %w", err)
+		return nil, fmt.Errorf("list owned NSI entries: %w", err)
 	}
-	ownedByNode := make(map[string]ownedNSIEntry, len(interfaceEntries))
-	// Build a stale map keyed by node name; entries are removed as we confirm they are still desired.
-	staleByNode := make(map[string]ownedNSIEntry, len(interfaceEntries))
-	for _, interfaceEntry := range interfaceEntries {
-		ownedByNode[interfaceEntry.NSI.Spec.Node] = interfaceEntry
-		staleByNode[interfaceEntry.NSI.Spec.Node] = interfaceEntry
-	}
-
-	entryName := interfaceEntryName(set.Namespace, set.Name)
+	nsiType := nsiTypeForSet(set)
+	var missing []string
 	for _, node := range nodeList.Items {
-		delete(staleByNode, node.Name)
-		if owned, ok := ownedByNode[node.Name]; ok &&
-			nsiEntryUpToDate(owned, buildInterfaceEntry(set, entryName, node.Name), node.Name, nsiType) {
-			continue
-		}
-		if err := r.createOrUpdateEntryInNSI(ctx, set, node.Name, nsiType); err != nil {
-			return fmt.Errorf("upsert NSI entry for node %s: %w", node.Name, err)
+		if !slices.ContainsFunc(owned, func(o ownedNSIEntry) bool {
+			return o.NSI.Spec.Node == node.Name && o.NSI.Spec.Type == nsiType && !o.Entry.Terminating &&
+				equality.Semantic.DeepEqual(o.Entry, buildInterfaceEntry(set, o.Entry.Name, node.Name))
+		}) {
+			missing = append(missing, node.Name)
 		}
 	}
-
-	for _, owned := range staleByNode {
-		if _, err := r.drainNSIEntry(ctx, set, owned); err != nil {
-			return err
-		}
-	}
-
-	return r.deleteEmptyNSIs(ctx)
+	slices.Sort(missing)
+	return missing, nil
 }
 
-// reconcileDeleteNSI handles the NSI path when the ServiceInterfaceSet is being deleted.
+// reconcileDeleteNSI handles the NSI path when the ServiceInterfaceSet is being deleted. The NodeServiceInterfaces
+// controller drains the entries of a deleted set, so the finalizer stays until they are gone.
 // Returns the count of entries still waiting for resource release.
 func (r *ServiceInterfaceSetReconciler) reconcileDeleteNSI(ctx context.Context, set *dpuservicev1.ServiceInterfaceSet) (int, error) {
 	if err := deleteSet(ctx, set, r.Client, r); err != nil {
 		return 0, fmt.Errorf("delete legacy ServiceInterface children: %w", err)
 	}
-	ownedEntries, err := r.listNSIEntriesForServiceInterfaceSet(ctx, set)
+	ownedEntries, err := listNSIEntriesForServiceInterfaceSet(ctx, r.Client, set)
 	if err != nil {
 		return 0, fmt.Errorf("list owned NSI entries: %w", err)
 	}
-
-	waiting := 0
-	for _, owned := range ownedEntries {
-		stillWaiting, err := r.drainNSIEntry(ctx, set, owned)
-		if err != nil {
-			return 0, err
-		}
-		if stillWaiting {
-			waiting++
-		}
-	}
-
-	if err := r.deleteEmptyNSIs(ctx); err != nil {
-		return 0, err
-	}
-
-	if waiting == 0 {
+	if len(ownedEntries) == 0 {
 		controllerutil.RemoveFinalizer(set, dpuservicev1.ServiceInterfaceSetFinalizer)
 	}
-	return waiting, nil
-}
-
-// drainNSIEntry marks the entry terminating and removes it once the node's sfc-controller released it. Returns true
-// while still waiting for that. If the node is gone nothing will release it, so the entry is removed right away.
-func (r *ServiceInterfaceSetReconciler) drainNSIEntry(ctx context.Context, set *dpuservicev1.ServiceInterfaceSet, owned ownedNSIEntry) (bool, error) {
-	nodeGone, err := isNodeGone(ctx, r.Client, owned.NSI.Spec.Node)
-	if err != nil {
-		return false, err
-	}
-	if !nodeGone {
-		if !owned.Entry.Terminating {
-			if err := r.markEntryTerminating(ctx, set, owned.NSI); err != nil {
-				return false, fmt.Errorf("mark NSI entry terminating on node %s: %w", owned.NSI.Spec.Node, err)
-			}
-			return true, nil
-		}
-		if !owned.NSI.IsEntryResourceReleased(&owned.Entry) {
-			return true, nil
-		}
-	}
-
-	updatedNSI, err := r.removeEntryFromNSI(ctx, set, owned.NSI)
-	if err != nil {
-		return false, fmt.Errorf("remove NSI entry on node %s: %w", owned.NSI.Spec.Node, err)
-	}
-	return false, r.deleteNSIIfEmpty(ctx, updatedNSI)
-}
-
-// createOrUpdateEntryInNSI creates or updates the NSI entry for this set on the given node.
-// It uses server-side apply with a per-set field manager so concurrent sets can safely
-// write to the same NSI object without clobbering each other's entries.
-func (r *ServiceInterfaceSetReconciler) createOrUpdateEntryInNSI(ctx context.Context, set *dpuservicev1.ServiceInterfaceSet, nodeName, nType string) error {
-	entryName := interfaceEntryName(set.Namespace, set.Name)
-	entry := buildInterfaceEntry(set, entryName, nodeName)
-	_, err := r.applyNSIEntry(ctx, set, nodeName, nType, &entry)
-	return err
-}
-
-// markEntryTerminating sets Terminating=true for this set's entry in the given NSI via SSA.
-func (r *ServiceInterfaceSetReconciler) markEntryTerminating(ctx context.Context, set *dpuservicev1.ServiceInterfaceSet, existingNSI *dpuservicev1.NodeServiceInterfaces) error {
-	entry := buildInterfaceEntry(set, interfaceEntryName(set.Namespace, set.Name), existingNSI.Spec.Node)
-	entry.Terminating = true
-	_, err := r.applyNSIEntry(ctx, set, existingNSI.Spec.Node, existingNSI.Spec.Type, &entry)
-	return err
-}
-
-// removeEntryFromNSI removes this set's entry from the NSI via SSA and returns
-// the server-updated NSI so the caller can check whether it is now empty.
-func (r *ServiceInterfaceSetReconciler) removeEntryFromNSI(ctx context.Context, set *dpuservicev1.ServiceInterfaceSet, existingNSI *dpuservicev1.NodeServiceInterfaces) (*dpuservicev1.NodeServiceInterfaces, error) {
-	return r.applyNSIEntry(ctx, set, existingNSI.Spec.Node, existingNSI.Spec.Type, nil)
-}
-
-// applyNSIEntry performs a server-side apply on the NodeServiceInterfaces object for
-// (nodeName, nType), setting this set's field manager to own the given entry.
-// Passing nil removes the set's previously owned entry.
-// It returns the server-updated NSI object.
-func (r *ServiceInterfaceSetReconciler) applyNSIEntry(
-	ctx context.Context,
-	set *dpuservicev1.ServiceInterfaceSet,
-	nodeName, nType string,
-	entry *dpuservicev1.InterfaceEntry,
-) (*dpuservicev1.NodeServiceInterfaces, error) {
-	var interfaces []dpuservicev1.InterfaceEntry
-	if entry != nil {
-		interfaces = []dpuservicev1.InterfaceEntry{*entry}
-	}
-	nsi := &dpuservicev1.NodeServiceInterfaces{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      nsiName(nodeName, nType),
-			Namespace: utils.NSIObjectsNamespace,
-			Labels: map[string]string{
-				nsiNodeLabel: nodeName,
-				nsiTypeLabel: nType,
-			},
-		},
-		Spec: dpuservicev1.NodeServiceInterfacesSpec{
-			Node:       nodeName,
-			Type:       nType,
-			Interfaces: interfaces,
-		},
-	}
-	nsi.SetManagedFields(nil)
-	nsi.SetGroupVersionKind(dpuservicev1.NodeServiceInterfacesGroupVersionKind)
-	// Propagate this reconcile's trace context onto the NodeServiceInterfaces so a future
-	// SDN-owned controller span for it continues this trace instead of starting an unparented one.
-	tracing.InjectIntoObject(ctx, nsi)
-	return nsi, r.Client.Patch(ctx, nsi, client.Apply, client.ForceOwnership, client.FieldOwner(nsiFieldManager(set)))
-}
-
-// deleteNSIIfEmpty deletes the NSI if it has no entries left, unless it is already being deleted. If its node is gone,
-// its finalizer is released first, as the sfc-controller that would remove it is gone. Fails on a conflict if it changed.
-func (r *ServiceInterfaceSetReconciler) deleteNSIIfEmpty(ctx context.Context, nsi *dpuservicev1.NodeServiceInterfaces) error {
-	if len(nsi.Spec.Interfaces) != 0 {
-		return nil
-	}
-	if nsi.DeletionTimestamp.IsZero() {
-		preconditions := client.Preconditions{UID: &nsi.UID, ResourceVersion: &nsi.ResourceVersion}
-		if err := client.IgnoreNotFound(r.Delete(ctx, nsi, preconditions)); err != nil {
-			return err
-		}
-	}
-	nodeGone, err := isNodeGone(ctx, r.Client, nsi.Spec.Node)
-	if err != nil || !nodeGone {
-		return err
-	}
-	// Re-read the NSI: the deletion changed it, which would fail the optimistic lock on a stale copy.
-	latest := &dpuservicev1.NodeServiceInterfaces{}
-	if err := r.Get(ctx, client.ObjectKeyFromObject(nsi), latest); err != nil {
-		return client.IgnoreNotFound(err)
-	}
-	return releaseFinalizers(ctx, r.Client, latest, dpuservicev1.NodeServiceInterfacesFinalizer)
-}
-
-// deleteEmptyNSIs cleans up NSIs left empty by a failed cleanup, which no set can find through its entries anymore.
-func (r *ServiceInterfaceSetReconciler) deleteEmptyNSIs(ctx context.Context) error {
-	nsiList := &dpuservicev1.NodeServiceInterfacesList{}
-	if err := r.List(ctx, nsiList, client.InNamespace(utils.NSIObjectsNamespace)); err != nil {
-		return fmt.Errorf("list NSIs: %w", err)
-	}
-	for i := range nsiList.Items {
-		if err := r.deleteNSIIfEmpty(ctx, &nsiList.Items[i]); err != nil {
-			return err
-		}
-	}
-	return nil
+	return len(ownedEntries), nil
 }
 
 // listNSIEntriesForServiceInterfaceSet lists all NSI entries in the DPF-owned namespace that are owned by
 // this ServiceInterfaceSet (identified by entry.Name == interfaceEntryName(ns, name)).
-func (r *ServiceInterfaceSetReconciler) listNSIEntriesForServiceInterfaceSet(ctx context.Context, set *dpuservicev1.ServiceInterfaceSet) ([]ownedNSIEntry, error) {
+func listNSIEntriesForServiceInterfaceSet(ctx context.Context, c client.Reader, set *dpuservicev1.ServiceInterfaceSet) ([]ownedNSIEntry, error) {
 	nsiList := &dpuservicev1.NodeServiceInterfacesList{}
-	if err := r.List(ctx, nsiList, client.InNamespace(utils.NSIObjectsNamespace)); err != nil {
+	if err := c.List(ctx, nsiList, client.InNamespace(utils.NSIObjectsNamespace)); err != nil {
 		return nil, err
 	}
 
@@ -787,7 +636,7 @@ func (r *ServiceInterfaceSetReconciler) listNSIEntriesForServiceInterfaceSet(ctx
 func (r *ServiceInterfaceSetReconciler) updateSummaryNSI(ctx context.Context, set *dpuservicev1.ServiceInterfaceSet) error {
 	defer conditions.SetSummary(set)
 
-	interfaceEntries, err := r.listNSIEntriesForServiceInterfaceSet(ctx, set)
+	interfaceEntries, err := listNSIEntriesForServiceInterfaceSet(ctx, r.Client, set)
 	if err != nil {
 		conditions.AddFalse(
 			set,
@@ -887,15 +736,6 @@ func buildInterfaceEntry(set *dpuservicev1.ServiceInterfaceSet, name, nodeName s
 		}
 	}
 	return entry
-}
-
-// nsiEntryUpToDate reports whether applying desired for nodeName and nsiType would leave owned unchanged.
-func nsiEntryUpToDate(owned ownedNSIEntry, desired dpuservicev1.InterfaceEntry, nodeName, nsiType string) bool {
-	return owned.NSI.Name == nsiName(nodeName, nsiType) &&
-		owned.NSI.Spec.Type == nsiType &&
-		owned.NSI.Labels[nsiNodeLabel] == nodeName &&
-		owned.NSI.Labels[nsiTypeLabel] == nsiType &&
-		equality.Semantic.DeepEqual(owned.Entry, desired)
 }
 
 // SetupWithManager sets up the controller with the Manager.

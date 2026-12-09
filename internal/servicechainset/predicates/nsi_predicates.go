@@ -17,6 +17,8 @@ limitations under the License.
 package predicates
 
 import (
+	"slices"
+
 	dpuservicev1 "github.com/nvidia/doca-platform/api/dpuservice/v1alpha1"
 	"github.com/nvidia/doca-platform/pkg/conditions"
 
@@ -34,8 +36,8 @@ import (
 //     (downstream reconcilers update SIS readiness from NSI entry status)
 //   - any status.interfaceStatuses entry ObservedSpecHash changed
 //     (entry status was re-reconciled against a new entry spec)
-//   - any status.interfaceStatuses entry just transitioned to ResourceReleased=True
-//     (the termination handshake completed; the producer must now remove the entry)
+//
+// A released entry is removed by the NodeServiceInterfaces controller, which the spec change above covers.
 //
 // It always fires on Create and Delete.
 type NSIPredicate struct {
@@ -64,15 +66,60 @@ func (NSIPredicate) Update(e event.UpdateEvent) bool {
 		if nsiEntrySpecHashChanged(old, &newStatus) {
 			return true
 		}
-		if !meta.IsStatusConditionTrue(newStatus.Conditions, string(dpuservicev1.ResourceReleased)) {
-			continue
-		}
-		if old == nil || !meta.IsStatusConditionTrue(old.Conditions, string(dpuservicev1.ResourceReleased)) {
-			return true
-		}
 	}
 
 	return false
+}
+
+// NSIReleasedPredicate fires on the NSI status changes the NodeServiceInterfaces controller has to act on: an entry
+// was released, or a slice was deleted. Ready changes would only sync the node again for nothing. The controller
+// covers spec changes by others with its own predicate.
+type NSIReleasedPredicate struct {
+	predicate.Funcs
+}
+
+// Create skips new slices, the controller created them itself.
+func (NSIReleasedPredicate) Create(event.CreateEvent) bool { return false }
+
+// Update fires when an entry reports ResourceReleased=True for the first time or for a new spec hash.
+func (NSIReleasedPredicate) Update(e event.UpdateEvent) bool {
+	oldNSI, ok := e.ObjectOld.(*dpuservicev1.NodeServiceInterfaces)
+	if !ok {
+		return true
+	}
+	newNSI, ok := e.ObjectNew.(*dpuservicev1.NodeServiceInterfaces)
+	if !ok {
+		return true
+	}
+	for _, newStatus := range newNSI.Status.InterfaceStatuses {
+		if !meta.IsStatusConditionTrue(newStatus.Conditions, string(dpuservicev1.ResourceReleased)) {
+			continue
+		}
+		old := findInterfaceEntryStatus(oldNSI, newStatus.Name)
+		if old == nil || !meta.IsStatusConditionTrue(old.Conditions, string(dpuservicev1.ResourceReleased)) ||
+			nsiEntrySpecHashChanged(old, &newStatus) {
+			return true
+		}
+	}
+	return false
+}
+
+// Generic skips generic events.
+func (NSIReleasedPredicate) Generic(event.GenericEvent) bool { return false }
+
+// ServiceInterfaceSetEntriesChangedPredicate passes the set changes that can change its NSI entries: spec, labels
+// (the NSI type), annotations (the interface mode), finalizers and the start of the deletion. Status updates are
+// skipped.
+func ServiceInterfaceSetEntriesChangedPredicate() predicate.Predicate {
+	return predicate.Or(
+		predicate.GenerationChangedPredicate{},
+		predicate.LabelChangedPredicate{},
+		predicate.AnnotationChangedPredicate{},
+		predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
+			return !slices.Equal(e.ObjectOld.GetFinalizers(), e.ObjectNew.GetFinalizers()) ||
+				e.ObjectOld.GetDeletionTimestamp().IsZero() != e.ObjectNew.GetDeletionTimestamp().IsZero()
+		}},
+	)
 }
 
 func nsiEntryReadyChanged(old, new *dpuservicev1.InterfaceEntryStatus) bool {
