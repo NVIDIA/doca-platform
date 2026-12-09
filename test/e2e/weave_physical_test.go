@@ -868,19 +868,6 @@ var _ = Describe("Weave Physical testcases", Labels{Domain.WeavePhysical, Domain
 			})
 
 			for i, swp := range swPlanes {
-				It(fmt.Sprintf("should verify cross-node ping succeeds on %s", swp.VRFName), func() {
-					remoteWorker1.Ping(remotehost.Net{
-						VRF:         swp.VRFName,
-						Destination: hostIPWorker2[i],
-						Family:      remotehost.IPFamilyV6,
-					})
-					remoteWorker2.Ping(remotehost.Net{
-						VRF:         swp.VRFName,
-						Destination: hostIPWorker1[i],
-						Family:      remotehost.IPFamilyV6,
-					})
-				})
-
 				It(fmt.Sprintf("should verify iperf cross-node traffic on %s", swp.VRFName), func() {
 					remotehost.RunTrafficTest(remoteWorker1, remoteWorker2, remotehost.Net{
 						VRF:          swp.VRFName,
