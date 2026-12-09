@@ -1059,16 +1059,23 @@ var _ = Describe("reconcileBMCFactoryReset", func() {
 			// The BMC is unreachable: stop the server so every probe fails.
 			mockServer.Stop()
 
+			var messages []string
 			for i := 0; i < 3; i++ {
 				stop, err := reconciler.reconcileBMCFactoryReset(ctx, dpuDevice)
 				Expect(err).NotTo(HaveOccurred())
 				Expect(stop).To(BeTrue())
+				messages = append(messages, resetCondition(dpuDevice).Message)
+				// Move the elapsed time on between probes.
+				dpuDevice.Status.BMCFactoryResetRequestTime = ptr.To(metav1.NewTime(dpuDevice.Status.BMCFactoryResetRequestTime.Add(-time.Minute)))
 			}
 
 			condition := resetCondition(dpuDevice)
 			Expect(condition.Status).To(Equal(metav1.ConditionFalse))
 			Expect(condition.Reason).To(Equal(provisioningv1.ReasonFactoryResetInProgress))
-			Expect(condition.Message).To(ContainSubstring("elapsed since the request"))
+			Expect(condition.Message).To(ContainSubstring("waiting for the BMC to come back from the factory reset"))
+			// A message that changed on every probe would be a status update that re-queues the device
+			// immediately, starving the other DPUDevices' timed requeues.
+			Expect(messages).To(HaveEach(Equal(messages[0])))
 			Expect(mockServer.GetFactoryResetRequests()).To(BeZero())
 		})
 

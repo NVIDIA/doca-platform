@@ -317,8 +317,7 @@ func (r *DPUDeviceReconciler) awaitBMCFactoryReset(ctx context.Context, dpuDevic
 		return r.completeBMCFactoryReset(ctx, dpuDevice, elapsed)
 	}
 	if !errors.Is(err, rfclient.ErrBMCPasswordRejected) {
-		message := fmt.Sprintf("waiting for the BMC to come back from the factory reset, %s elapsed since the request: %v",
-			elapsed.Round(time.Second), err)
+		message := fmt.Sprintf("waiting for the BMC to come back from the factory reset: %v", err)
 		setBMCFactoryResetCondition(dpuDevice, metav1.ConditionFalse, provisioningv1.ReasonFactoryResetInProgress, message)
 		setInitializedPending(dpuDevice, message)
 		return true, nil
@@ -341,8 +340,7 @@ func (r *DPUDeviceReconciler) awaitFactoryDefaultAfterRejectedSecret(ctx context
 			conditions.ReasonError, conditions.ConditionMessage(bmcFactoryResetPasswordsRejectedMessage))
 		return true, nil
 	}
-	message := fmt.Sprintf("waiting for the BMC to come back from the delayed factory reset, %s elapsed since the request: %v",
-		elapsed.Round(time.Second), err)
+	message := fmt.Sprintf("waiting for the BMC to come back from the delayed factory reset: %v", err)
 	setBMCFactoryResetCondition(dpuDevice, metav1.ConditionFalse, provisioningv1.ReasonFactoryResetCredentialRejected, message)
 	setInitializedPending(dpuDevice, message)
 	return true, nil
@@ -392,15 +390,13 @@ func (r *DPUDeviceReconciler) probeDelayedBMCFactoryReset(ctx context.Context, d
 	client, _, err := rfclient.VerifyBMCCredential(ctx, bmcAddress, cred.Password)
 	if err == nil {
 		client.CloseIdleConnections()
-		message := fmt.Sprintf("ResetToDefaults was accepted but the credential Secret password still works after %s; waiting for the reset to start",
-			elapsed.Round(time.Second))
+		message := "ResetToDefaults was accepted but the credential Secret password still works; waiting for the reset to start"
 		setBMCFactoryResetCondition(dpuDevice, metav1.ConditionFalse, provisioningv1.ReasonFactoryResetAwaitingCompletion, message)
 		setInitializedPending(dpuDevice, message)
 		return true, nil
 	}
 	if !errors.Is(err, rfclient.ErrBMCPasswordRejected) {
-		message := fmt.Sprintf("waiting for the delayed BMC factory reset, %s elapsed since the request: %v",
-			elapsed.Round(time.Second), err)
+		message := fmt.Sprintf("waiting for the delayed BMC factory reset: %v", err)
 		setBMCFactoryResetCondition(dpuDevice, metav1.ConditionFalse, provisioningv1.ReasonFactoryResetAwaitingCompletion, message)
 		setInitializedPending(dpuDevice, message)
 		return true, nil
@@ -548,6 +544,10 @@ func (r *DPUDeviceReconciler) deleteServerCertRequest(ctx context.Context, dpuDe
 // setBMCFactoryResetCondition writes the BMCFactoryResetReady condition. meta.SetStatusCondition
 // re-stamps lastTransitionTime only when the status changes, so a True condition refreshed for a
 // stale generation keeps the completion time it already recorded.
+//
+// The message must not carry anything that changes on every probe, such as the time elapsed since
+// the request. A changed message is a status update, which re-queues the device immediately and,
+// with the priority queue, ahead of the timed requeues every other waiting DPUDevice depends on.
 func setBMCFactoryResetCondition(dpuDevice *provisioningv1.DPUDevice, status metav1.ConditionStatus, reason, message string) {
 	conditionsList := dpuDevice.GetConditions()
 	meta.SetStatusCondition(&conditionsList, metav1.Condition{

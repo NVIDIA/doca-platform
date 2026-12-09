@@ -129,7 +129,7 @@ While the reset is in flight, `Initialized` stays `False` with reason `Pending`.
 # Troubleshooting
 
 **The device is stuck at `FactoryResetInProgress`.** DPF submitted the reset but the completion
-probe has not succeeded yet. The condition message carries the time elapsed since the request.
+probe has not succeeded yet. The time of the request is in `status.bmcFactoryResetRequestTime`.
 
 * If the message says the BMC is still coming back, the usual cause is that the BMC came back at a
   different address — statically configured, or DHCP handed it a new lease. Correct

@@ -22,6 +22,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	b64 "encoding/base64"
+	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -108,6 +109,10 @@ const (
 	CATrustBundleDataKey            = "ca.crt"
 	BundleHashDataKey               = "bundle-hash"
 	bmcManagerDateTimeSyncThreshold = 1 * time.Minute
+
+	// serverCertTrustAnchorAnnotation records, on the server CertificateRequest, the issuer and CA
+	// trust bundle it was requested against. See serverCertTrustAnchor.
+	serverCertTrustAnchorAnnotation = provisioningv1.DPUProvisioningPrefix + "server-cert-trust-anchor"
 )
 
 // errCertRequestPending indicates the server-cert CertificateRequest is not yet issued and the
@@ -1382,7 +1387,7 @@ func (r *DPUDeviceReconciler) replaceServerCert(ctx context.Context, dpudevice *
 	err := r.Client.Get(ctx, types.NamespacedName{Name: cr.GetName(), Namespace: cr.GetNamespace()}, cr)
 	if apierrors.IsNotFound(err) {
 		log.Info("cert-manager CertificateRequest does not exist, try create one...")
-		return r.createServerCertFromCSR(ctx, dpudevice, basicAuthClient)
+		return r.createServerCertFromCSR(ctx, dpudevice, basicAuthClient, caCert)
 	}
 	if err != nil {
 		return fmt.Errorf("failed to get existing cert-manager CertificateRequest, err: %v", err)
@@ -1401,11 +1406,20 @@ func (r *DPUDeviceReconciler) replaceServerCert(ctx context.Context, dpudevice *
 		expectedHost = *dpudevice.Status.BMCIP
 	}
 	if err := issuedServerCertUsableForBMC(decodedCert, caCert, expectedHost); err != nil {
+		// A certificate that does not chain although its issuer and the trust bundle are unchanged
+		// since it was requested cannot chain any better when reissued. Reissuing anyway deletes and
+		// recreates the CertificateRequest on every pass, and each of those events re-queues this
+		// device ahead of every other DPUDevice's timed requeue. The bundle ConfigMap watch retries
+		// the device once the bundle changes.
+		var unknownAuthority x509.UnknownAuthorityError
+		if errors.As(err, &unknownAuthority) && cr.GetAnnotations()[serverCertTrustAnchorAnnotation] == r.serverCertTrustAnchor(caCert) {
+			return fmt.Errorf("%w; waiting for ConfigMap %s to hold the CA chain of the issuer", err, r.caTrustBundleName())
+		}
 		log.Info("stale server CertificateRequest is not usable for current BMC; regenerating", "err", err)
 		if delErr := r.Client.Delete(ctx, cr); delErr != nil && !apierrors.IsNotFound(delErr) {
 			return fmt.Errorf("failed to delete stale server CertificateRequest: %w", delErr)
 		}
-		return r.createServerCertFromCSR(ctx, dpudevice, basicAuthClient)
+		return r.createServerCertFromCSR(ctx, dpudevice, basicAuthClient, caCert)
 	}
 
 	resp, _, err := basicAuthClient.ReplaceServerCert(ctx, string(decodedCert))
@@ -1517,7 +1531,7 @@ func (r *DPUDeviceReconciler) installBootstrapCA(ctx context.Context, basicAuthC
 
 // createServerCertFromCSR asks the BMC for a fresh CSR and creates the fixed-name CertificateRequest.
 // Issuance is asynchronous, so it always returns a retryable "not issued yet" error on success.
-func (r *DPUDeviceReconciler) createServerCertFromCSR(ctx context.Context, dpudevice *provisioningv1.DPUDevice, basicAuthClient *rfclient.Client) error {
+func (r *DPUDeviceReconciler) createServerCertFromCSR(ctx context.Context, dpudevice *provisioningv1.DPUDevice, basicAuthClient *rfclient.Client, caCert []byte) error {
 	if dpudevice.Status.BMCIP == nil {
 		return fmt.Errorf("cannot generate CSR: DPUDevice %s has no BMCIP set", dpudevice.Name)
 	}
@@ -1527,7 +1541,7 @@ func (r *DPUDeviceReconciler) createServerCertFromCSR(ctx context.Context, dpude
 	} else if resp.StatusCode() != http.StatusOK {
 		return fmt.Errorf("failed to generate CSR, unexpected response status: %s", resp.Status())
 	}
-	if err := r.createServerCertCR(ctx, dpudevice, csrInfo.CSRString); err != nil {
+	if err := r.createServerCertCR(ctx, dpudevice, csrInfo.CSRString, caCert); err != nil {
 		return fmt.Errorf("failed to create cert-manager CertificateRequest, err: %v", err)
 	}
 	log.FromContext(ctx).Info("successfully created cert-manager CertificateRequest")
@@ -1619,13 +1633,28 @@ func (r *DPUDeviceReconciler) generateCR(dpudevice *provisioningv1.DPUDevice, cs
 }
 
 // createServerCertCR creates the BMC server-certificate cert-manager CertificateRequest for the
-// given BMC CSR. It is the single creation path shared by both mTLS bootstrap and rotation.
-func (r *DPUDeviceReconciler) createServerCertCR(ctx context.Context, dpudevice *provisioningv1.DPUDevice, csr string) error {
+// given BMC CSR. It is the single creation path shared by both mTLS bootstrap and rotation, so every
+// request records the trust anchor it was requested against. caBundle must be the CA trust bundle
+// the caller verifies the issued certificate against.
+func (r *DPUDeviceReconciler) createServerCertCR(ctx context.Context, dpudevice *provisioningv1.DPUDevice, csr string, caBundle []byte) error {
 	cr, err := r.generateCR(dpudevice, csr)
 	if err != nil {
 		return err
 	}
+	cr.SetAnnotations(map[string]string{serverCertTrustAnchorAnnotation: r.serverCertTrustAnchor(caBundle)})
 	return r.Client.Create(ctx, cr)
+}
+
+// serverCertTrustAnchor identifies what decides whether an issued server certificate chains: the
+// issuer that signs it and the CA trust bundle it is verified against.
+func (r *DPUDeviceReconciler) serverCertTrustAnchor(caBundlePEM []byte) string {
+	issuerRef := r.CAIssuerRef.WithPlatformLeafDefaults()
+	h := sha256.New()
+	for _, part := range []string{issuerRef.Group, issuerRef.Kind, issuerRef.Name, string(caBundlePEM)} {
+		h.Write([]byte(part))
+		h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // newServerCertRequest returns an unstructured CertificateRequest scoped to the device's fixed name.
@@ -2013,6 +2042,10 @@ func (r *DPUDeviceReconciler) rotateServerCert(ctx context.Context, dpuDevice *p
 func (r *DPUDeviceReconciler) startServerCertRotation(ctx context.Context, dpuDevice *provisioningv1.DPUDevice, mtlsClient *rfclient.Client, cr *unstructured.Unstructured, crExists bool) error {
 	log := log.FromContext(ctx)
 
+	caCert, err := r.getBootstrapCACert(ctx, dpuDevice.Namespace)
+	if err != nil {
+		return err
+	}
 	if crExists {
 		if err := r.Client.Delete(ctx, cr); err != nil && !apierrors.IsNotFound(err) {
 			return fmt.Errorf("failed to delete existing CertificateRequest: %w", err)
@@ -2027,7 +2060,7 @@ func (r *DPUDeviceReconciler) startServerCertRotation(ctx context.Context, dpuDe
 	} else if resp.StatusCode() != http.StatusOK {
 		return fmt.Errorf("%w, unexpected response status: %s", errServerCertCSRFailed, resp.Status())
 	}
-	if err := r.createServerCertCR(ctx, dpuDevice, csrInfo.CSRString); err != nil {
+	if err := r.createServerCertCR(ctx, dpuDevice, csrInfo.CSRString, caCert); err != nil {
 		return fmt.Errorf("failed to create cert-manager CertificateRequest: %w", err)
 	}
 	log.Info("created cert-manager CertificateRequest for server cert rotation", "name", cr.GetName())

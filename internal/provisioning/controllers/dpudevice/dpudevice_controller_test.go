@@ -330,6 +330,7 @@ var _ = Describe("DPUDeviceController Non exported", func() {
 			reconciler *DPUDeviceReconciler
 			dpuDevice  *provisioningv1.DPUDevice
 			testCSR    string
+			caBundle   []byte
 			fakeClient client.Client
 			ctx        context.Context
 		)
@@ -350,6 +351,7 @@ var _ = Describe("DPUDeviceController Non exported", func() {
 			fakeClient = fake.NewClientBuilder().
 				WithScheme(scheme).
 				Build()
+			caBundle = generateUnrelatedServerCertPEM()
 
 			reconciler = &DPUDeviceReconciler{
 				Client:         fakeClient,
@@ -360,7 +362,7 @@ var _ = Describe("DPUDeviceController Non exported", func() {
 		})
 
 		It("should create CertificateRequest successfully", func() {
-			err := reconciler.createServerCertCR(ctx, dpuDevice, testCSR)
+			err := reconciler.createServerCertCR(ctx, dpuDevice, testCSR, caBundle)
 			Expect(err).NotTo(HaveOccurred())
 
 			// Verify the CR was created
@@ -372,15 +374,17 @@ var _ = Describe("DPUDeviceController Non exported", func() {
 			}, createdCR)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(createdCR.GetName()).To(Equal("test-dpudevice-server"))
+
+			Expect(createdCR.GetAnnotations()).To(HaveKeyWithValue(serverCertTrustAnchorAnnotation, reconciler.serverCertTrustAnchor(caBundle)))
 		})
 
 		It("should fail if CR already exists", func() {
 			// Create the CR first time
-			err := reconciler.createServerCertCR(ctx, dpuDevice, testCSR)
+			err := reconciler.createServerCertCR(ctx, dpuDevice, testCSR, caBundle)
 			Expect(err).NotTo(HaveOccurred())
 
 			// Try to create again - should fail
-			err = reconciler.createServerCertCR(ctx, dpuDevice, testCSR)
+			err = reconciler.createServerCertCR(ctx, dpuDevice, testCSR, caBundle)
 			Expect(err).To(HaveOccurred())
 		})
 	})
@@ -3568,6 +3572,7 @@ var _ = Describe("DPUDeviceController Non exported", func() {
 		newReconciler := func(objs ...client.Object) *DPUDeviceReconciler {
 			scheme := runtime.NewScheme()
 			Expect(provisioningv1.AddToScheme(scheme)).To(Succeed())
+			Expect(corev1.AddToScheme(scheme)).To(Succeed())
 			return &DPUDeviceReconciler{
 				Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).Build(),
 			}
@@ -3583,11 +3588,21 @@ var _ = Describe("DPUDeviceController Non exported", func() {
 
 		It("returns errCertRequestPending when the CertificateRequest exists but is unsigned", func() {
 			reconciler := newReconciler()
-			Expect(reconciler.createServerCertCR(ctx, dpuDevice, "dummy-csr")).To(Succeed())
+			Expect(reconciler.createServerCertCR(ctx, dpuDevice, "dummy-csr", nil)).To(Succeed())
 
 			result, err := reconciler.rotateServerCert(ctx, dpuDevice, nil, true)
 			Expect(result).To(BeNil())
 			Expect(errors.Is(err, errCertRequestPending)).To(BeTrue())
+		})
+
+		It("keeps the existing CertificateRequest when a fresh rotation has no CA trust bundle to record", func() {
+			reconciler := newReconciler()
+			Expect(reconciler.createServerCertCR(ctx, dpuDevice, "dummy-csr", nil)).To(Succeed())
+
+			cr := newServerCertRequest(dpuDevice)
+			err := reconciler.startServerCertRotation(ctx, dpuDevice, nil, cr, true)
+			Expect(err).To(MatchError(ContainSubstring("dpf-ca-trust-bundle")))
+			Expect(reconciler.Client.Get(ctx, types.NamespacedName{Name: cr.GetName(), Namespace: cr.GetNamespace()}, cr)).To(Succeed())
 		})
 	})
 
@@ -3676,7 +3691,7 @@ var _ = Describe("DPUDeviceController Non exported", func() {
 					Reason: provisioningv1.ReasonBMCServerCertificateRotating,
 				},
 			}
-			Expect(reconciler.createServerCertCR(ctx, dpuDevice, "dummy-csr")).To(Succeed())
+			Expect(reconciler.createServerCertCR(ctx, dpuDevice, "dummy-csr", nil)).To(Succeed())
 
 			result, err := reconciler.reconcileServerCertRotation(ctx, dpuDevice, defaultBMCServerCertRenewBefore)
 			Expect(err).NotTo(HaveOccurred())
@@ -3721,7 +3736,7 @@ var _ = Describe("DPUDeviceController Non exported", func() {
 			dpuDevice.Status.BMCServerCertificate = &provisioningv1.CertificateStatus{
 				NotAfter: &metav1.Time{Time: time.Now().Add(time.Hour)},
 			}
-			Expect(reconciler.createServerCertCR(ctx, dpuDevice, "served-csr")).To(Succeed())
+			Expect(reconciler.createServerCertCR(ctx, dpuDevice, "served-csr", nil)).To(Succeed())
 			served := newServerCertRequest(dpuDevice)
 			Expect(reconciler.Client.Get(ctx, client.ObjectKeyFromObject(served), served)).To(Succeed())
 
@@ -4133,7 +4148,7 @@ var _ = Describe("DPUDeviceController Non exported", func() {
 				Reason: "Success",
 			}}
 
-			Expect(reconciler.createServerCertCR(ctx, dpuDevice, "old-ip-csr")).To(Succeed())
+			Expect(reconciler.createServerCertCR(ctx, dpuDevice, "old-ip-csr", nil)).To(Succeed())
 			recorder := &retireRecorder{ClientProvider: reconciler.RedfishClients}
 			reconciler.RedfishClients = recorder
 			Expect(reconciler.invalidateBMCAddress(ctx, dpuDevice, oldBMCIP)).To(Succeed())
@@ -4179,7 +4194,7 @@ var _ = Describe("DPUDeviceController Non exported", func() {
 			dpuDevice.Status.BMCServerCertificate = &provisioningv1.CertificateStatus{
 				NotAfter: &metav1.Time{Time: time.Now().Add(200 * 24 * time.Hour)},
 			}
-			Expect(reconciler.createServerCertCR(ctx, dpuDevice, "old-ip-csr")).To(Succeed())
+			Expect(reconciler.createServerCertCR(ctx, dpuDevice, "old-ip-csr", nil)).To(Succeed())
 
 			err := reconciler.invalidateBMCAddress(ctx, dpuDevice, "192.0.2.10")
 			Expect(err).To(MatchError(ContainSubstring("serial number mismatch")))
@@ -4307,6 +4322,93 @@ var _ = Describe("DPUDeviceController Non exported", func() {
 			err = reconciler.setUpMTLS(ctx, dpuDevice, basicAuthClient)
 			Expect(err).To(HaveOccurred())
 			Expect(serverCertCRExists(reconciler, dpuDevice)).To(BeFalse())
+		})
+
+		// createIssuedServerCertCR creates the request against the current trust bundle the way
+		// bootstrap and rotation do, then stands in for cert-manager issuing certPEM.
+		createIssuedServerCertCR := func(reconciler *DPUDeviceReconciler, dpuDevice *provisioningv1.DPUDevice, certPEM []byte) {
+			caCert, err := reconciler.getBootstrapCACert(ctx, dpuDevice.Namespace)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(reconciler.createServerCertCR(ctx, dpuDevice, "csr", caCert)).To(Succeed())
+			cr := newServerCertRequest(dpuDevice)
+			Expect(reconciler.Client.Get(ctx, types.NamespacedName{Name: cr.GetName(), Namespace: cr.GetNamespace()}, cr)).To(Succeed())
+			patch := client.MergeFrom(cr.DeepCopy())
+			Expect(unstructured.SetNestedField(cr.Object,
+				base64.StdEncoding.EncodeToString(certPEM), "status", "certificate")).To(Succeed())
+			Expect(reconciler.Client.Patch(ctx, cr, patch)).To(Succeed())
+		}
+
+		setTrustBundle := func(reconciler *DPUDeviceReconciler, caPEM []byte) {
+			cm := &corev1.ConfigMap{}
+			Expect(reconciler.Client.Get(ctx, types.NamespacedName{Name: "dpf-ca-trust-bundle", Namespace: testNamespace}, cm)).To(Succeed())
+			patch := client.MergeFrom(cm.DeepCopy())
+			cm.Data["ca.crt"] = string(caPEM)
+			Expect(reconciler.Client.Patch(ctx, cm, patch)).To(Succeed())
+		}
+
+		It("keeps a CertificateRequest that does not chain when its issuer and trust bundle are unchanged", func() {
+			mockServer, reconciler := setupDiscoveryTest()
+			defer mockServer.Stop()
+
+			dpuDevice := createTestDPUDevice(mockServer, "test-dpudevice-mtls-untrusted-issuer")
+			createIssuedServerCertCR(reconciler, dpuDevice, generateUnrelatedServerCertPEM())
+
+			basicAuthClient, err := rfclient.NewBasicAuthClient(context.Background(), dpuDevice.BMCAddress(), "root", "testpassword")
+			Expect(err).NotTo(HaveOccurred())
+
+			for range 3 {
+				err = reconciler.setUpMTLS(ctx, dpuDevice, basicAuthClient)
+				Expect(err).To(MatchError(ContainSubstring("does not chain to current DPF CA")))
+				Expect(err).To(MatchError(ContainSubstring("dpf-ca-trust-bundle")))
+				// Reissuing from the same issuer cannot chain to the same bundle, and recreating the
+				// CertificateRequest re-queues the device ahead of every other DPUDevice.
+				Expect(serverCertCRExists(reconciler, dpuDevice)).To(BeTrue())
+			}
+		})
+
+		It("regenerates a CertificateRequest that does not chain once the trust bundle changed", func() {
+			mockServer, reconciler := setupDiscoveryTest()
+			defer mockServer.Stop()
+
+			dpuDevice := createTestDPUDevice(mockServer, "test-dpudevice-mtls-bundle-changed")
+			createIssuedServerCertCR(reconciler, dpuDevice, generateUnrelatedServerCertPEM())
+			setTrustBundle(reconciler, generateUnrelatedServerCertPEM())
+
+			basicAuthClient, err := rfclient.NewBasicAuthClient(context.Background(), dpuDevice.BMCAddress(), "root", "testpassword")
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(reconciler.setUpMTLS(ctx, dpuDevice, basicAuthClient)).NotTo(Succeed())
+			Expect(serverCertCRExists(reconciler, dpuDevice)).To(BeFalse())
+		})
+
+		It("regenerates a CertificateRequest with an unchanged trust anchor when its identity does not match the BMC IP", func() {
+			mockServer, reconciler := setupDiscoveryTest()
+			defer mockServer.Stop()
+
+			dpuDevice := createTestDPUDevice(mockServer, "test-dpudevice-mtls-anchor-identity")
+			caPEM, leafPEM := generateCAAndLeafServerCertPEM("10.9.9.9")
+			setTrustBundle(reconciler, caPEM)
+			createIssuedServerCertCR(reconciler, dpuDevice, leafPEM)
+
+			basicAuthClient, err := rfclient.NewBasicAuthClient(context.Background(), dpuDevice.BMCAddress(), "root", "testpassword")
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(reconciler.setUpMTLS(ctx, dpuDevice, basicAuthClient)).NotTo(Succeed())
+			Expect(serverCertCRExists(reconciler, dpuDevice)).To(BeFalse())
+		})
+	})
+
+	Context("serverCertTrustAnchor", func() {
+		It("changes with the trust bundle and with the issuer", func() {
+			bundle := generateUnrelatedServerCertPEM()
+			reconciler := &DPUDeviceReconciler{}
+			anchor := reconciler.serverCertTrustAnchor(bundle)
+
+			Expect(reconciler.serverCertTrustAnchor(bundle)).To(Equal(anchor))
+			Expect(reconciler.serverCertTrustAnchor(generateUnrelatedServerCertPEM())).NotTo(Equal(anchor))
+
+			reconciler.CAIssuerRef = certmanager.IssuerReference{Name: "another-issuer"}
+			Expect(reconciler.serverCertTrustAnchor(bundle)).NotTo(Equal(anchor))
 		})
 	})
 })
