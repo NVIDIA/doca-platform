@@ -286,9 +286,11 @@ func (c *CrawlerService) createDPUDeviceAndNode(ctx context.Context, result Craw
 		// The DPUDevice controller creates the synthetic hostless DPUNode for a CMX node.
 		dpudevice.Labels = map[string]string{util.DPUDeviceHostlessLabel: "true"}
 	} else {
-		// The CMX chassis part number is the node's, not a NIC OPN, and spec.opn is published
-		// as the DPUDevice OPN label that DPUSet selectors match, so a CMX device leaves it unset.
-		dpudevice.Spec.OPN = &result.OPN
+		// The CMX chassis part number is the node's, not a NIC OPN, so only a BlueField device
+		// gets the OPN label that DPUSet selectors match. The label is set here rather than
+		// through the deprecated spec.opn, because a reconcile that skips Redfish never fills
+		// status.opn to derive it from.
+		dpudevice.Labels = map[string]string{util.DPUDeviceOPNLabel: result.OPN}
 	}
 	tracing.InjectIntoObject(ctx, dpudevice)
 

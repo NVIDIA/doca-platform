@@ -42,8 +42,9 @@ import (
 )
 
 // TestCreateDPUDeviceAndNodeCMX checks that a discovered CMX BMC yields a
-// hostless DPUDevice with no spec.opn and no External DPUNode, while a
-// BlueField BMC still gets its DPUNode, its OPN, and no hostless label.
+// hostless DPUDevice with no OPN label and no External DPUNode, while a
+// BlueField BMC still gets its DPUNode, its OPN label, and no hostless label.
+// Neither sets the deprecated spec.opn.
 func TestCreateDPUDeviceAndNodeCMX(t *testing.T) {
 	for name, tc := range map[string]struct {
 		cmx          bool
@@ -81,10 +82,12 @@ func TestCreateDPUDeviceAndNodeCMX(t *testing.T) {
 
 			device := &provisioningv1.DPUDevice{}
 			g.Expect(c.Get(context.Background(), types.NamespacedName{Namespace: "ns", Name: "mt5678"}, device)).To(Succeed())
+			//nolint:staticcheck
+			g.Expect(device.Spec.OPN).To(BeNil())
 			if tc.wantOPN {
-				g.Expect(device.Spec.OPN).To(HaveValue(Equal("900-9D3B6-00CV-AA0")))
+				g.Expect(device.Labels).To(HaveKeyWithValue(util.DPUDeviceOPNLabel, "900-9D3B6-00CV-AA0"))
 			} else {
-				g.Expect(device.Spec.OPN).To(BeNil())
+				g.Expect(device.Labels).NotTo(HaveKey(util.DPUDeviceOPNLabel))
 			}
 			if tc.wantHostless {
 				g.Expect(device.Labels).To(HaveKeyWithValue(util.DPUDeviceHostlessLabel, "true"))
@@ -106,7 +109,7 @@ func TestCreateDPUDeviceAndNodeCMX(t *testing.T) {
 // TestWorkerReadsCMXRootService runs the crawler worker against a fake BMC
 // and checks that the product in the root service decides the device shape:
 // a CMX root gives a hostless DPUDevice with no DPUNode, and a BlueField root
-// keeps its OPN and its DPUNode.
+// keeps its OPN label and its DPUNode.
 func TestWorkerReadsCMXRootService(t *testing.T) {
 	for name, tc := range map[string]struct {
 		product string
@@ -157,13 +160,15 @@ func TestWorkerReadsCMXRootService(t *testing.T) {
 			g.Expect(c.Get(context.Background(), types.NamespacedName{Namespace: "ns", Name: "mt5678"}, device)).To(Succeed())
 			node := &provisioningv1.DPUNode{}
 			nodeErr := c.Get(context.Background(), types.NamespacedName{Namespace: "ns", Name: "dpu-node-mt5678"}, node)
+			//nolint:staticcheck
+			g.Expect(device.Spec.OPN).To(BeNil())
 			if tc.wantCMX {
 				g.Expect(device.Labels).To(HaveKeyWithValue(util.DPUDeviceHostlessLabel, "true"))
-				g.Expect(device.Spec.OPN).To(BeNil())
+				g.Expect(device.Labels).NotTo(HaveKey(util.DPUDeviceOPNLabel))
 				g.Expect(apierrors.IsNotFound(nodeErr)).To(BeTrue())
 			} else {
 				g.Expect(device.Labels).NotTo(HaveKey(util.DPUDeviceHostlessLabel))
-				g.Expect(device.Spec.OPN).To(HaveValue(Equal("900-9D3B6-00CV-AA0")))
+				g.Expect(device.Labels).To(HaveKeyWithValue(util.DPUDeviceOPNLabel, "900-9D3B6-00CV-AA0"))
 				g.Expect(nodeErr).NotTo(HaveOccurred())
 			}
 		})
