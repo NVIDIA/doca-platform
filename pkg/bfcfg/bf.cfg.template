@@ -53,10 +53,10 @@ chroot /mnt env PATH="$CHROOT_PATH" /usr/sbin/update-grub
 }
 
 # Update the target OS before mlnx_bf_configure creates bridges on first boot.
-# Cloud-init write_files runs too late.
+# Cloud-init write_files runs too late. DPUFlavors can opt out with CREATE_OVS_BRIDGES=yes.
 dpf_disable_default_ovs_bridges()
 {
-    if [ "${CREATE_OVS_BRIDGES:-}" = "no" ]; then
+    if [ "${CREATE_OVS_BRIDGES:-}" != "yes" ]; then
         local ovs_conf=/mnt/etc/mellanox/mlnx-ovs.conf
         mkdir -p /mnt/etc/mellanox || return 1
         if [ ! -s "$ovs_conf" ]; then
