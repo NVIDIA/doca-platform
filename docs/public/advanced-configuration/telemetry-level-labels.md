@@ -98,18 +98,18 @@ spec:
           {{- end }}
 
           [device_mapping]
-
-          [data_types_mapping]
-          ethtool_event=device_name|netif
-          ppcc_eth=device_name|mst
-          ifconfig_event=device_name|netif
-          amber_event=device_name|mst
 ```
 
 > [!NOTE]
 > The generated flavor replaces the static DPUFlavor for these DPUs, so the template body must contain your complete
 > flavor configuration (grub, ovs, nvconfig, further config files and so on). Only the `configFiles` entry relevant
 > for the telemetry labels is shown here.
+
+> [!NOTE]
+> The template has no `[data_types_mapping]` section. The mapping from telemetry data types to device types is built
+> into the DOCA Telemetry Service, which merges any `[data_types_mapping]` it finds in the file over the built-in
+> defaults. A DOCA Telemetry Service release that predates the built-in mapping needs the section in the file. Copy it
+> from the default `level_labels.ini` of that release.
 
 Keep the following template rules in mind:
 
@@ -171,12 +171,6 @@ rack=0
 0000:03:00.4=rail|0|device_type|virtual|traffic_direction|east-west
 
 [device_mapping]
-
-[data_types_mapping]
-ethtool_event=device_name|netif
-ppcc_eth=device_name|mst
-ifconfig_event=device_name|netif
-amber_event=device_name|mst
 ```
 
 # Preview a Render

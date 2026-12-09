@@ -197,12 +197,6 @@ const telemetryLevelLabelsTemplate = `spec:
       {{- end }}
 
       [device_mapping]
-
-      [data_types_mapping]
-      ethtool_event=device_name|netif
-      ppcc_eth=device_name|mst
-      ifconfig_event=device_name|netif
-      amber_event=device_name|mst
 `
 
 const telemetryLevelLabelsValues = `{
@@ -227,12 +221,6 @@ rack=0
 0000:03:00.4=rail|0|device_type|virtual|traffic_direction|east-west
 
 [device_mapping]
-
-[data_types_mapping]
-ethtool_event=device_name|netif
-ppcc_eth=device_name|mst
-ifconfig_event=device_name|netif
-amber_event=device_name|mst
 `
 
 var _ = Describe("Render telemetry level labels", func() {
