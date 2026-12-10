@@ -56,8 +56,9 @@ function sync_clastix_kamaji() {
 	mkdir internal
 	cp -r "${upstream_dir}/internal/errors/" internal/errors
 
-	# copy over tenantcontrolplane CR for testing
+	# copy over tenantcontrolplane and datastore CRs for testing
 	cp "${upstream_dir}/charts/kamaji/crds/kamaji.clastix.io_tenantcontrolplanes.yaml" ../../../../../test/objects/crd/kamaji/tenantcontrolplane-crd.yaml
+	cp "${upstream_dir}/charts/kamaji/crds/kamaji.clastix.io_datastores.yaml" ../../../../../test/objects/crd/kamaji/datastore-crd.yaml
 
 	# cleanup cloned repository
 	rm -rf "${upstream_dir}"

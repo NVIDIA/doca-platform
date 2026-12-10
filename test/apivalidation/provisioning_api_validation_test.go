@@ -960,6 +960,72 @@ var _ = Describe("Provisioning API Validation", func() {
 			existing.Status.Phase = provisioningv1.PhaseReady
 			Expect(testClient.Status().Update(ctx, existing)).To(Succeed())
 		})
+
+		Context("spec.dataStore", func() {
+			const dataStore = "tenant1-etcd"
+
+			newCluster := func(clusterType provisioningv1.ClusterType, dataStore string) *provisioningv1.DPUCluster {
+				return &provisioningv1.DPUCluster{
+					ObjectMeta: metav1.ObjectMeta{
+						GenerateName: "dpucluster-",
+						Namespace:    testNs.Name,
+					},
+					Spec: provisioningv1.DPUClusterSpec{
+						Type:      string(clusterType),
+						DataStore: dataStore,
+					},
+				}
+			}
+
+			It("can only be set for kamaji clusters", func() {
+				err := testClient.Create(ctx, newCluster(provisioningv1.StaticCluster, dataStore))
+				Expect(err).To(HaveOccurred())
+				Expect(err.Error()).To(ContainSubstring("dataStore can only be set for clusters of type kamaji"))
+
+				Expect(testClient.Create(ctx, newCluster(provisioningv1.KamajiCluster, dataStore))).To(Succeed())
+			})
+
+			DescribeTable("must be a valid object name",
+				func(name string) {
+					Expect(testClient.Create(ctx, newCluster(provisioningv1.KamajiCluster, name))).NotTo(Succeed())
+				},
+				Entry("uppercase", "Tenant1"),
+				Entry("leading dash", "-tenant1"),
+				Entry("trailing dash", "tenant1-"),
+				Entry("underscore", "tenant_1"),
+			)
+
+			It("cannot be changed or removed", func() {
+				cluster := newCluster(provisioningv1.KamajiCluster, dataStore)
+				Expect(testClient.Create(ctx, cluster)).To(Succeed())
+
+				By("changing the value")
+				patch := client.MergeFrom(cluster.DeepCopy())
+				cluster.Spec.DataStore = "tenant2-etcd"
+				err := testClient.Patch(ctx, cluster, patch)
+				Expect(err).To(HaveOccurred())
+				Expect(err.Error()).To(ContainSubstring("dataStore is immutable"))
+
+				By("removing the value")
+				Expect(testClient.Get(ctx, client.ObjectKeyFromObject(cluster), cluster)).To(Succeed())
+				patch = client.MergeFrom(cluster.DeepCopy())
+				cluster.Spec.DataStore = ""
+				err = testClient.Patch(ctx, cluster, patch)
+				Expect(err).To(HaveOccurred())
+				Expect(err.Error()).To(ContainSubstring("dataStore is immutable"))
+			})
+
+			It("cannot be added to an existing cluster", func() {
+				cluster := newCluster(provisioningv1.KamajiCluster, "")
+				Expect(testClient.Create(ctx, cluster)).To(Succeed())
+
+				patch := client.MergeFrom(cluster.DeepCopy())
+				cluster.Spec.DataStore = dataStore
+				err := testClient.Patch(ctx, cluster, patch)
+				Expect(err).To(HaveOccurred())
+				Expect(err.Error()).To(ContainSubstring("dataStore is immutable"))
+			})
+		})
 	})
 })
 

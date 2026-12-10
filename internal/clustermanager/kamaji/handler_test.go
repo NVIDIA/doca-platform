@@ -1033,6 +1033,41 @@ var _ = Describe("Kamaji Handler - TenantControlPlane Creation", func() {
 
 		})
 
+		It("should use the default DataStore when spec.dataStore is unset", func() {
+			dpuCluster := &provisioningv1.DPUCluster{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-cluster-ds-default",
+					Namespace: "test-ns",
+				},
+				Spec: provisioningv1.DPUClusterSpec{
+					Type:     string(provisioningv1.KamajiCluster),
+					MaxNodes: 100,
+				},
+			}
+
+			tcp, err := expectedTenantControlPlane(dpuCluster, scheme.Scheme, int32(30443), inventory.DefaultFlannelPodCIDR)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(tcp.Spec.DataStore).To(Equal("default"))
+		})
+
+		It("should use spec.dataStore when it is set", func() {
+			dpuCluster := &provisioningv1.DPUCluster{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-cluster-ds-custom",
+					Namespace: "test-ns",
+				},
+				Spec: provisioningv1.DPUClusterSpec{
+					Type:      string(provisioningv1.KamajiCluster),
+					MaxNodes:  100,
+					DataStore: "tenant1-etcd",
+				},
+			}
+
+			tcp, err := expectedTenantControlPlane(dpuCluster, scheme.Scheme, int32(30443), inventory.DefaultFlannelPodCIDR)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(tcp.Spec.DataStore).To(Equal("tenant1-etcd"))
+		})
+
 		It("should create TenantControlPlane with all ExtraArgs configured", func() {
 			dpuCluster := &provisioningv1.DPUCluster{
 				ObjectMeta: metav1.ObjectMeta{

@@ -40,6 +40,10 @@ const (
 	KamajiCluster ClusterType = "kamaji"
 )
 
+// DefaultDataStore is the Kamaji DataStore used by Kamaji DPUClusters that do
+// not set spec.dataStore.
+const DefaultDataStore = "default"
+
 const (
 	ConditionCreated  ConditionType = "Created"
 	ConditionReady    ConditionType = "Ready"
@@ -109,6 +113,15 @@ func (s *DPUCluster) SetConditions(conditions []metav1.Condition) {
 	s.Status.Conditions = conditions
 }
 
+// DataStoreName returns the Kamaji DataStore the control plane of a Kamaji
+// DPUCluster uses.
+func (s *DPUCluster) DataStoreName() string {
+	if s.Spec.DataStore != "" {
+		return s.Spec.DataStore
+	}
+	return DefaultDataStore
+}
+
 const (
 	FinalizerCleanUp         = "provisioning.dpu.nvidia.com/cluster-manager-clean-up"
 	FinalizerInternalCleanUp = "provisioning.dpu.nvidia.com/cluster-manager-internal-clean-up"
@@ -119,6 +132,8 @@ const (
 // for the fields to be serialized.
 
 // DPUClusterSpec defines the desired state of DPUCluster
+// +kubebuilder:validation:XValidation:rule="!has(self.dataStore) || self.type == 'kamaji'",message="dataStore can only be set for clusters of type kamaji"
+// +kubebuilder:validation:XValidation:rule="has(self.dataStore) == has(oldSelf.dataStore) && (!has(self.dataStore) || self.dataStore == oldSelf.dataStore)",message="dataStore is immutable"
 type DPUClusterSpec struct {
 	// Type of the cluster with few supported values
 	// static - existing cluster that is deployed by user. For DPUCluster of
@@ -146,6 +161,16 @@ type DPUClusterSpec struct {
 	// ClusterEndpoint contains configurations of the cluster entry point
 	// +optional
 	ClusterEndpoint *ClusterEndpointSpec `json:"clusterEndpoint,omitempty"`
+
+	// DataStore is the name of the Kamaji DataStore that stores the control
+	// plane data of this cluster. DPF does not create the DataStore, it must
+	// already exist. When unset, the "default" DataStore is used. Only applies
+	// to clusters of type kamaji. The field is immutable after creation.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
+	// +optional
+	DataStore string `json:"dataStore,omitempty"`
 }
 
 // DPUClusterStatus defines the observed state of DPUCluster

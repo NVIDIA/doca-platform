@@ -295,6 +295,12 @@ rules:
   verbs:
   - approve
 - apiGroups:
+  - kamaji.clastix.io
+  resources:
+  - datastores
+  verbs:
+  - get
+- apiGroups:
   - maintenance.nvidia.com
   resources:
   - nodemaintenances
@@ -995,6 +1001,25 @@ webhooks:
     - UPDATE
     resources:
     - bfbs
+  sideEffects: None
+- admissionReviewVersions:
+  - v1
+  clientConfig:
+    service:
+      name: dpf-provisioning-webhook-service
+      namespace: dpf-provisioning
+      path: /validate-provisioning-dpu-nvidia-com-v1alpha1-dpucluster
+  failurePolicy: Ignore
+  name: vdpucluster.kb.io
+  rules:
+  - apiGroups:
+    - provisioning.dpu.nvidia.com
+    apiVersions:
+    - v1alpha1
+    operations:
+    - CREATE
+    resources:
+    - dpuclusters
   sideEffects: None
 - admissionReviewVersions:
   - v1

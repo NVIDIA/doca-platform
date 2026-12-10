@@ -98,6 +98,31 @@ spec:
         node-role.kubernetes.io/control-plane: ""
 ```
 
+##### Using a dedicated DataStore
+
+By default, every DPUCluster of type `kamaji` stores its control plane data in the `default` Kamaji `DataStore`. To
+keep the data of a DPUCluster in a separate etcd, set `spec.dataStore` to the name of another `DataStore`:
+
+```yaml
+spec:
+  type: kamaji
+  dataStore: tenant1-etcd
+```
+
+DPF does not create the `DataStore` or its etcd, they must exist before the DPUCluster is created. A DPUCluster whose
+`DataStore` does not exist is rejected. For example,
+install an additional `kamaji-etcd` Helm release with the same values as the `kamaji-etcd` section of the Kamaji
+prerequisite, and set `datastore.name` to a unique name.
+
+`spec.dataStore` cannot be changed after the DPUCluster is created.
+
+One `DataStore` per DPUCluster of type `kamaji` is recommended. A shared etcd can work at small scale, but is not
+ideal for production deployments. Creating a DPUCluster whose `DataStore`, including `default`, is already used by
+another DPUCluster succeeds with a warning.
+
+The etcd defragmentation CronJob of the DPF operator chart only covers the default `kamaji-etcd`. Whoever installs a
+dedicated etcd must also run its defragmentation.
+
 ### Multiple DPUClusters
 
 DPF supports running multiple DPUClusters simultaneously within a single management cluster. Each DPUCluster is an

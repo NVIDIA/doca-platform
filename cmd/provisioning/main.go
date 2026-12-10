@@ -536,6 +536,12 @@ func setupWebhooks(mgr ctrl.Manager, deploymentMode string) {
 		setupLog.Error(err, "unable to create webhook", "webhook", "DPUDiscovery")
 		os.Exit(1)
 	}
+	if err := (&provisioningwebhooks.DPUCluster{
+		Reader: mgr.GetAPIReader(),
+	}).SetupWebhookWithManager(mgr); err != nil {
+		setupLog.Error(err, "unable to create webhook", "webhook", "DPUCluster")
+		os.Exit(1)
+	}
 }
 
 func setupCSRController(mgr ctrl.Manager, clientConfig *rest.Config) {

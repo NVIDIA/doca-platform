@@ -2626,6 +2626,7 @@ _Appears in:_
 | `maxNodes` _integer_ | MaxNodes is the max amount of node in the cluster | 1000 | Maximum: 3000 <br />Minimum: 1 <br />Optional: \{\} <br /> |
 | `kubeconfig` _string_ | Kubeconfig is the secret that contains the admin kubeconfig |  | Optional: \{\} <br /> |
 | `clusterEndpoint` _[ClusterEndpointSpec](#clusterendpointspec)_ | ClusterEndpoint contains configurations of the cluster entry point |  | Optional: \{\} <br /> |
+| `dataStore` _string_ | DataStore is the name of the Kamaji DataStore that stores the control<br />plane data of this cluster. DPF does not create the DataStore, it must<br />already exist. When unset, the "default" DataStore is used. Only applies<br />to clusters of type kamaji. The field is immutable after creation. |  | MaxLength: 253 <br />MinLength: 1 <br />Pattern: `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` <br />Optional: \{\} <br /> |
 
 
 #### DPUClusterStaticKeyEncryptionStatus

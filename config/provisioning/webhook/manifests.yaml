@@ -75,6 +75,25 @@ webhooks:
     service:
       name: webhook-service
       namespace: system
+      path: /validate-provisioning-dpu-nvidia-com-v1alpha1-dpucluster
+  failurePolicy: Ignore
+  name: vdpucluster.kb.io
+  rules:
+  - apiGroups:
+    - provisioning.dpu.nvidia.com
+    apiVersions:
+    - v1alpha1
+    operations:
+    - CREATE
+    resources:
+    - dpuclusters
+  sideEffects: None
+- admissionReviewVersions:
+  - v1
+  clientConfig:
+    service:
+      name: webhook-service
+      namespace: system
       path: /validate-provisioning-dpu-nvidia-com-v1alpha1-dpudevice
   failurePolicy: Fail
   name: vdpudevice.kb.io

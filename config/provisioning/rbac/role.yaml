@@ -120,6 +120,12 @@ rules:
   verbs:
   - approve
 - apiGroups:
+  - kamaji.clastix.io
+  resources:
+  - datastores
+  verbs:
+  - get
+- apiGroups:
   - maintenance.nvidia.com
   resources:
   - nodemaintenances

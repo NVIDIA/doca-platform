@@ -195,6 +195,12 @@ rules:
 - apiGroups:
   - kamaji.clastix.io
   resources:
+  - datastores
+  verbs:
+  - get
+- apiGroups:
+  - kamaji.clastix.io
+  resources:
   - tenantcontrolplanes
   verbs:
   - create
