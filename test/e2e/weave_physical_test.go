@@ -863,8 +863,8 @@ var _ = Describe("Weave Physical testcases", Labels{Domain.WeavePhysical, Domain
 				workerOverlayIPs[1].IPs = cidrsWorker2
 			})
 
-			It("should have RA overlay routes in each VRF table", func() {
-				vpc.VerifyAttachmentsDHCPRoutes(pfSwPlanes, workerOverlayIPs, weaveUnderlayBitsIPv6)
+			It("should have the RA on-link prefix and default route in each VRF table", func() {
+				vpc.VerifyAttachmentsRARoutes(pfSwPlanes, workerOverlayIPs)
 			})
 
 			for i, swp := range swPlanes {
@@ -1008,8 +1008,8 @@ var _ = Describe("Weave Physical testcases", Labels{Domain.WeavePhysical, Domain
 				workerOverlayIPs[1].IPs = cidrsWorker2
 			})
 
-			It("should have RA overlay routes in each VRF table", func() {
-				vpc.VerifyAttachmentsDHCPRoutes(pfSwPlanes, workerOverlayIPs, weaveUnderlayBitsIPv6)
+			It("should have the RA on-link prefix and default route in each VRF table", func() {
+				vpc.VerifyAttachmentsRARoutes(pfSwPlanes, workerOverlayIPs)
 			})
 
 			for i, swp := range swPlanes {
@@ -1131,8 +1131,8 @@ var _ = Describe("Weave Physical testcases", Labels{Domain.WeavePhysical, Domain
 				workerOverlayIPs[1].IPs = cidrsWorker2
 			})
 
-			It("should have RA overlay routes in each VRF table", func() {
-				vpc.VerifyAttachmentsDHCPRoutes(pfSwPlanes, workerOverlayIPs, weaveUnderlayBitsIPv6)
+			It("should have the RA on-link prefix and default route in each VRF table", func() {
+				vpc.VerifyAttachmentsRARoutes(pfSwPlanes, workerOverlayIPs)
 			})
 
 			// Each worker only learns routes inside its own subnet, so without these the ping below

@@ -28,6 +28,9 @@ import (
 	. "github.com/onsi/gomega"
 )
 
+// raOnLinkPrefixBits is the length of the on-link prefix advertised in the IPv6 RA.
+const raOnLinkPrefixBits = 64
+
 // WorkerOverlayIPs are expected overlay addresses and subnet for a host.
 type WorkerOverlayIPs struct {
 	// Worker is the remote host.
@@ -163,6 +166,33 @@ func VerifyAttachmentsDHCPRoutes(links []remotehost.VRFLink, overlays []WorkerOv
 				g.Expect(out).To(MatchRegexp(cidrToken(railCIDR)),
 					"expected DHCP overlay route %s in VRF table %d on %s, got: %s",
 					railCIDR, link.Table, overlay.Worker.Addr, out)
+			}, LongTimeout).Should(Succeed())
+		}
+	}
+}
+
+// VerifyAttachmentsRARoutes asserts the RA on-link prefix and default route in each VRF table.
+func VerifyAttachmentsRARoutes(links []remotehost.VRFLink, overlays []WorkerOverlayIPs) {
+	Expect(links).NotTo(BeEmpty(), "RA route check requires VRF links")
+
+	for _, overlay := range overlays {
+		Expect(overlay.IPs).To(HaveLen(len(links)),
+			"overlay IPs for %s must match links length %d", overlay.Worker.Addr, len(links))
+		for i, link := range links {
+			onLink := prefixCIDR(overlay.IPs[i], raOnLinkPrefixBits, remotehost.IPFamilyV6)
+			onLinkRoute := fmt.Sprintf(`(?m)^%s dev %s `, regexp.QuoteMeta(onLink), regexp.QuoteMeta(link.Iface))
+			defaultRoute := fmt.Sprintf(`(?m)^default via fe80::\S+ dev %s proto ra `, regexp.QuoteMeta(link.Iface))
+			By(fmt.Sprintf("Verifying RA prefix %s and default route in VRF table %d on %s",
+				onLink, link.Table, overlay.Worker.Addr))
+			Eventually(func(g Gomega) {
+				out, err := overlay.Worker.SSH(fmt.Sprintf("ip -6 route show table %d", link.Table))
+				g.Expect(err).ToNot(HaveOccurred(), "ip route show failed on %s: %s", overlay.Worker.Addr, out)
+				g.Expect(out).To(MatchRegexp(onLinkRoute),
+					"expected on-link RA prefix %s on %s in VRF table %d on %s, got: %s",
+					onLink, link.Iface, link.Table, overlay.Worker.Addr, out)
+				g.Expect(out).To(MatchRegexp(defaultRoute),
+					"expected RA default route on %s in VRF table %d on %s, got: %s",
+					link.Iface, link.Table, overlay.Worker.Addr, out)
 			}, LongTimeout).Should(Succeed())
 		}
 	}
