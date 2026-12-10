@@ -52,11 +52,22 @@ data:
                 index  index.html index.htm;
             }
 
+            # The BMC diagnostics archives are on the same volume and are never served.
+            location ^~ /bfb/bmc-diagnostics/ {
+                return 404;
+            }
+
             location /bfb {
                 # BFB downloads are the only requests served to a BMC, whose TLS client
                 # is not otherwise observable; log the negotiated protocol and suite here.
                 access_log /dev/stdout tls;
                 root /;
+                # A concat request names its files in the query string, which the location
+                # above does not see. The names are decoded before the files are opened, so a
+                # query string with a percent sign is refused too: no served file needs one.
+                if ($args ~ "bmc-diagnostics/|%") {
+                    return 404;
+                }
                 concat on;
                 concat_max_files 20;
                 concat_types application/octet-stream;

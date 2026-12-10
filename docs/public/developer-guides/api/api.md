@@ -1336,6 +1336,8 @@ _Appears in:_
 | `maxUnavailableDPUNodes` _integer_ | MaxUnavailableDPUNodes is the maximum number of DPUNodes that are<br />unavailable during the node effect period. It is also used as the maximum<br />number of unavailable DPUs when controlling DPUSet rolling-update<br />deletion. | 50 | Minimum: 1 <br />Optional: \{\} <br /> |
 | `osInstallRetries` _integer_ | OSInstallRetries is the maximum number of retryable OS installation<br />attempts in zero-trust mode before the DPU transitions to Error.<br />Attempts are counted in-process and reset on controller restart. When<br />unset, the provisioning controller defaults to 2. |  | Minimum: 1 <br />Optional: \{\} <br /> |
 | `osInstallTimeout` _[Duration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.34/#duration-v1-meta)_ | OSInstallTimeout is the maximum time allowed for OS installation. If the<br />installation exceeds this timeout, the DPU will transition to an error<br />state. When unset, the provisioning controller defaults to 60m. |  | Format: duration <br />Pattern: `^([0-9]+(h\|m\|s\|ms\|us\|µs\|ns))+$` <br />Type: string <br />Optional: \{\} <br /> |
+| `disableBMCDiagnosticsOnFailure` _boolean_ | DisableBMCDiagnosticsOnFailure turns off the automatic BMC diagnostics<br />collection for zero-trust DPUs that enter the Error phase. A collection<br />requested with the<br />provisioning.dpu.nvidia.com/collect-bmc-diagnostics annotation on a DPU<br />is still honored. The setting is read when a DPU enters the Error<br />phase: changing it does not start or stop a collection for a DPU that<br />has already failed. |  | Optional: \{\} <br /> |
+| `bmcDiagnosticsPVCName` _string_ | BMCDiagnosticsPVCName is the name of a PersistentVolumeClaim, in the<br />namespace of the DPUs, that stores the BMC diagnostics archives. If not<br />provided, they are stored on the BFB volume. It is read when a<br />collection starts; archives stored earlier are not moved. |  | Optional: \{\} <br /> |
 | `nodeJoinTokenTTL` _[Duration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.34/#duration-v1-meta)_ | NodeJoinTokenTTL is the lifetime of the kubeadm bootstrap token created<br />for a DPU node to join its DPUCluster. When unset, the provisioning<br />controller defaults to 3h. |  | Format: duration <br />Pattern: `^([0-9]+(h\|m\|s\|ms\|us\|µs\|ns))+$` <br />Type: string <br />Optional: \{\} <br /> |
 | `bf3ArmPowerOnTimeout` _[Duration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.34/#duration-v1-meta)_ | BF3ArmPowerOnTimeout is the wait after a BF3 Arm ForceRestart in<br />zero-trust provisioning before reporting a stall. Defaults to 5m.<br />Set to 0s to disable this timeout. |  | Format: duration <br />Pattern: `^([0-9]+(h\|m\|s\|ms\|us\|µs\|ns))+$` <br />Type: string <br />Optional: \{\} <br /> |
 | `firmwareUpdateTimeout` _[Duration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.34/#duration-v1-meta)_ | FirmwareUpdateTimeout is the maximum time allowed for BF4 firmware update<br />in zero-trust mode. If the update exceeds this timeout, the DPU will<br />transition to an error state. When unset, the provisioning controller<br />defaults to 45m. |  | Format: duration <br />Pattern: `^([0-9]+(h\|m\|s\|ms\|us\|µs\|ns))+$` <br />Type: string <br />Optional: \{\} <br /> |
@@ -2165,6 +2167,26 @@ _Appears in:_
 | `doca` _string_ | DOCA version<br />Specifies the version of NVIDIA's Data Center-on-a-Chip Architecture<br />(DOCA), a platform for developing applications on DPUs |  | Optional: \{\} <br /> |
 | `uefi` _string_ | UEFI (Unified Extensible Firmware Interface) version.<br />Indicates the UEFI firmware version, which is responsible for booting<br />the operating system and initializing hardware components |  | Optional: \{\} <br /> |
 | `atf` _string_ | ATF (Arm Trusted Firmware) version.<br />Contains the version of ATF, which provides a secure runtime environment |  | Optional: \{\} <br /> |
+
+
+#### BMCDiagnosticsStatus
+
+
+
+BMCDiagnosticsStatus is the state of BMC diagnostics collection for a DPU.
+The progress and the result of the collection are in the BMCDiagnostics
+condition.
+
+
+
+_Appears in:_
+- [DPUStatus](#dpustatus)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `job` _string_ | Job is the name of the current or last collection Job, in the namespace<br />of the DPU. |  | MaxLength: 253 <br />MinLength: 1 <br />Optional: \{\} <br /> |
+| `trigger` _string_ | Trigger is what started that collection: failure, when the DPU entered<br />the Error phase, or request, when a user set the<br />collect-bmc-diagnostics annotation. |  | MaxLength: 63 <br />MinLength: 1 <br />Optional: \{\} <br /> |
+| `failureCollected` _boolean_ | FailureCollected is false from the moment the DPU enters the Error<br />phase until a collection is accepted for that failure, and true from<br />then on. It is not set for a DPU that has not failed. |  | Optional: \{\} <br /> |
 
 
 #### BMCFactoryResetPolicy
@@ -3551,6 +3573,7 @@ _Appears in:_
 | `redfishTaskId` _string_ | The task ID of the last task performed on the DPU BMC |  | Optional: \{\} <br /> |
 | `bmcLastResetTimeBeforeRestart` _string_ | BMCLastResetTimeBeforeRestart is the Manager LastResetTime the BMC<br />Force Restart phase read right before the BMC accepted the restart<br />request. It is set only once the request is accepted, so a set value<br />means the restart was requested. It is not kept up to date; the<br />controller treats a different value reported by the BMC as the sign<br />that the restart has completed. |  | Optional: \{\} <br /> |
 | `hostPrivilegeConfig` _[HostPrivilegeConfigStatus](#hostprivilegeconfigstatus)_ | HostPrivilegeConfig tracks BF4 HostPrivilegeConfig PATCH verification<br />and retry progress during Config FW Parameters. It is cleared when the<br />DPU leaves that phase. |  | Optional: \{\} <br /> |
+| `bmcDiagnostics` _[BMCDiagnosticsStatus](#bmcdiagnosticsstatus)_ | BMCDiagnostics is the state of BMC diagnostics collection for this DPU. |  | Optional: \{\} <br /> |
 
 
 #### DPUTemplate

@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -54,6 +55,9 @@ const (
 	// HTTPS migration; the plain-HTTP listener is removed (LLD task 4 §5).
 	HTTPSContainerPort = 8443
 	BFBHostPath        = "/var/lib/nvidia/dpf/bfb"
+	// BMCDiagnosticsDir is the directory of the BFB volume that holds the BMC diagnostics
+	// archives. The web server never sees it, and the collection Jobs mount nothing else.
+	BMCDiagnosticsDir = "bmc-diagnostics"
 
 	// ServerCertSecretName is the Secret (and Certificate CR) holding the bfb-registry
 	// HTTPS server certificate, issued by the platform CA Issuer.
@@ -63,7 +67,8 @@ const (
 
 	// volumeNameNginxTmp is the emptyDir volume shared between the nginx and
 	// cert-reloader containers (holds the rendered nginx.conf and nginx.pid).
-	volumeNameNginxTmp = "nginx-tmp"
+	volumeNameNginxTmp             = "nginx-tmp"
+	volumeNameBMCDiagnosticsHidden = "bmc-diagnostics-hidden"
 	// volumeNameServerCert is the volume backed by the HTTPS server certificate Secret.
 	volumeNameServerCert = "server-cert"
 
@@ -157,10 +162,23 @@ func leaderControllerRef(leaderPod *corev1.Pod) *metav1.OwnerReference {
 	return ref
 }
 
+// BFBRoot is where the controller mounts the BFB volume.
+var BFBRoot = "/bfb"
+
+// EnsureBMCDiagnosticsDir creates the archive directory as the controller's own user, before any
+// pod mounts it: a missing directory is created by Kubernetes as root, and then the collection
+// Jobs cannot write to it. A failure only costs the archives, never the serving of OS images.
+func EnsureBMCDiagnosticsDir(ctx context.Context) {
+	if err := os.MkdirAll(filepath.Join(BFBRoot, BMCDiagnosticsDir), 0o770); err != nil {
+		log.FromContext(ctx).Error(err, "creating the BMC diagnostics directory on the BFB volume")
+	}
+}
+
 // ensurePod ensures a bfb-registry Pod owned by the leader Pod exists, replacing one owned by
 // another leader, or a terminated one after failedPodRecreateBackoff. It returns the remaining
 // backoff, if any, after which it must be called again.
 func (r *BFBRegistryRunnable) ensurePod(ctx context.Context, namespace, nodeName, image string, leaderPod *corev1.Pod) (time.Duration, error) {
+	EnsureBMCDiagnosticsDir(ctx)
 	ownerRef := leaderControllerRef(leaderPod)
 	existing := &corev1.Pod{}
 	err := r.Client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: PodName}, existing)
@@ -264,6 +282,9 @@ func (r *BFBRegistryRunnable) desiredPod(namespace, nodeName, image string, owne
 					},
 					VolumeMounts: []corev1.VolumeMount{
 						{Name: "bfb", MountPath: "/bfb"},
+						// This container serves /bfb to anyone who can reach it. An empty volume
+						// over the BMC diagnostics directory keeps the archives out, whatever the URL.
+						{Name: volumeNameBMCDiagnosticsHidden, MountPath: "/bfb/" + BMCDiagnosticsDir},
 						{Name: "config", MountPath: "/nginx/nginx.conf.template", SubPath: "nginx.conf", ReadOnly: true},
 						{Name: volumeNameNginxTmp, MountPath: "/nginx"},
 						// non-subPath so kubelet refreshes the mount in place on cert rotation.
@@ -307,6 +328,8 @@ func (r *BFBRegistryRunnable) desiredPod(namespace, nodeName, image string, owne
 						// Shares /nginx (nginx.pid) and the cert dir with the nginx container.
 						{Name: volumeNameNginxTmp, MountPath: "/nginx"},
 						{Name: volumeNameServerCert, MountPath: ServerCertMountPath, ReadOnly: true},
+						// For `kubectl cp` of the BMC diagnostics archives; this container serves nothing.
+						{Name: "bfb", MountPath: "/" + BMCDiagnosticsDir, SubPath: BMCDiagnosticsDir, ReadOnly: true},
 					},
 				},
 			},
@@ -320,6 +343,7 @@ func (r *BFBRegistryRunnable) desiredPod(namespace, nodeName, image string, owne
 					},
 				},
 				{Name: volumeNameNginxTmp, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+				{Name: volumeNameBMCDiagnosticsHidden, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 				{
 					// optional: false keeps the Pod in ContainerCreating until the cert
 					// Secret exists; non-subPath so kubelet syncs rotations into the mount.

@@ -873,6 +873,18 @@ var _ = Describe("DPF System tests - Core", SpecPriority(CoreTestPriority), Labe
 		})
 	})
 
+	Context("BMC Diagnostics", Labels{Domain.ZeroTrust, Domain.RequiresNodes}, Serial, func() {
+		It("collects the BMC diagnostics of a BlueField-4 DPU on request", func() {
+			if !isGinkgoLabelApplied(Domain.ZeroTrust) {
+				Skip("Skip BMC diagnostics test: only applies to the Zero-Trust / Redfish install path")
+			}
+			if !input.hasDpuNodes() {
+				Skip("Skip BMC diagnostics test as there are no DPU nodes")
+			}
+			ValidateBMCDiagnosticsOnRequest(ctx, input)
+		})
+	})
+
 	Context("DPU Service Kata Containers", Labels{Domain.RequiresNodes}, func() {
 		It("deploy a DPUService pod with kata-qemu RuntimeClass and an SF", func() {
 			ValidateDPUServiceKataRuntimeClass(ctx, input)

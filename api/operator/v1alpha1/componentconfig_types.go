@@ -165,6 +165,23 @@ type ProvisioningControllerConfiguration struct {
 	// +optional
 	OSInstallTimeout *metav1.Duration `json:"osInstallTimeout,omitempty"`
 
+	// DisableBMCDiagnosticsOnFailure turns off the automatic BMC diagnostics
+	// collection for zero-trust DPUs that enter the Error phase. A collection
+	// requested with the
+	// provisioning.dpu.nvidia.com/collect-bmc-diagnostics annotation on a DPU
+	// is still honored. The setting is read when a DPU enters the Error
+	// phase: changing it does not start or stop a collection for a DPU that
+	// has already failed.
+	// +optional
+	DisableBMCDiagnosticsOnFailure *bool `json:"disableBMCDiagnosticsOnFailure,omitempty"`
+
+	// BMCDiagnosticsPVCName is the name of a PersistentVolumeClaim, in the
+	// namespace of the DPUs, that stores the BMC diagnostics archives. If not
+	// provided, they are stored on the BFB volume. It is read when a
+	// collection starts; archives stored earlier are not moved.
+	// +optional
+	BMCDiagnosticsPVCName *string `json:"bmcDiagnosticsPVCName,omitempty"`
+
 	// NodeJoinTokenTTL is the lifetime of the kubeadm bootstrap token created
 	// for a DPU node to join its DPUCluster. When unset, the provisioning
 	// controller defaults to 3h.

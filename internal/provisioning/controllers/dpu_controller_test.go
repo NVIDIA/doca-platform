@@ -26,6 +26,7 @@ import (
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	"github.com/nvidia/doca-platform/internal/provisioning/bfbregistry"
 	dpuctrl "github.com/nvidia/doca-platform/internal/provisioning/controllers/dpu"
+	rfclient "github.com/nvidia/doca-platform/internal/provisioning/controllers/dpu/state/redfish/client"
 	dutil "github.com/nvidia/doca-platform/internal/provisioning/controllers/dpu/util"
 	cutil "github.com/nvidia/doca-platform/internal/provisioning/controllers/util"
 	"github.com/nvidia/doca-platform/internal/release"
@@ -35,6 +36,7 @@ import (
 	"github.com/fluxcd/pkg/runtime/patch"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -355,6 +357,102 @@ var _ = Describe("DPU", func() {
 
 		By("deleting the namespace")
 		Expect(k8sClient.Delete(ctx, testNS)).To(Succeed())
+	})
+
+	Context("BMC diagnostics", func() {
+		ctx := context.Background()
+
+		condition := func(dpu *provisioningv1.DPU) string {
+			cond := meta.FindStatusCondition(dpu.Status.Conditions, provisioningv1.DPUCondBMCDiagnostics.String())
+			if cond == nil {
+				return ""
+			}
+			return string(cond.Status) + "/" + cond.Reason
+		}
+
+		It("collects on request: the API server accepts the Job and every stored step", func() {
+			By("making the cluster zero-trust, with everything a collection mounts")
+			config := &operatorv1.DPFOperatorConfig{
+				ObjectMeta: metav1.ObjectMeta{Name: "dpfoperatorconfig", Namespace: testNS.Name},
+				Spec: operatorv1.DPFOperatorConfigSpec{
+					DeploymentMode: operatorv1.DeploymentModeZeroTrust,
+					ProvisioningController: &operatorv1.ProvisioningControllerConfiguration{
+						BFBPersistentVolumeClaimName: ptr.To("bfb-pvc"),
+						InstallInterface: &operatorv1.ProvisioningInstallInterface{
+							InstallViaRedfish: &operatorv1.InstallViaRedfish{BFBRegistryAddress: "http://localhost:8080"},
+						},
+					},
+				},
+			}
+			Expect(k8sClient.Create(ctx, config)).To(Succeed())
+			DeferCleanup(func() { Expect(testutils.CleanupAndWait(ctx, k8sClient, config)).To(Succeed()) })
+			Expect(k8sClient.Create(ctx, &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: rfclient.BMCPasswordSecret, Namespace: testNS.Name},
+				Data:       map[string][]byte{rfclient.BMCSharedPasswordKey: []byte("x")},
+			})).To(Succeed())
+			Expect(k8sClient.Create(ctx, &corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{Name: operatorv1.DefaultCATrustBundleConfigMapName, Namespace: testNS.Name},
+				Data:       map[string]string{rfclient.CATrustBundleKey: "pem"},
+			})).To(Succeed())
+			Expect(k8sClient.Create(ctx, &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Name: "diag-controller", Namespace: testNS.Name},
+				Spec: corev1.PodSpec{
+					NodeName:   DefaultNode,
+					Containers: []corev1.Container{{Name: "manager", Image: "dpf-system:test"}},
+				},
+			})).To(Succeed())
+			GinkgoT().Setenv("POD_NAME", "diag-controller")
+			devicePatch := client.MergeFrom(testDPUDevice.DeepCopy())
+			testDPUDevice.Status.BMCIP = ptr.To("10.0.0.10")
+			testDPUDevice.Status.BMCPort = ptr.To(uint32(443))
+			Expect(k8sClient.Status().Patch(ctx, testDPUDevice, devicePatch)).To(Succeed())
+
+			By("creating a DPU and waiting for the controller to mark it zero-trust")
+			obj := createObj("diag-" + utilrand.String(5))
+			obj.Spec.DPUDeviceName = testDPUDevice.Name
+			Expect(k8sClient.Create(ctx, obj)).To(Succeed())
+			fetched := &provisioningv1.DPU{}
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, getObjKey(obj), fetched)).To(Succeed())
+				g.Expect(fetched.Status.DeploymentMode).To(Equal(provisioningv1.DeploymentModeZeroTrust))
+			}).WithTimeout(30 * time.Second).Should(Succeed())
+			Expect(condition(fetched)).To(BeEmpty())
+
+			By("requesting a collection")
+			requestPatch := client.MergeFrom(fetched.DeepCopy())
+			fetched.Annotations = map[string]string{provisioningv1.AnnotationCollectBMCDiagnostics: "true"}
+			Expect(k8sClient.Patch(ctx, fetched, requestPatch)).To(Succeed())
+
+			job := &batchv1.Job{}
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, getObjKey(obj), fetched)).To(Succeed())
+				g.Expect(condition(fetched)).To(Equal("Unknown/Pending"))
+				g.Expect(fetched.Annotations).NotTo(HaveKey(provisioningv1.AnnotationCollectBMCDiagnostics))
+				g.Expect(fetched.Status.BMCDiagnostics).NotTo(BeNil())
+				g.Expect(fetched.Status.BMCDiagnostics.Trigger).To(Equal("request"))
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: testNS.Name, Name: fetched.Status.BMCDiagnostics.Job}, job)).To(Succeed())
+			}).WithTimeout(30 * time.Second).Should(Succeed())
+			Expect(job.OwnerReferences).To(HaveLen(1))
+			Expect(job.OwnerReferences[0].UID).To(Equal(testDPUDevice.UID))
+
+			By("finishing the Job, as the Job controller would")
+			now := metav1.Now()
+			jobPatch := client.MergeFrom(job.DeepCopy())
+			job.Status.StartTime = &now
+			job.Status.CompletionTime = &now
+			job.Status.Succeeded = 1
+			job.Status.Conditions = []batchv1.JobCondition{
+				{Type: batchv1.JobSuccessCriteriaMet, Status: corev1.ConditionTrue, LastTransitionTime: now},
+				{Type: batchv1.JobComplete, Status: corev1.ConditionTrue, LastTransitionTime: now},
+			}
+			Expect(k8sClient.Status().Patch(ctx, job, jobPatch)).To(Succeed())
+
+			By("expecting the result on the DPU, from the watch on the Job")
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, getObjKey(obj), fetched)).To(Succeed())
+				g.Expect(condition(fetched)).To(Equal("True/Succeeded"))
+			}).WithTimeout(30 * time.Second).Should(Succeed())
+		})
 	})
 
 	Context("obj test context", func() {

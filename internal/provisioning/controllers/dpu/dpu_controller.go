@@ -44,6 +44,7 @@ import (
 
 	"github.com/fluxcd/pkg/runtime/patch"
 	"go.opentelemetry.io/otel/attribute"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -182,6 +183,7 @@ func NewDPUReconciler(mgr manager.Manager, alloc allocator.Allocator, joinComman
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;create;delete;watch
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;create;delete
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list
+// +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get
 // +kubebuilder:rbac:groups="",resources=events,verbs=patch;update;delete;create
 // +kubebuilder:rbac:groups=maintenance.nvidia.com,resources=nodemaintenances/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=maintenance.nvidia.com,resources=nodemaintenances,verbs=get;list;watch;create;update;patch;delete
@@ -219,6 +221,10 @@ func (r *DPUReconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl
 
 	ctx, endSpan := tracing.ReconcileSpan(ctx, DPUControllerName, dpu)
 	defer endSpan(&reterr)
+
+	// BMC diagnostics collection is independent of the phase handlers and writes its own state, so
+	// it runs before this reconcile starts tracking changes to the DPU.
+	r.reconcileBMCDiagnostics(ctx, dpu)
 
 	patcher := patch.NewSerialPatcher(dpu, r.ctrlCtx.Client)
 	defer func() {
@@ -335,6 +341,8 @@ func (r *DPUReconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl
 		deploymentMode = provisioningv1.DeploymentMode(dpfOperatorConfig.Spec.DeploymentMode)
 	}
 	nextState.DeploymentMode = deploymentMode
+	// Entering the Error phase is what makes a BMC diagnostics collection due.
+	markBMCDiagnosticsFailure(dpu, &nextState, dpfOperatorConfig)
 
 	// Capture the phase this reconcile handled. UpdateDPUStatus replaces dpu.Status.
 	phase := dpu.Status.Phase
@@ -572,6 +580,10 @@ func (r *DPUReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&corev1.Pod{},
 			handler.EnqueueRequestsFromMapFunc(r.bfbRegistryPodToRequest),
 			builder.WithPredicates(predicate.NewPredicateFuncs(r.isBFBRegistryPod))).
+		// A BMC diagnostics Job that finishes has a result to record and frees a slot.
+		Watches(&batchv1.Job{},
+			handler.EnqueueRequestsFromMapFunc(r.bmcDiagnosticsJobToDPUs),
+			builder.WithPredicates(predicate.NewPredicateFuncs(r.isBMCDiagnosticsJob))).
 		WithOptions(controller.Options{MaxConcurrentReconciles: int(maxConcurrentReconciles)}).
 		Build(r)
 	if err != nil {

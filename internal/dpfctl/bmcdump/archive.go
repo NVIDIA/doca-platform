@@ -21,7 +21,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"syscall"
 	"time"
 )
 
@@ -36,14 +35,7 @@ const (
 )
 
 // freeBytes is a variable so tests can simulate a full volume.
-var freeBytes = func(dir string) (uint64, error) {
-	var stat syscall.Statfs_t
-	if err := syscall.Statfs(dir, &stat); err != nil {
-		return 0, err
-	}
-	// Bsize is int64 on Linux and uint32 on macOS, and never negative.
-	return stat.Bavail * uint64(stat.Bsize), nil
-}
+var freeBytes = volumeFreeBytes
 
 // newArchiveRunDir returns the directory for this run, <ArchiveDir>/<Serial>/<timestamp>[-<DPUUID>].
 // The timestamp comes first so that names sort by age. The directory is created here and must be

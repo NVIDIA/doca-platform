@@ -1341,6 +1341,16 @@ func (in *ProvisioningControllerConfiguration) DeepCopyInto(out *ProvisioningCon
 		*out = new(v1.Duration)
 		**out = **in
 	}
+	if in.DisableBMCDiagnosticsOnFailure != nil {
+		in, out := &in.DisableBMCDiagnosticsOnFailure, &out.DisableBMCDiagnosticsOnFailure
+		*out = new(bool)
+		**out = **in
+	}
+	if in.BMCDiagnosticsPVCName != nil {
+		in, out := &in.BMCDiagnosticsPVCName, &out.BMCDiagnosticsPVCName
+		*out = new(string)
+		**out = **in
+	}
 	if in.NodeJoinTokenTTL != nil {
 		in, out := &in.NodeJoinTokenTTL, &out.NodeJoinTokenTTL
 		*out = new(v1.Duration)

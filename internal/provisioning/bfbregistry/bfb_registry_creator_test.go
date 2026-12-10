@@ -18,6 +18,8 @@ package bfbregistry
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -338,4 +340,72 @@ func volumeMountByName(c *corev1.Container, name string) *corev1.VolumeMount {
 		}
 	}
 	return nil
+}
+
+var _ = Describe("BMC diagnostics archives on the BFB volume", func() {
+	const ns = "dpf-provisioning"
+
+	var pod *corev1.Pod
+
+	BeforeEach(func() {
+		leader := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "leader", Namespace: ns, UID: "leader-uid"}}
+		r := &BFBRegistryRunnable{}
+		pod = r.desiredPod(ns, "node-1", "registry:1.0", leaderControllerRef(leader))
+	})
+
+	It("hides the archives from the web server, which serves the volume without a login", func() {
+		nginx := containerByName(pod, "bfb-registry")
+		Expect(nginx.VolumeMounts).To(ContainElement(corev1.VolumeMount{Name: "bmc-diagnostics-hidden", MountPath: "/bfb/bmc-diagnostics"}))
+		var hidden *corev1.Volume
+		for i := range pod.Spec.Volumes {
+			if pod.Spec.Volumes[i].Name == "bmc-diagnostics-hidden" {
+				hidden = &pod.Spec.Volumes[i]
+			}
+		}
+		Expect(hidden).NotTo(BeNil())
+		Expect(hidden.EmptyDir).NotTo(BeNil())
+	})
+
+	It("gives the sidecar a read-only view of the archives, to copy them out", func() {
+		reloader := containerByName(pod, "cert-reloader")
+		Expect(reloader.VolumeMounts).To(ContainElement(corev1.VolumeMount{
+			Name: "bfb", MountPath: "/bmc-diagnostics", SubPath: "bmc-diagnostics", ReadOnly: true,
+		}))
+	})
+
+	It("creates the archive directory before the pod, so Kubernetes does not create it as root", func() {
+		root := GinkgoT().TempDir()
+		previous := BFBRoot
+		BFBRoot = root
+		DeferCleanup(func() { BFBRoot = previous })
+
+		leader := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "leader", Namespace: ns, UID: "leader-uid"}}
+		c := fake.NewClientBuilder().WithScheme(podScheme()).WithObjects(leader).Build()
+		r := &BFBRegistryRunnable{Client: c}
+		_, err := r.ensurePod(context.Background(), ns, "node-1", "registry:1.0", leader)
+		Expect(err).NotTo(HaveOccurred())
+
+		info, err := os.Stat(filepath.Join(root, "bmc-diagnostics"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(info.IsDir()).To(BeTrue())
+	})
+
+	It("still creates the pod when the directory cannot be created", func() {
+		previous := BFBRoot
+		BFBRoot = "/proc/does-not-exist"
+		DeferCleanup(func() { BFBRoot = previous })
+
+		leader := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "leader", Namespace: ns, UID: "leader-uid"}}
+		c := fake.NewClientBuilder().WithScheme(podScheme()).WithObjects(leader).Build()
+		r := &BFBRegistryRunnable{Client: c}
+		_, err := r.ensurePod(context.Background(), ns, "node-1", "registry:1.0", leader)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(c.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: PodName}, &corev1.Pod{})).To(Succeed())
+	})
+})
+
+func podScheme() *runtime.Scheme {
+	s := runtime.NewScheme()
+	Expect(corev1.AddToScheme(s)).To(Succeed())
+	return s
 }

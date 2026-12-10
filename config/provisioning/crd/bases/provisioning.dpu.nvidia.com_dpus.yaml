@@ -708,6 +708,32 @@ spec:
               bfbVersion:
                 description: bfb version of this DPU
                 type: string
+              bmcDiagnostics:
+                description: BMCDiagnostics is the state of BMC diagnostics collection
+                  for this DPU.
+                properties:
+                  failureCollected:
+                    description: |-
+                      FailureCollected is false from the moment the DPU enters the Error
+                      phase until a collection is accepted for that failure, and true from
+                      then on. It is not set for a DPU that has not failed.
+                    type: boolean
+                  job:
+                    description: |-
+                      Job is the name of the current or last collection Job, in the namespace
+                      of the DPU.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                  trigger:
+                    description: |-
+                      Trigger is what started that collection: failure, when the DPU entered
+                      the Error phase, or request, when a user set the
+                      collect-bmc-diagnostics annotation.
+                    maxLength: 63
+                    minLength: 1
+                    type: string
+                type: object
               bmcLastResetTimeBeforeRestart:
                 description: |-
                   BMCLastResetTimeBeforeRestart is the Manager LastResetTime the BMC

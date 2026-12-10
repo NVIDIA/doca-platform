@@ -1956,6 +1956,13 @@ spec:
                       used by dpf-provisioning-controller If not provided, the controller will
                       use local host storage (hostPath)
                     type: string
+                  bmcDiagnosticsPVCName:
+                    description: |-
+                      BMCDiagnosticsPVCName is the name of a PersistentVolumeClaim, in the
+                      namespace of the DPUs, that stores the BMC diagnostics archives. If not
+                      provided, they are stored on the BFB volume. It is read when a
+                      collection starts; archives stored earlier are not moved.
+                    type: string
                   bmcServerCertRenewBefore:
                     description: |-
                       BMCServerCertRenewBefore is how long before expiry DPF rotates the DPU
@@ -2034,6 +2041,16 @@ spec:
                   disable:
                     description: Disable ensures the component is not deployed when
                       set to true.
+                    type: boolean
+                  disableBMCDiagnosticsOnFailure:
+                    description: |-
+                      DisableBMCDiagnosticsOnFailure turns off the automatic BMC diagnostics
+                      collection for zero-trust DPUs that enter the Error phase. A collection
+                      requested with the
+                      provisioning.dpu.nvidia.com/collect-bmc-diagnostics annotation on a DPU
+                      is still honored. The setting is read when a DPU enters the Error
+                      phase: changing it does not start or stop a collection for a DPU that
+                      has already failed.
                     type: boolean
                   disableTracing:
                     description: |-

@@ -127,3 +127,14 @@ func TestBFBRegistryManagedByOperator(t *testing.T) {
 	disabled.DisableSystemComponents = map[operatorv1.ComponentName]bool{operatorv1.BFBRegistryName: true}
 	g.Expect(BFBRegistryManagedByOperator(disabled)).To(BeFalse())
 }
+
+// The BMC diagnostics archives are on the BFB volume, which the registry serves without a login.
+func TestBFBRegistryDoesNotServeTheBMCDiagnostics(t *testing.T) {
+	g := NewWithT(t)
+	g.Expect(string(bfbRegistryData)).To(MatchRegexp(`location \^~ /bfb/bmc-diagnostics/ \{\s+return 404;`))
+	// A concat request names its files in the query string, which no location sees. Both rules
+	// name the directory, with its slash, so an image called bmc-diagnostics-1.bfb is still served.
+	// The concat module decodes the names, so an encoded name would pass the rule: no file DPF
+	// asks for needs encoding, and a query string with a percent sign is refused.
+	g.Expect(string(bfbRegistryData)).To(MatchRegexp(`if \(\$args ~ "bmc-diagnostics/\|%"\) \{\s+return 404;`))
+}

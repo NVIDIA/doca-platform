@@ -56,6 +56,11 @@ const (
 	// Secure Boot configuration
 	AnnotationArmRestartTracker = "provisioning.dpu.nvidia.com/arm-restart-tracker"
 
+	// AnnotationCollectBMCDiagnostics requests a BMC diagnostics collection for
+	// a zero-trust DPU. Its presence is the request; the value is not read.
+	// The DPU controller removes it once the request is accepted.
+	AnnotationCollectBMCDiagnostics = "provisioning.dpu.nvidia.com/collect-bmc-diagnostics"
+
 	// DPUInitializing is the first phase after the DPU is created.
 	DPUInitializing DPUPhase = "Initializing"
 	// DPUNodeEffect means the controller will handle the node effect
@@ -152,6 +157,7 @@ const (
 	DPUCondArmForceRestarted      DPUConditionType = "ArmForceRestarted"
 	DPUCondBMCForceRestarted      DPUConditionType = "BMCForceRestarted"
 	DPUCondReconfiguring          DPUConditionType = "DPUReconfiguring"
+	DPUCondBMCDiagnostics         DPUConditionType = "BMCDiagnostics"
 )
 
 // DPUOperationalConditionType represents operational readiness condition types
@@ -574,6 +580,10 @@ type DPUStatus struct {
 	// DPU leaves that phase.
 	// +optional
 	HostPrivilegeConfig *HostPrivilegeConfigStatus `json:"hostPrivilegeConfig,omitempty"`
+
+	// BMCDiagnostics is the state of BMC diagnostics collection for this DPU.
+	// +optional
+	BMCDiagnostics *BMCDiagnosticsStatus `json:"bmcDiagnostics,omitempty"`
 }
 
 // HostPrivilegeConfigStatus tracks BF4 HostPrivilegeConfig PATCH verification
@@ -590,6 +600,30 @@ type HostPrivilegeConfigStatus struct {
 	// because the BMC samples the NIC only every 30 seconds.
 	// +optional
 	LastPatchTime *metav1.Time `json:"lastPatchTime,omitempty"`
+}
+
+// BMCDiagnosticsStatus is the state of BMC diagnostics collection for a DPU.
+// The progress and the result of the collection are in the BMCDiagnostics
+// condition.
+type BMCDiagnosticsStatus struct {
+	// Job is the name of the current or last collection Job, in the namespace
+	// of the DPU.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +optional
+	Job string `json:"job,omitempty"`
+	// Trigger is what started that collection: failure, when the DPU entered
+	// the Error phase, or request, when a user set the
+	// collect-bmc-diagnostics annotation.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	// +optional
+	Trigger string `json:"trigger,omitempty"`
+	// FailureCollected is false from the moment the DPU enters the Error
+	// phase until a collection is accepted for that failure, and true from
+	// then on. It is not set for a DPU that has not failed.
+	// +optional
+	FailureCollected *bool `json:"failureCollected,omitempty"`
 }
 
 type Firmware struct {

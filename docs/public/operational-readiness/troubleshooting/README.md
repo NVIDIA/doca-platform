@@ -36,6 +36,15 @@ Collect diagnostic dumps from DPF infrastructure components, such as BlueField B
 * Kubernetes resources do not contain enough information to debug a provisioning or reboot issue
 * You need Redfish task artifacts and the raw BMC dump archive for escalation
 
+### [BMC diagnostics collection](bmc-diagnostics.md)
+
+DPF collects BMC diagnostic dumps by itself when a Zero Trust DPU fails, and on request.
+
+**Use when:**
+
+* A Zero Trust DPU entered `Error` and you need what its BMC recorded
+* A DPU is stuck and you want its BMC diagnostics without leaving the cluster
+
 ### [Zero Trust BMC RShim troubleshooting](zero-trust-rshim.md)
 Diagnose and recover a BlueField-3 DPU stuck in Config FW Parameters waiting for BMC RShim.
 
