@@ -181,7 +181,7 @@ var expectedMockAgentConditions = []string{
 // setupMockDPUEnvironment prepares everything that does not change between cases: the operator
 // config in zero-trust mode, the BMC password Secret, the fixture file server, the static
 // DPUCluster pointing at the kind cluster and the DPUFlavor.
-func setupMockDPUEnvironment(ctx context.Context, c client.Client) *mockDPUEnv {
+func setupMockDPUEnvironment(ctx context.Context, c client.Client, input *systemTestInput) *mockDPUEnv {
 	env := &mockDPUEnv{client: c, namespace: dpfOperatorSystemNamespace}
 
 	By("Resolving the kind API server address the mock DPUs must use")
@@ -351,7 +351,7 @@ func connectMockDPUCluster(ctx context.Context, env *mockDPUEnv) {
 	Expect(path).NotTo(BeEmpty(), "%s must point at the kubeconfig of the DPU kind cluster (make test-e2e-mock-dpuagent sets it)", mockDPUClusterKubeconfigEnv)
 	cfg, err := clientcmd.BuildConfigFromFlags("", path)
 	Expect(err).NotTo(HaveOccurred())
-	cl, err := client.New(cfg, client.Options{Scheme: testClient.Scheme()})
+	cl, err := client.New(cfg, client.Options{Scheme: env.client.Scheme()})
 	Expect(err).NotTo(HaveOccurred())
 	nodes := &corev1.NodeList{}
 	Expect(cl.List(ctx, nodes)).To(Succeed(), "DPU kind cluster %s is not reachable", cfg.Host)

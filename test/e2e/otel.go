@@ -668,12 +668,12 @@ func sfcTracingDisabled(input *systemTestInput) bool {
 // needs one of them to have both. The DPUSet exports spans of its own, in a trace of its own: only a
 // DPUSet with a trace from a caller, such as a DPUDeployment, shares it with its DPUs, see
 // ValidateDPUDeploymentTraceFlow. Provisioning happens early in a run, so the lookback is generous.
-func ValidateDPUProvisioningTraceFlow(ctx context.Context) {
+func ValidateDPUProvisioningTraceFlow(ctx context.Context, c client.Client) {
 	tempoClient := tempo.NewClient(hostClusterRESTClient, dpfOperatorSystemNamespace)
 	wantControllers := []string{dpudevicecontroller.DPUDeviceControllerName, dpucontroller.DPUControllerName}
 
 	dpuList := &provisioningv1.DPUList{}
-	Expect(testClient.List(ctx, dpuList)).To(Succeed())
+	Expect(c.List(ctx, dpuList)).To(Succeed())
 	Expect(dpuList.Items).NotTo(BeEmpty(), "No DPUs to look for traces of")
 
 	By(fmt.Sprintf("Waiting for one trace of a DPU to contain the spans of %v", wantControllers))
@@ -702,7 +702,7 @@ func ValidateDPUProvisioningTraceFlow(ctx context.Context) {
 	}).WithTimeout(5 * time.Minute).WithPolling(tracePollInterval).Should(Succeed())
 
 	dpuSetList := &provisioningv1.DPUSetList{}
-	Expect(testClient.List(ctx, dpuSetList)).To(Succeed())
+	Expect(c.List(ctx, dpuSetList)).To(Succeed())
 	Expect(dpuSetList.Items).NotTo(BeEmpty(), "No DPUSets to look for traces of")
 
 	By("Waiting for the reconcile spans of a DPUSet in a trace of its own")

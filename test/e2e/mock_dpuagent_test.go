@@ -54,7 +54,7 @@ var _ = Describe("Zero-trust provisioning with mock DPUs", Labels{Domain.MockDPU
 	var env *mockDPUEnv
 
 	BeforeAll(func() {
-		env = setupMockDPUEnvironment(ctx, testClient)
+		env = setupMockDPUEnvironment(ctx, testClient, input)
 		deprovisionMockDPUs(ctx, env)
 	})
 
