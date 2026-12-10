@@ -50,7 +50,12 @@ import (
 const (
 	ServiceAccountCAPath = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
 
-	bootstrapTokenExpiration = 4 * time.Hour
+	// AgentBootstrapTokenExpiration is the lifetime requested for
+	// management-cluster bootstrap credentials baked into the DPU's cloud-init
+	// (bootstrap token or ServiceAccount token). Until it lapses without agent
+	// contact, renewing the node-join token is still meaningful; past it, the
+	// agent can never authenticate and renewal is pointless.
+	AgentBootstrapTokenExpiration = 4 * time.Hour
 	// tokenExpirationSkew is how far the API server's clock may lead this
 	// process before a token that was actually given the requested lifetime
 	// looks shorter than requested.
@@ -451,7 +456,7 @@ func CreateDPUAgentBootstrapToken(ctx context.Context, client crclient.Client, d
 			"token-secret":                   tokenSecret,
 			"usage-bootstrap-authentication": "true",
 			"auth-extra-groups":              DPUAgentBootstrapGroup,
-			"expiration":                     now.Add(bootstrapTokenExpiration).Format(time.RFC3339),
+			"expiration":                     now.Add(AgentBootstrapTokenExpiration).Format(time.RFC3339),
 		},
 	}
 
@@ -482,7 +487,7 @@ func DPUAgentCSRClusterRoleBindingName(dpuName, dpuNamespace string) string {
 // CreateDPUAgentServiceAccountToken ensures the per-DPU ServiceAccount da-<dpu> in the DPU's
 // namespace, mints a new token for it, and only then ensures its ClusterRoleBinding to
 // DefaultDPUAgentCSRClusterRole. Every call mints a new token. The API server must grant the full
-// bootstrapTokenExpiration; a shorter token is refused so it is not embedded in the BFB, and the
+// AgentBootstrapTokenExpiration; a shorter token is refused so it is not embedded in the BFB, and the
 // ServiceAccount is left unbound so it cannot create CSRs for a DPU that cannot be provisioned.
 func CreateDPUAgentServiceAccountToken(ctx context.Context, client crclient.Client, dpu *provisioningv1.DPU) (string, error) {
 	saName := providentity.DPUAgentUsername(dpu.Name)
@@ -511,7 +516,7 @@ func CreateDPUAgentServiceAccountToken(ctx context.Context, client crclient.Clie
 
 	tokenRequest := &authenticationv1.TokenRequest{
 		Spec: authenticationv1.TokenRequestSpec{
-			ExpirationSeconds: ptr.To(int64(bootstrapTokenExpiration / time.Second)),
+			ExpirationSeconds: ptr.To(int64(AgentBootstrapTokenExpiration / time.Second)),
 		},
 	}
 	if err := client.SubResource("token").Create(ctx, sa, tokenRequest); err != nil {
@@ -522,7 +527,7 @@ func CreateDPUAgentServiceAccountToken(ctx context.Context, client crclient.Clie
 	}
 
 	// Bind the ServiceAccount to the CSR-creator role only once a usable token exists. A refused
-	// token (for example a cluster capping token lifetime below bootstrapTokenExpiration) is
+	// token (for example a cluster capping token lifetime below AgentBootstrapTokenExpiration) is
 	// typically a permanent failure, so binding earlier would leave the ServiceAccount able to
 	// create CSRs for as long as PrepareBFB keeps retrying a DPU that will never provision. A
 	// token minted before a failing binding update is simply dropped and expires.
@@ -576,15 +581,15 @@ func deleteClusterRoleBindingWithStaleRoleRef(ctx context.Context, client crclie
 }
 
 // validateIssuedTokenExpiration rejects a token the API server issued for less
-// than bootstrapTokenExpiration. ExpirationSeconds is only a request; the
+// than AgentBootstrapTokenExpiration. ExpirationSeconds is only a request; the
 // server may cap it, for example with --service-account-max-token-expiration.
 func validateIssuedTokenExpiration(issued metav1.Time, now time.Time) error {
 	if issued.IsZero() {
 		return fmt.Errorf("response has no expiration")
 	}
-	earliest := now.Add(bootstrapTokenExpiration - tokenExpirationSkew)
+	earliest := now.Add(AgentBootstrapTokenExpiration - tokenExpirationSkew)
 	if issued.Time.Before(earliest) {
-		return fmt.Errorf("expires at %s, shorter than the requested %s", issued.UTC().Format(time.RFC3339), bootstrapTokenExpiration)
+		return fmt.Errorf("expires at %s, shorter than the requested %s", issued.UTC().Format(time.RFC3339), AgentBootstrapTokenExpiration)
 	}
 	return nil
 }

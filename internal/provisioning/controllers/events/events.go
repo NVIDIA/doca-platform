@@ -57,4 +57,12 @@ const (
 	EventSPIFFEEntrySpecDriftReconciledReason = "SPIFFEEntrySpecDriftReconciled"
 	// EventSPIFFEDuplicateDPUReason indicates more than one SPIFFE-mode DPU is bound to a single DPUDevice.
 	EventSPIFFEDuplicateDPUReason = "SPIFFEDuplicateDPU"
+
+	// EventNodeJoinTokenRenewedReason indicates the DPU's kubeadm node-join
+	// bootstrap token was rotated to a fresh token.
+	EventNodeJoinTokenRenewedReason = "NodeJoinTokenRenewed"
+	// EventNodeJoinTokenRenewalFailedReason indicates an automatic node-join
+	// bootstrap token rotation attempt failed; the reconcile keeps running and
+	// the DPU is no worse off than without renewal.
+	EventNodeJoinTokenRenewalFailedReason = "NodeJoinTokenRenewalFailed"
 )

@@ -569,9 +569,11 @@ func (s *InstallationService) UpdateStatus(req *restful.Request, resp *restful.R
 			Conditions: []metav1.Condition{},
 		}
 	}
-	if request.AgentStatus.LastStartupTime != nil {
-		dpu.Status.AgentStatus.LastStartupTime = request.AgentStatus.LastStartupTime
-	}
+	// LastStartupTime is intentionally NOT forwarded: this endpoint is
+	// unauthenticated (plain HTTP, reachable from the DPU over the rshim link),
+	// while LastStartupTime is the witness for "an authenticated agent exists",
+	// which the node-join token renewal gate relies on. The authenticated agent
+	// writes it directly via the management API.
 	if request.AgentStatus.InitialBootID != nil {
 		dpu.Status.AgentStatus.InitialBootID = request.AgentStatus.InitialBootID
 	}

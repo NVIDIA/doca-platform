@@ -214,8 +214,10 @@ var _ = Describe("InstallationService", func() {
 			Expect(updatedDPU.Status.Phase).To(Equal(dpu.Status.Phase))
 			Expect(updatedDPU.Status.Conditions).To(ContainElement(dpu.Status.Conditions[0]))
 			Expect(updatedDPU.Status.AgentStatus).NotTo(BeNil())
-			Expect(updatedDPU.Status.AgentStatus.LastStartupTime).NotTo(BeNil())
-			Expect(updatedDPU.Status.AgentStatus.LastStartupTime.Equal(&lastStartupTime)).To(BeTrue())
+			// LastStartupTime is not forwarded: this endpoint is unauthenticated
+			// and reachable from the DPU side, so it must not be able to claim
+			// agent contact (the join-token renewal liveness witness).
+			Expect(updatedDPU.Status.AgentStatus.LastStartupTime).To(BeNil())
 			Expect(updatedDPU.Status.AgentStatus.InitialBootID).NotTo(BeNil())
 			Expect(*updatedDPU.Status.AgentStatus.InitialBootID).To(Equal(*request.AgentStatus.InitialBootID))
 			Expect(updatedDPU.Status.AgentStatus.LastObservedPendingNVConfig).To(Equal(pending))
@@ -278,6 +280,8 @@ var _ = Describe("InstallationService", func() {
 				DPUNamespace: dpu.Namespace,
 				DPUUID:       string(dpu.UID),
 				AgentStatus: provisioningv1.AgentStatus{
+					// Supplied but not forwarded: the stored authoritative value wins.
+					LastStartupTime: ptr.To(metav1.NewTime(time.Now().Add(time.Hour))),
 					Conditions: []metav1.Condition{
 						newCond,
 					},

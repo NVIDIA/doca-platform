@@ -92,6 +92,9 @@ type DPUOptions struct {
 	PreInstallAgentRegistrationTimeout time.Duration
 	// NodeEffectRemovalTimeout is the maximum time allowed for the Node Effect Removal phase.
 	NodeEffectRemovalTimeout time.Duration
+	// NodeJoinTokenTTL is the lifetime of a DPU's kubeadm node-join bootstrap
+	// token; also drives the renewal margin. Set via --node-join-token-ttl.
+	NodeJoinTokenTTL time.Duration
 }
 
 type ControllerContext struct {

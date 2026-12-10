@@ -60,6 +60,11 @@ const (
 	// a zero-trust DPU. Its presence is the request; the value is not read.
 	// The DPU controller removes it once the request is accepted.
 	AnnotationCollectBMCDiagnostics = "provisioning.dpu.nvidia.com/collect-bmc-diagnostics"
+	// AnnotationNodeJoinTokenRenewNotBefore, set on the DPU's kubeadm-join
+	// Secret, records (RFC3339) when the renewal step next considers rotating
+	// the referenced node-join bootstrap token. Controller-internal pacing
+	// state; not a user-facing knob.
+	AnnotationNodeJoinTokenRenewNotBefore = "provisioning.dpu.nvidia.com/node-join-token-renew-not-before"
 
 	// DPUInitializing is the first phase after the DPU is created.
 	DPUInitializing DPUPhase = "Initializing"

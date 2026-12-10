@@ -291,6 +291,47 @@ var _ = Describe("Kubelet", func() {
 			Expect(err.Error()).To(ContainSubstring("failed to run join command"))
 		})
 
+		// Join failure output flows into the DPU status condition and agent
+		// logs; the bootstrap token must never survive into the error.
+		It("should redact the bootstrap token from failed join output", func() {
+			const token = "abcdef.0123456789abcdef"
+			operation := &ConfigureKubelet{
+				caPath:           filepath.Join(tempDir, "ca.crt"),
+				bootstrapPath:    filepath.Join(tempDir, "bootstrap.conf"),
+				systemdDropInDir: filepath.Join(tempDir, "systemd"),
+				stopKubelet: func() error {
+					return nil
+				},
+				runBash: func(cmd string) (bytes.Buffer, bytes.Buffer, error) {
+					var stdout bytes.Buffer
+					stdout.WriteString("kubeadm join failed while using token " + token)
+					var stderr bytes.Buffer
+					stderr.WriteString("error: token " + token + " expired")
+					return stdout, stderr, fmt.Errorf("exit status 1")
+				},
+			}
+			secret := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "kubeadm-join",
+					Namespace: "default",
+				},
+				Data: map[string][]byte{"join": []byte("kubeadm join 1.2.3.4:6443 --token " + token)},
+			}
+			fakeClient := fake.NewClientBuilder().WithScheme(newTestScheme()).WithObjects(secret).Build()
+			err := operation.Execute(ctx, &operations.Context{
+				LatestDPU: &provisioningv1.DPU{},
+				Client:    fakeClient,
+				Options: opts.Options{
+					KubeadmSecretNamespace: "default",
+					KubeadmSecretName:      "kubeadm-join",
+				},
+				Status: statusmanager.New(nil, "", "", ""),
+			})
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).NotTo(ContainSubstring(token))
+			Expect(err.Error()).NotTo(ContainSubstring("0123456789abcdef"))
+		})
+
 		It("should successfully execute join command", func() {
 			joinCmdExecuted := ""
 			systemdDropInDir := filepath.Join(tempDir, "systemd")

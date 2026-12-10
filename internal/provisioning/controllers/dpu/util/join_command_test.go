@@ -51,10 +51,10 @@ func TestGenerateJoinCommand(t *testing.T) {
 	g.Expect(testClient.Create(ctx, secret)).To(Succeed())
 
 	// Cleanup after test
-	defer func() {
+	t.Cleanup(func() {
 		g.Expect(utils.CleanupAndWait(ctx, testClient, &dpuCluster)).To(Succeed())
 		g.Expect(utils.CleanupAndWait(ctx, testClient, secret)).To(Succeed())
-	}()
+	})
 
 	t.Run("valid join command generation", func(t *testing.T) {
 		g := NewWithT(t)
@@ -62,6 +62,9 @@ func TestGenerateJoinCommand(t *testing.T) {
 		cmd, err := generator.GenerateJoinCommand(ctx, &dpuCluster, dpu)
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(cmd).NotTo(BeEmpty())
+		// Verbose kubeadm output on join failure is published into status and
+		// logs; keep the generated command at default verbosity.
+		g.Expect(cmd).NotTo(ContainSubstring("--v=5"))
 
 		secretList := &corev1.SecretList{}
 		g.Expect(testClient.List(ctx, secretList,
@@ -120,9 +123,9 @@ func TestGenerateJoinCommand(t *testing.T) {
 			Data: map[string][]byte{"key": []byte("value")},
 		}
 		g.Expect(testClient.Create(ctx, other)).To(Succeed())
-		defer func() {
+		t.Cleanup(func() {
 			_ = testClient.Delete(ctx, other)
-		}()
+		})
 
 		g.Expect(DeleteNodeJoinBootstrapTokens(ctx, testClient, dpu.Name, dpu.Namespace)).To(Succeed())
 
@@ -137,5 +140,140 @@ func TestGenerateJoinCommand(t *testing.T) {
 		g.Expect(secretList.Items).To(HaveLen(1))
 		g.Expect(secretList.Items[0].Name).To(Equal(other.Name))
 		g.Expect(secretList.Items[0].Type).To(Equal(corev1.SecretTypeOpaque))
+	})
+
+	t.Run("reuses a still-valid token instead of minting a new one", func(t *testing.T) {
+		g := NewWithT(t)
+		// A token minted by an earlier attempt that never got referenced.
+		existing := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "bootstrap-token-cccccc",
+				Namespace: "kube-system",
+				Labels: map[string]string{
+					cutil.LabelDPUName:      dpu.Name,
+					cutil.LabelDPUNamespace: dpu.Namespace,
+				},
+			},
+			Type: corev1.SecretTypeBootstrapToken,
+			StringData: map[string]string{
+				"token-id":                       "cccccc",
+				"token-secret":                   "0123456789abcdef",
+				"usage-bootstrap-authentication": "true",
+				"expiration":                     time.Now().Add(2 * time.Hour).Format(time.RFC3339),
+			},
+		}
+		g.Expect(testClient.Create(ctx, existing)).To(Succeed())
+		t.Cleanup(func() {
+			_ = testClient.Delete(ctx, existing)
+		})
+
+		generator := &KubeadmBootstrapTokenGenerator{Client: testClient}
+		cmd, err := generator.GenerateJoinCommand(ctx, &dpuCluster, dpu)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(cmd).To(ContainSubstring("--token cccccc.0123456789abcdef"))
+
+		// No new token was minted.
+		secretList := &corev1.SecretList{}
+		g.Expect(testClient.List(ctx, secretList,
+			client.InNamespace("kube-system"),
+			client.MatchingLabels{
+				cutil.LabelDPUName:      dpu.Name,
+				cutil.LabelDPUNamespace: dpu.Namespace,
+			},
+		)).To(Succeed())
+		g.Expect(secretList.Items).To(HaveLen(1))
+	})
+
+	t.Run("mints a new token when existing ones are inside the renewal margin", func(t *testing.T) {
+		g := NewWithT(t)
+		// The only existing token dies before the margin — not reusable.
+		existing := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "bootstrap-token-cccccc",
+				Namespace: "kube-system",
+				Labels: map[string]string{
+					cutil.LabelDPUName:      dpu.Name,
+					cutil.LabelDPUNamespace: dpu.Namespace,
+				},
+			},
+			Type: corev1.SecretTypeBootstrapToken,
+			StringData: map[string]string{
+				"token-id":                       "cccccc",
+				"token-secret":                   "0123456789abcdef",
+				"usage-bootstrap-authentication": "true",
+				"expiration":                     time.Now().Add(30 * time.Second).Format(time.RFC3339),
+			},
+		}
+		g.Expect(testClient.Create(ctx, existing)).To(Succeed())
+		t.Cleanup(func() {
+			g.Expect(DeleteNodeJoinBootstrapTokens(ctx, testClient, dpu.Name, dpu.Namespace)).To(Succeed())
+		})
+
+		generator := &KubeadmBootstrapTokenGenerator{Client: testClient}
+		cmd, err := generator.GenerateJoinCommand(ctx, &dpuCluster, dpu)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(cmd).NotTo(ContainSubstring("--token cccccc."))
+
+		secretList := &corev1.SecretList{}
+		g.Expect(testClient.List(ctx, secretList,
+			client.InNamespace("kube-system"),
+			client.MatchingLabels{
+				cutil.LabelDPUName:      dpu.Name,
+				cutil.LabelDPUNamespace: dpu.Namespace,
+			},
+		)).To(Succeed())
+		g.Expect(secretList.Items).To(HaveLen(2))
+	})
+
+	t.Run("adopts the freshest usable candidate and skips unusable ones", func(t *testing.T) {
+		g := NewWithT(t)
+		labels := map[string]string{
+			cutil.LabelDPUName:      dpu.Name,
+			cutil.LabelDPUNamespace: dpu.Namespace,
+		}
+		mkToken := func(id string, exp time.Time, data map[string]string) *corev1.Secret {
+			if data == nil {
+				data = map[string]string{
+					"token-id":                       id,
+					"token-secret":                   "0123456789abcdef",
+					"usage-bootstrap-authentication": "true",
+					"expiration":                     exp.Format(time.RFC3339),
+				}
+			}
+			return &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: "bootstrap-token-" + id, Namespace: "kube-system", Labels: labels},
+				Type:       corev1.SecretTypeBootstrapToken,
+				StringData: data,
+			}
+		}
+		// Eligible, but not the freshest.
+		older := mkToken("aaaa11", time.Now().Add(time.Hour), nil)
+		// Freshest usable — must be adopted.
+		freshest := mkToken("bbbb22", time.Now().Add(2*time.Hour), nil)
+		// Freshest of all, but missing usage-bootstrap-authentication — kubeadm
+		// could not authenticate it.
+		noUsage := mkToken("cccc33", time.Now().Add(3*time.Hour), map[string]string{
+			"token-id":     "cccc33",
+			"token-secret": "0123456789abcdef",
+			"expiration":   time.Now().Add(3 * time.Hour).Format(time.RFC3339),
+		})
+		// Malformed expiration.
+		badExp := mkToken("dddd44", time.Time{}, map[string]string{
+			"token-id":                       "dddd44",
+			"token-secret":                   "0123456789abcdef",
+			"usage-bootstrap-authentication": "true",
+			"expiration":                     "not-a-date",
+		})
+		for _, tok := range []*corev1.Secret{older, freshest, noUsage, badExp} {
+			g.Expect(testClient.Create(ctx, tok)).To(Succeed())
+		}
+		t.Cleanup(func() {
+			g.Expect(DeleteNodeJoinBootstrapTokens(ctx, testClient, dpu.Name, dpu.Namespace)).To(Succeed())
+		})
+
+		generator := &KubeadmBootstrapTokenGenerator{Client: testClient}
+		cmd, err := generator.GenerateJoinCommand(ctx, &dpuCluster, dpu)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(cmd).To(ContainSubstring("--token bbbb22.0123456789abcdef"))
 	})
 }

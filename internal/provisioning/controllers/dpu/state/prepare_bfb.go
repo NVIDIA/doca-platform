@@ -31,6 +31,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 )
@@ -187,6 +188,77 @@ func ensureRBAC(ctx context.Context, ctrlCtx *dutil.ControllerContext, dpu *prov
 	return token, nil
 }
 
+// kubeadmJoinSecret returns the DPU's kubeadm join Secret, or nil when it does
+// not exist.
+func kubeadmJoinSecret(ctx context.Context, ctrlCtx *dutil.ControllerContext, dpu *provisioningv1.DPU) (*corev1.Secret, error) {
+	secret := &corev1.Secret{}
+	err := ctrlCtx.Client.Get(ctx, types.NamespacedName{Namespace: dpu.Namespace, Name: cutil.KubeadmJoinSecretName(dpu.Name)}, secret)
+	if apierrors.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to get kubeadm join secret: %w", err)
+	}
+	return secret, nil
+}
+
+// usableJoinSecret reports whether the Secret is already owned by this DPU and
+// carries a join command, so PrepareBFB can reuse it without minting a new
+// bootstrap token. Ownership is matched on ownerReference UID: the plain
+// reference SetOwnerReference writes carries no Controller flag, so
+// metav1.IsControlledBy would never match.
+func usableJoinSecret(secret *corev1.Secret, dpu *provisioningv1.DPU) bool {
+	if secret == nil || len(secret.Data["join"]) == 0 {
+		return false
+	}
+	for _, ref := range secret.OwnerReferences {
+		if ref.UID == dpu.UID {
+			return true
+		}
+	}
+	return false
+}
+
+// writeKubeadmJoinSecret persists a freshly minted join command for the DPU:
+// it creates the join Secret when absent, and otherwise takes the existing
+// Secret over — repointing it at the new token, re-adopting it onto this DPU,
+// and resetting the renewal pacing annotation so the renewal step re-evaluates
+// promptly.
+func writeKubeadmJoinSecret(ctx context.Context, ctrlCtx *dutil.ControllerContext, dpu *provisioningv1.DPU, existing *corev1.Secret, joinCommand string) error {
+	kubeadmSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      cutil.KubeadmJoinSecretName(dpu.Name),
+			Namespace: dpu.Namespace,
+		},
+		Data: map[string][]byte{
+			"join": []byte(joinCommand),
+		},
+	}
+	if err := controllerutil.SetOwnerReference(dpu, kubeadmSecret, ctrlCtx.Client.Scheme()); err != nil {
+		return fmt.Errorf("failed to set owner reference on kubeadm join secret: %w", err)
+	}
+	if existing == nil {
+		if err := ctrlCtx.Client.Create(ctx, kubeadmSecret); err != nil {
+			return fmt.Errorf("failed to create kubeadm join secret: %w", err)
+		}
+		return nil
+	}
+	// Take over the existing Secret: repoint it at the new token, re-adopt
+	// it onto this DPU, and reset the renewal pacing annotation so the
+	// renewal step re-evaluates promptly.
+	base := existing.DeepCopy()
+	if existing.Data == nil {
+		existing.Data = map[string][]byte{}
+	}
+	existing.Data["join"] = []byte(joinCommand)
+	delete(existing.Annotations, provisioningv1.AnnotationNodeJoinTokenRenewNotBefore)
+	existing.OwnerReferences = kubeadmSecret.OwnerReferences
+	if err := ctrlCtx.Client.Patch(ctx, existing, client.MergeFrom(base)); err != nil {
+		return fmt.Errorf("failed to refresh kubeadm join secret: %w", err)
+	}
+	return nil
+}
+
 func PrepareBFB(ctx context.Context, dpu *provisioningv1.DPU, ctrlCtx *dutil.ControllerContext) (provisioningv1.DPUStatus, error) {
 	state := dpu.Status.DeepCopy()
 	flavor := &provisioningv1.DPUFlavor{}
@@ -220,32 +292,26 @@ func PrepareBFB(ctx context.Context, dpu *provisioningv1.DPU, ctrlCtx *dutil.Con
 		return *state, err
 	}
 
-	joinCommand, err := ctrlCtx.JoinCommandGenerator.GenerateJoinCommand(ctx, dc, dpu)
+	// Reuse a join Secret this DPU already owns: every GenerateJoinCommand call
+	// creates a bootstrap-token Secret in the DPU cluster, so minting
+	// unconditionally on each PrepareBFB retry orphans a token per attempt.
+	// Only mint when there is no usable stored join command.
+	existingJoinSecret, err := kubeadmJoinSecret(ctx, ctrlCtx, dpu)
 	if err != nil {
-		err = fmt.Errorf("failed to generate join command: %w", err)
-		cutil.SetDPUCondition(state, cutil.NewCondition(provisioningv1.DPUCondBFBPrepared.String(), err, "FailedToGenerateJoinCommand", err.Error()))
-		return *state, err
-	}
-
-	kubeadmSecretName := cutil.KubeadmJoinSecretName(dpu.Name)
-	kubeadmSecret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      kubeadmSecretName,
-			Namespace: dpu.Namespace,
-		},
-		Data: map[string][]byte{
-			"join": []byte(joinCommand),
-		},
-	}
-	if err := controllerutil.SetOwnerReference(dpu, kubeadmSecret, ctrlCtx.Client.Scheme()); err != nil {
-		err = fmt.Errorf("failed to set owner reference on kubeadm join secret: %w", err)
 		cutil.SetDPUCondition(state, cutil.NewCondition(provisioningv1.DPUCondBFBPrepared.String(), err, "FailedToCreateKubeadmSecret", err.Error()))
 		return *state, err
 	}
-	if err := ctrlCtx.Client.Create(ctx, kubeadmSecret); err != nil && !apierrors.IsAlreadyExists(err) {
-		err = fmt.Errorf("failed to create kubeadm join secret: %w", err)
-		cutil.SetDPUCondition(state, cutil.NewCondition(provisioningv1.DPUCondBFBPrepared.String(), err, "FailedToCreateKubeadmSecret", err.Error()))
-		return *state, err
+	if !usableJoinSecret(existingJoinSecret, dpu) {
+		joinCommand, err := ctrlCtx.JoinCommandGenerator.GenerateJoinCommand(ctx, dc, dpu)
+		if err != nil {
+			err = fmt.Errorf("failed to generate join command: %w", err)
+			cutil.SetDPUCondition(state, cutil.NewCondition(provisioningv1.DPUCondBFBPrepared.String(), err, "FailedToGenerateJoinCommand", err.Error()))
+			return *state, err
+		}
+		if err := writeKubeadmJoinSecret(ctx, ctrlCtx, dpu, existingJoinSecret, joinCommand); err != nil {
+			cutil.SetDPUCondition(state, cutil.NewCondition(provisioningv1.DPUCondBFBPrepared.String(), err, "FailedToCreateKubeadmSecret", err.Error()))
+			return *state, err
+		}
 	}
 
 	dpuDevice := &provisioningv1.DPUDevice{}

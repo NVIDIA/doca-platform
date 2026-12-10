@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -63,6 +64,17 @@ ExecStart=/usr/bin/kubelet $KUBELET_KUBECONFIG_ARGS $KUBELET_CONFIG_ARGS $KUBELE
 type RemoveBuiltinKubelet struct {
 	rootFS      string
 	stopKubelet func() error
+}
+
+// bootstrapTokenPattern matches a kubeadm bootstrap token (<id>.<secret>) so
+// it can be scrubbed from join output before it is published.
+var bootstrapTokenPattern = regexp.MustCompile(`[a-z0-9]{6}\.[a-z0-9]{16}`)
+
+// redactBootstrapToken replaces any kubeadm bootstrap token in s with a
+// placeholder. Used on kubeadm join output before it flows into the DPU
+// status condition and agent logs.
+func redactBootstrapToken(s string) string {
+	return bootstrapTokenPattern.ReplaceAllString(s, "[redacted]")
 }
 
 func (k *RemoveBuiltinKubelet) Name() string {
@@ -237,7 +249,11 @@ func (c *ConfigureKubelet) Execute(execCtx context.Context, optCtx *operations.C
 	}
 	stdout, stderr, err := c.runBash(string(joinCmd))
 	if err != nil {
-		return fmt.Errorf("failed to run join command: %w, stdout: %s, stderr: %s", err, stdout.String(), stderr.String())
+		// The join command output can quote the bootstrap token. The error is
+		// published into the DPU status condition and agent logs, so the token
+		// must be redacted here, at the source of both paths.
+		return fmt.Errorf("failed to run join command: %w, stdout: %s, stderr: %s",
+			err, redactBootstrapToken(stdout.String()), redactBootstrapToken(stderr.String()))
 	}
 	if err := c.addKubeletCustomizedConfig(); err != nil {
 		return fmt.Errorf("failed to add kubelet customized config: %w", err)

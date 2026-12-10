@@ -477,10 +477,14 @@ func pldmUnpackStdout(packagePath string) string {
 	}`, psid)
 }
 
+// mockJoinCommand is a well-formed kubeadm join command: the renewal step in
+// the DPU reconciler parses the token out of whatever the generator returns.
+const mockJoinCommand = "kubeadm join 10.0.0.1:6443 --token ffeedd.0123456789abcdef"
+
 type mockNodeJoinCommandGenerator struct{}
 
 func (m *mockNodeJoinCommandGenerator) GenerateJoinCommand(ctx context.Context, dc *provisioningv1.DPUCluster, dpu *provisioningv1.DPU) (string, error) {
-	return "soup", nil
+	return mockJoinCommand, nil
 }
 
 type mockDPUArtifactGenerator struct{}

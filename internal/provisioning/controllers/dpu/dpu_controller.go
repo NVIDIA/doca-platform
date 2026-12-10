@@ -37,6 +37,7 @@ import (
 	"github.com/nvidia/doca-platform/internal/provisioning/controllers/dpu/state/redfish"
 	rfclient "github.com/nvidia/doca-platform/internal/provisioning/controllers/dpu/state/redfish/client"
 	"github.com/nvidia/doca-platform/internal/provisioning/controllers/dpu/util"
+	"github.com/nvidia/doca-platform/internal/provisioning/controllers/events"
 	cutil "github.com/nvidia/doca-platform/internal/provisioning/controllers/util"
 	dpfutils "github.com/nvidia/doca-platform/internal/utils"
 	"github.com/nvidia/doca-platform/internal/utils/tracing"
@@ -181,7 +182,7 @@ func NewDPUReconciler(mgr manager.Manager, alloc allocator.Allocator, joinComman
 // +kubebuilder:rbac:groups="",resources=pods;nodes,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=pods/finalizers,verbs=update
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;create;delete;watch
-// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;create;delete
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;create;delete;patch
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list
 // +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get
 // +kubebuilder:rbac:groups="",resources=events,verbs=patch;update;delete;create
@@ -361,6 +362,17 @@ func (r *DPUReconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl
 		// and phase in separate PATCHes.
 		patcher = patch.NewSerialPatcher(dpu, r.ctrlCtx.Client)
 	}
+
+	// Rotate the node-join bootstrap token while a join is still pending and an
+	// agent exists to consume it, so a stalled provisioning flow is not killed by
+	// the token's TTL. Phase-agnostic, evaluated after the phase transitions above
+	// so it sees the resulting phase. Renewal failures never fail the reconcile —
+	// the DPU is no worse off without them.
+	if renewErr := util.EnsureFreshJoinToken(ctx, &ctrlCtx, dpu, nextState.Phase); renewErr != nil {
+		logger.Info("Node-join token renewal failed; continuing", "error", renewErr.Error())
+		r.ctrlCtx.Recorder.Event(dpu, corev1.EventTypeWarning, events.EventNodeJoinTokenRenewalFailedReason, renewErr.Error())
+	}
+
 	if StayReadyWithoutRequeue(phase, nextState.Phase) {
 		// A DPU that is already Ready and stays Ready is not polled on the provisioning
 		// interval. DPU update and delete events enqueue it, as does a relevant Node

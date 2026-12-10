@@ -28,6 +28,7 @@ import (
 	dpuctrl "github.com/nvidia/doca-platform/internal/provisioning/controllers/dpu"
 	rfclient "github.com/nvidia/doca-platform/internal/provisioning/controllers/dpu/state/redfish/client"
 	dutil "github.com/nvidia/doca-platform/internal/provisioning/controllers/dpu/util"
+	"github.com/nvidia/doca-platform/internal/provisioning/controllers/events"
 	cutil "github.com/nvidia/doca-platform/internal/provisioning/controllers/util"
 	"github.com/nvidia/doca-platform/internal/release"
 	testutils "github.com/nvidia/doca-platform/test/utils"
@@ -38,6 +39,7 @@ import (
 	. "github.com/onsi/gomega"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	eventsv1 "k8s.io/api/events/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -535,6 +537,197 @@ var _ = Describe("DPU", func() {
 				g.Expect(objFetched.Status.ObservedGeneration).To(Equal(objFetched.Generation))
 				g.Expect(objFetched.Status.Phase).To(Equal(provisioningv1.DPUReady))
 			}).WithTimeout(20 * time.Second).Should(Succeed())
+		})
+
+		// Renewal integration: a stuck DPU whose referenced join token expired
+		// must get a fresh token written into the join Secret by the phase-
+		// agnostic renewal step in Reconcile.
+		Context("Node-join token renewal", func() {
+			// setupRenewalDPU wires a DPUCluster (envtest as the DPU cluster), an
+			// expired referenced bootstrap token and the join Secret to a fresh
+			// DPU, and moves the DPU into the given phase with agent contact.
+			setupRenewalDPU := func(dpuName string, phase provisioningv1.DPUPhase, withKamajiSecret bool) (*provisioningv1.DPU, *corev1.Secret) {
+				clusterName := "renewal-cluster-" + utilrand.String(5)
+				cluster := testutils.GetTestDPUCluster(testNS.Name, clusterName)
+				Expect(k8sClient.Create(ctx, &cluster)).To(Succeed())
+				var kamajiSecret *corev1.Secret
+				var err error
+				if withKamajiSecret {
+					kamajiSecret, err = testutils.GetFakeKamajiClusterSecretFromEnvtest(cluster, cfg)
+					Expect(err).NotTo(HaveOccurred())
+					Expect(k8sClient.Create(ctx, kamajiSecret)).To(Succeed())
+				}
+				DeferCleanup(func() {
+					_ = testutils.CleanupAndWait(ctx, k8sClient, &cluster)
+					if withKamajiSecret {
+						_ = testutils.CleanupAndWait(ctx, k8sClient, kamajiSecret)
+					}
+				})
+
+				// The expired token the stored join command references.
+				token := &corev1.Secret{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "bootstrap-token-aaaaaa",
+						Namespace: "kube-system",
+						Labels: map[string]string{
+							cutil.LabelDPUName:      dpuName,
+							cutil.LabelDPUNamespace: testNS.Name,
+						},
+					},
+					Type: corev1.SecretTypeBootstrapToken,
+					StringData: map[string]string{
+						"token-id":                       "aaaaaa",
+						"token-secret":                   "0123456789abcdef",
+						"usage-bootstrap-authentication": "true",
+						"expiration":                     time.Now().Add(-time.Hour).Format(time.RFC3339),
+					},
+				}
+				Expect(k8sClient.Create(ctx, token)).To(Succeed())
+				DeferCleanup(func() {
+					_ = client.IgnoreNotFound(k8sClient.Delete(ctx, token))
+				})
+
+				// The token the mocked generator's command references; the
+				// rotation validates it and paces from its real expiration.
+				newToken := &corev1.Secret{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "bootstrap-token-ffeedd",
+						Namespace: "kube-system",
+						Labels: map[string]string{
+							cutil.LabelDPUName:      dpuName,
+							cutil.LabelDPUNamespace: testNS.Name,
+						},
+					},
+					Type: corev1.SecretTypeBootstrapToken,
+					StringData: map[string]string{
+						"token-id":                       "ffeedd",
+						"token-secret":                   "0123456789abcdef",
+						"usage-bootstrap-authentication": "true",
+						"expiration":                     time.Now().Add(3 * time.Hour).Format(time.RFC3339),
+					},
+				}
+				Expect(k8sClient.Create(ctx, newToken)).To(Succeed())
+				DeferCleanup(func() {
+					_ = client.IgnoreNotFound(k8sClient.Delete(ctx, newToken))
+				})
+
+				joinSecret := &corev1.Secret{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      cutil.KubeadmJoinSecretName(dpuName),
+						Namespace: testNS.Name,
+					},
+					Data: map[string][]byte{"join": []byte("kubeadm join 1.2.3.4:6443 --token aaaaaa.0123456789abcdef")},
+				}
+				Expect(k8sClient.Create(ctx, joinSecret)).To(Succeed())
+
+				obj := createObj(dpuName)
+				obj.Spec.DPUDeviceName = testDPUDevice.Name
+				obj.Spec.DPUNodeName = testDPUNode.Name
+				obj.Spec.Cluster = provisioningv1.K8sCluster{
+					Name:      clusterName,
+					Namespace: testNS.Name,
+				}
+				Expect(k8sClient.Create(ctx, obj)).To(Succeed())
+
+				By("moving the DPU into the requested phase with agent contact")
+				Eventually(func(g Gomega) {
+					objFetched := &provisioningv1.DPU{}
+					g.Expect(k8sClient.Get(ctx, getObjKey(obj), objFetched)).To(Succeed())
+					patchStatus := client.MergeFrom(objFetched.DeepCopy())
+					objFetched.Status.Phase = phase
+					objFetched.Status.AgentStatus = &provisioningv1.AgentStatus{
+						LastStartupTime: ptr.To(metav1.Now()),
+					}
+					objFetched.Status.Conditions = append(objFetched.Status.Conditions, metav1.Condition{
+						Type:               provisioningv1.DPUCondBFBPrepared.String(),
+						Status:             metav1.ConditionTrue,
+						Reason:             "Prepared",
+						Message:            "test fixture: PrepareBFB completed",
+						LastTransitionTime: metav1.Now(),
+					})
+					g.Expect(k8sClient.Status().Patch(ctx, objFetched, patchStatus)).To(Succeed())
+				}).WithTimeout(20 * time.Second).Should(Succeed())
+
+				return obj, joinSecret
+			}
+
+			It("rotates the expired referenced token and rewrites the join Secret", func() {
+				obj, joinSecret := setupRenewalDPU("renewal-dpu-"+utilrand.String(5), provisioningv1.DPUOSInstalling, true)
+
+				By("expecting the join Secret to be rewritten with the generated command")
+				Eventually(func(g Gomega) {
+					stored := &corev1.Secret{}
+					g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(joinSecret), stored)).To(Succeed())
+					g.Expect(string(stored.Data["join"])).To(Equal(mockJoinCommand))
+					g.Expect(stored.Annotations).To(HaveKey(provisioningv1.AnnotationNodeJoinTokenRenewNotBefore))
+				}).WithTimeout(30 * time.Second).Should(Succeed())
+
+				By("expecting the superseded token to be left for the tenant's tokencleaner")
+				Eventually(func(g Gomega) {
+					token := &corev1.Secret{}
+					g.Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: "kube-system", Name: "bootstrap-token-aaaaaa"}, token)).To(Succeed())
+				}).WithTimeout(30 * time.Second).Should(Succeed())
+
+				By("expecting a renewal event for the DPU (renewal bookkeeping is events-only)")
+				Eventually(func(g Gomega) {
+					eventList := &eventsv1.EventList{}
+					g.Expect(k8sClient.List(ctx, eventList, client.InNamespace(testNS.Name))).To(Succeed())
+					found := false
+					for _, e := range eventList.Items {
+						if e.Regarding.Name == obj.Name && e.Reason == events.EventNodeJoinTokenRenewedReason {
+							found = true
+						}
+					}
+					g.Expect(found).To(BeTrue())
+				}).WithTimeout(30 * time.Second).Should(Succeed())
+			})
+
+			// Renewal is advisory: a failure (here, unbuildable DPU-cluster client)
+			// must not fail the reconcile or stall phase progression.
+			It("keeps reconciling when renewal fails", func() {
+				obj, _ := setupRenewalDPU("renewal-fail-dpu-"+utilrand.String(5), provisioningv1.DPUOSInstalling, false)
+
+				// The DPUCluster's kubeconfig Secret was never created, so every
+				// renewal attempt fails deterministically — no racing rotation can
+				// re-arm renew-not-before during the assertion window.
+
+				By("expecting the DPU to keep progressing despite the renewal failure")
+				Eventually(func(g Gomega) {
+					objFetched := &provisioningv1.DPU{}
+					g.Expect(k8sClient.Get(ctx, getObjKey(obj), objFetched)).To(Succeed())
+					g.Expect(objFetched.Status.Phase).NotTo(Equal(provisioningv1.DPUError))
+					g.Expect(objFetched.Status.Phase).To(BeElementOf(provisioningv1.DPUConfig, provisioningv1.DPUOSInstalling))
+				}).WithTimeout(30 * time.Second).Should(Succeed())
+
+				By("expecting the failure Warning event")
+				Eventually(func(g Gomega) {
+					eventList := &eventsv1.EventList{}
+					g.Expect(k8sClient.List(ctx, eventList, client.InNamespace(testNS.Name))).To(Succeed())
+					found := false
+					for _, e := range eventList.Items {
+						if e.Regarding.UID == obj.UID && e.Reason == events.EventNodeJoinTokenRenewalFailedReason {
+							found = true
+						}
+					}
+					g.Expect(found).To(BeTrue())
+				}).WithTimeout(30 * time.Second).Should(Succeed())
+			})
+
+			It("does not renew while the DPU is in the Error phase", func() {
+				obj, joinSecret := setupRenewalDPU("renewal-err-dpu-"+utilrand.String(5), provisioningv1.DPUError, true)
+
+				// In the Error phase the controller only reconciles on watch events, so keep
+				// producing them and assert the Error gate holds for each reconcile.
+				By("forcing reconciles and expecting the join Secret to stay untouched")
+				Consistently(func(g Gomega) {
+					// Each annotation touch enqueues a reconcile; the Error gate must hold.
+					g.Expect(testutils.ForceObjectReconcileWithAnnotation(ctx, k8sClient, obj)).To(Succeed())
+
+					stored := &corev1.Secret{}
+					g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(joinSecret), stored)).To(Succeed())
+					g.Expect(string(stored.Data["join"])).To(Equal("kubeadm join 1.2.3.4:6443 --token aaaaaa.0123456789abcdef"))
+				}).WithTimeout(15 * time.Second).WithPolling(2 * time.Second).Should(Succeed())
+			})
 		})
 
 		It("DPU: a Ready DPU is reconciled when it is deleted", func() {

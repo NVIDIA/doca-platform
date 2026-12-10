@@ -112,6 +112,21 @@ type mockDPUConfig struct {
 	dpuType      mockconfig.DPUType
 	bmcVersion   string
 	rebootMethod string
+	// phaseDelays stretch a phase by extra time the mock spends in its own steps
+	// (mock side, zero-trust phases only); nil means no extra time.
+	phaseDelays []mockconfig.PhaseDelay
+}
+
+// phaseDelayClusterConfig delays the DPU Cluster Config stage — and with it the mock's kubelet
+// join — by the given seconds, so the join can land after the join token's TTL expired.
+func phaseDelayClusterConfig(minSeconds, maxSeconds int) []mockconfig.PhaseDelay {
+	return []mockconfig.PhaseDelay{{
+		Phase: provisioningv1.DPUClusterConfig,
+		ResponseDelay: mockconfig.ResponseDelay{
+			MinSeconds: minSeconds,
+			MaxSeconds: maxSeconds,
+		},
+	}}
 }
 
 func (c mockDPUConfig) yaml() string {
@@ -139,6 +154,17 @@ func (c mockDPUConfig) yaml() string {
 			"rebootMethod":   rebootMethod,
 			"dpuClusterJoin": string(mockconfig.JoinSimulated),
 		},
+	}
+	if len(c.phaseDelays) > 0 {
+		delays := make([]map[string]interface{}, 0, len(c.phaseDelays))
+		for _, d := range c.phaseDelays {
+			delays = append(delays, map[string]interface{}{
+				"phase":      string(d.Phase),
+				"minSeconds": d.MinSeconds,
+				"maxSeconds": d.MaxSeconds,
+			})
+		}
+		cfg["phaseDelays"] = delays
 	}
 	out, err := yaml.Marshal(cfg)
 	Expect(err).NotTo(HaveOccurred())

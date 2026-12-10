@@ -19,6 +19,9 @@ spec:
     # Exercise both timeout flags in the deployed provisioning controller.
     bf3ArmPowerOnTimeout: 6m
     secureBootVerificationTimeout: 15m
+    # Short join-token TTL so this suite exercises node-join token renewal:
+    # with the default 3h the mock scenarios would finish within one token lifetime.
+    nodeJoinTokenTTL: 2m
     installInterface:
       installViaRedfish:
         skipDPUNodeDiscovery: false

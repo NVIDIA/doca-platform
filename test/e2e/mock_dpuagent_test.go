@@ -23,6 +23,7 @@ import (
 
 	operatorv1 "github.com/nvidia/doca-platform/api/operator/v1alpha1"
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
+	"github.com/nvidia/doca-platform/internal/provisioning/controllers/events"
 	cutil "github.com/nvidia/doca-platform/internal/provisioning/controllers/util"
 	"github.com/nvidia/doca-platform/internal/release"
 	"github.com/nvidia/doca-platform/pkg/conditions"
@@ -31,6 +32,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	eventsv1 "k8s.io/api/events/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
@@ -82,6 +84,14 @@ var _ = Describe("Zero-trust provisioning with mock DPUs", Labels{Domain.MockDPU
 		reprovisionDeletedMockDPU(ctx, env, provisioningv1.DPUTypeBlueField4)
 	})
 
+	// The suite's join-token TTL is 2m (operatorconfig-mock-dpuagent.yaml). Delaying the
+	// DPU Cluster Config stage past it forces the controller to rotate the expired kubeadm
+	// bootstrap token and rewrite the join Secret before the mock agent joins (#5422726).
+	It("provisions DPUs whose join lands after the join-token TTL by renewing the token", func() {
+		provisionMockDPUs(ctx, env, mockDPUConfig{dpuType: mockconfig.DPUTypeBF3, phaseDelays: phaseDelayClusterConfig(150, 180)})
+		verifyJoinTokenRenewed(ctx, env)
+	})
+
 	// An external system (e.g. NICo) rolls out disruptive DPUServices together with DPF and only
 	// releases the hold node effect once the DPF upgrade completed (#5389689). The controllers of the
 	// version under test already run when the upgrade is simulated, so this covers upgrades from a
@@ -93,6 +103,31 @@ var _ = Describe("Zero-trust provisioning with mock DPUs", Labels{Domain.MockDPU
 		releaseMockDPUHolds(ctx, env)
 	})
 })
+
+// verifyJoinTokenRenewed asserts a NodeJoinTokenRenewed event exists for every DPU: the
+// controller rotated at least one expired join token during this provisioning. Events
+// are the durable witness: the renewal leaves nothing on the DPU object once the node
+// joins (the pacing annotation lives on the join Secret, which is deleted at join).
+func verifyJoinTokenRenewed(ctx context.Context, env *mockDPUEnv) {
+	By("Expecting a node-join token renewal event for every DPU")
+	dpus := &provisioningv1.DPUList{}
+	Expect(env.client.List(ctx, dpus, client.InNamespace(env.namespace))).To(Succeed())
+	Expect(dpus.Items).NotTo(BeEmpty())
+
+	eventList := &eventsv1.EventList{}
+	Expect(env.client.List(ctx, eventList, client.InNamespace(env.namespace))).To(Succeed())
+	// Key by DPU UID, not name: Events outlive deprovisioning, and a later spec
+	// can reuse the same DPU name; a stale event must not satisfy this check.
+	renewed := map[types.UID]struct{}{}
+	for _, event := range eventList.Items {
+		if event.Reason == events.EventNodeJoinTokenRenewedReason {
+			renewed[event.Regarding.UID] = struct{}{}
+		}
+	}
+	for i := range dpus.Items {
+		Expect(renewed).To(HaveKey(dpus.Items[i].UID), "DPU %s has no node-join token renewal event", dpus.Items[i].Name)
+	}
+}
 
 // reprovisionDeletedMockDPU deletes one Ready DPU, waits for the DPUSet to recreate it and for the
 // mock to go through the whole flow again with a fresh agent identity.

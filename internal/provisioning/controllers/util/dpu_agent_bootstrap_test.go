@@ -56,7 +56,7 @@ func newTestScheme() *runtime.Scheme {
 // bootstrap lifetime. The controller-runtime fake leaves ExpirationTimestamp empty.
 func fullLifetimeTokenClient(scheme *runtime.Scheme, objects ...client.Object) client.Client {
 	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).
-		WithInterceptorFuncs(interceptor.Funcs{SubResourceCreate: stampTokenLifetime(bootstrapTokenExpiration)}).Build()
+		WithInterceptorFuncs(interceptor.Funcs{SubResourceCreate: stampTokenLifetime(AgentBootstrapTokenExpiration)}).Build()
 }
 
 // stampTokenLifetime returns a fake-client callback that sets the issued token's lifetime.
@@ -615,7 +615,7 @@ var _ = Describe("ZT Bootstrap", func() {
 							gotExpiration = tr.Spec.ExpirationSeconds
 							gotAudiences = tr.Spec.Audiences
 						}
-						return stampTokenLifetime(bootstrapTokenExpiration)(ctx, c, subResourceName, obj, subResource, opts...)
+						return stampTokenLifetime(AgentBootstrapTokenExpiration)(ctx, c, subResourceName, obj, subResource, opts...)
 					},
 				}).Build()
 
@@ -674,7 +674,7 @@ var _ = Describe("ZT Bootstrap", func() {
 			}
 			fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(dpu, existingSA, existingCRB).
 				WithInterceptorFuncs(interceptor.Funcs{
-					SubResourceCreate: stampTokenLifetime(bootstrapTokenExpiration),
+					SubResourceCreate: stampTokenLifetime(AgentBootstrapTokenExpiration),
 					Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
 						return fmt.Errorf("unexpected full update of %T %s", obj, obj.GetName())
 					},
@@ -710,7 +710,7 @@ var _ = Describe("ZT Bootstrap", func() {
 				},
 			}
 			fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(dpu, staleCRB).
-				WithInterceptorFuncs(interceptor.Funcs{SubResourceCreate: stampTokenLifetime(bootstrapTokenExpiration)}).Build()
+				WithInterceptorFuncs(interceptor.Funcs{SubResourceCreate: stampTokenLifetime(AgentBootstrapTokenExpiration)}).Build()
 
 			token, err := CreateDPUAgentServiceAccountToken(ctx, fakeClient, dpu)
 			Expect(err).NotTo(HaveOccurred())

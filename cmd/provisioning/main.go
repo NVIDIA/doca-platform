@@ -343,6 +343,7 @@ func setupControllers(ctx context.Context, mgr ctrl.Manager, flags *cliFlags, bf
 		SecureBootVerificationTimeout:      flags.secureBootVerificationTimeout,
 		PreInstallAgentRegistrationTimeout: flags.preInstallAgentRegistrationTimeout,
 		NodeEffectRemovalTimeout:           flags.nodeEffectRemovalTimeout,
+		NodeJoinTokenTTL:                   flags.nodeJoinTokenTTL,
 	}
 
 	setupLog.Info("DPU", "options", dpuOptions)

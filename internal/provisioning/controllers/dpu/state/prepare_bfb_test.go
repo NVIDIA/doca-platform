@@ -45,6 +45,7 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/utils/ptr"
@@ -55,9 +56,11 @@ import (
 type mockJoinCommandGenerator struct {
 	returnError bool
 	errorMsg    string
+	calls       int
 }
 
 func (m *mockJoinCommandGenerator) GenerateJoinCommand(ctx context.Context, dc *provisioningv1.DPUCluster, dpu *provisioningv1.DPU) (string, error) {
+	m.calls++
 	if m.returnError {
 		return "", fmt.Errorf("%s", m.errorMsg)
 	}
@@ -88,6 +91,33 @@ func (m *mockDPUArtifactGenerator) GenerateBF4(ctx context.Context, req dutil.DP
 		return dutil.BF4Artifact{}, m.err
 	}
 	return m.bf4, nil
+}
+
+// joinSecretFaultClient wraps a client to inject failures on the kubeadm join
+// Secret, exercising PrepareBFB error paths the real client cannot produce on
+// demand.
+type joinSecretFaultClient struct {
+	client.Client
+	key       types.NamespacedName
+	getErr    error // returned on Get of key
+	createErr error // returned on Create of the Secret
+}
+
+// Get returns getErr on the kubeadm join Secret lookup, delegating otherwise.
+func (c *joinSecretFaultClient) Get(ctx context.Context, key types.NamespacedName, obj client.Object, opts ...client.GetOption) error {
+	if key == c.key && c.getErr != nil {
+		return c.getErr
+	}
+	return c.Client.Get(ctx, key, obj, opts...)
+}
+
+// Create returns createErr on the kubeadm join Secret create, delegating
+// otherwise.
+func (c *joinSecretFaultClient) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
+	if c.createErr != nil && obj.GetNamespace() == c.key.Namespace && obj.GetName() == c.key.Name {
+		return c.createErr
+	}
+	return c.Client.Create(ctx, obj, opts...)
 }
 
 var _ = Describe("DPU: PrepareBFB", func() {
@@ -700,6 +730,316 @@ var _ = Describe("DPU: PrepareBFB", func() {
 		err = k8sClient.Get(ctx, client.ObjectKeyFromObject(crb), &rbacv1.ClusterRoleBinding{})
 		Expect(apierrors.IsNotFound(err)).To(BeTrue())
 	})
+
+	// A retried PrepareBFB mints a fresh token in the DPU cluster; the stored
+	// join Secret must be refreshed to reference it instead of keeping the
+	// stale command from the first attempt.
+	It("should refresh an already-existing kubeadm join secret with the fresh join command", func() {
+		createDPFOperatorConfig()
+
+		node := nodeObj(defaultNodeName)
+		createObject(node)
+
+		flavor := dpuFlavorObj(defaultFlavorName)
+		createObject(flavor)
+
+		cluster := dpuClusterObj(defaultClusterName, string(provisioningv1.StaticCluster))
+		createObject(cluster)
+
+		dpuNode := dpuNodeObj(defaultNodeName)
+		createObject(dpuNode)
+		patch := client.MergeFrom(dpuNode.DeepCopy())
+		dpuNode.Status.KubeNodeRef = ptr.To(node.Name)
+		Expect(k8sClient.Status().Patch(ctx, dpuNode, patch)).To(Succeed())
+
+		dpuDevice := dpuDeviceObj(defaultDeviceName)
+		createObject(dpuDevice)
+
+		dpu := dpuObj(defaultDPUName)
+		dpu.Spec.DPUFlavor = defaultFlavorName
+		dpu.Spec.Cluster = provisioningv1.K8sCluster{
+			Name:      defaultClusterName,
+			Namespace: testNS.Name,
+		}
+		dpu.Spec.DPUNodeName = dpuNode.Name
+		dpu.Spec.DPUDeviceName = defaultDeviceName
+		dpu.Status.Phase = provisioningv1.DPUPrepareBFB
+
+		// Leftover from a previous attempt: stale command + renewal annotation;
+		// owned by a previous same-name DPU so the refresh must re-adopt it.
+		staleJoinSecret := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      cutil.KubeadmJoinSecretName(dpu.Name),
+				Namespace: dpu.Namespace,
+				Annotations: map[string]string{
+					provisioningv1.AnnotationNodeJoinTokenRenewNotBefore: "2999-01-01T00:00:00Z",
+				},
+				OwnerReferences: []metav1.OwnerReference{{
+					APIVersion: provisioningv1.GroupVersion.String(),
+					Kind:       provisioningv1.DPUKind,
+					Name:       dpu.Name,
+					UID:        types.UID("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"),
+				}},
+			},
+			Data: map[string][]byte{"join": []byte("kubeadm join 10.0.0.1:6443 --token 000000.0000000000000000")},
+		}
+		createObject(staleJoinSecret)
+
+		tempDir, err := os.MkdirTemp("", "bfb-test")
+		Expect(err).NotTo(HaveOccurred())
+		defer func() { _ = os.RemoveAll(tempDir) }()
+
+		originalBFBBaseDir := cutil.BFBBaseDir
+		cutil.BFBBaseDir = tempDir
+		defer func() { cutil.BFBBaseDir = originalBFBBaseDir }()
+
+		freshCommand := "kubeadm join 10.0.0.1:6443 --token abc123.xyz789"
+		status, err := state.PrepareBFB(ctx, dpu,
+			&dutil.ControllerContext{
+				Client: k8sClient,
+				JoinCommandGenerator: &mockJoinCommandGenerator{
+					returnError: false,
+				},
+				DPUArtifactGenerator: &mockDPUArtifactGenerator{
+					bf3: []byte("bf.cfg"),
+				},
+				Options: dutil.DPUOptions{
+					BFCFGTemplateFile:   "",
+					DPUInstallInterface: string(provisioningv1.InstallViaGNOI),
+				},
+			},
+		)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(status.Phase).To(Equal(provisioningv1.DPUOSInstalling))
+
+		stored := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: dpu.Namespace, Name: cutil.KubeadmJoinSecretName(dpu.Name)}, stored)).To(Succeed())
+		Expect(string(stored.Data["join"])).To(Equal(freshCommand))
+		Expect(stored.Annotations).NotTo(HaveKey(provisioningv1.AnnotationNodeJoinTokenRenewNotBefore))
+		// A Secret left over from a previous same-name DPU must be re-adopted:
+		// with the old UID it would be garbage-collected mid-provisioning.
+		Expect(stored.OwnerReferences).To(HaveLen(1))
+		Expect(string(stored.OwnerReferences[0].UID)).To(Equal(string(dpu.UID)))
+	})
+
+	It("should reuse a join secret it already owns instead of minting a new token", func() {
+		createDPFOperatorConfig()
+
+		node := nodeObj(defaultNodeName)
+		createObject(node)
+
+		flavor := dpuFlavorObj(defaultFlavorName)
+		createObject(flavor)
+
+		cluster := dpuClusterObj(defaultClusterName, string(provisioningv1.StaticCluster))
+		createObject(cluster)
+
+		dpuNode := dpuNodeObj(defaultNodeName)
+		createObject(dpuNode)
+		patch := client.MergeFrom(dpuNode.DeepCopy())
+		dpuNode.Status.KubeNodeRef = ptr.To(node.Name)
+		Expect(k8sClient.Status().Patch(ctx, dpuNode, patch)).To(Succeed())
+
+		dpuDevice := dpuDeviceObj(defaultDeviceName)
+		createObject(dpuDevice)
+
+		dpu := dpuObj(defaultDPUName)
+		dpu.SetUID(types.UID("cccccccc-0000-0000-0000-000000000001"))
+		dpu.Spec.DPUFlavor = defaultFlavorName
+		dpu.Spec.Cluster = provisioningv1.K8sCluster{
+			Name:      defaultClusterName,
+			Namespace: testNS.Name,
+		}
+		dpu.Spec.DPUNodeName = dpuNode.Name
+		dpu.Spec.DPUDeviceName = defaultDeviceName
+		dpu.Status.Phase = provisioningv1.DPUPrepareBFB
+
+		// A join Secret this DPU already owns (e.g. from a previous PrepareBFB
+		// attempt that failed further down): retrying must reuse it, not mint
+		// another bootstrap token in the DPU cluster. The owner reference
+		// mirrors what SetOwnerReference writes: a plain reference matching
+		// the DPU's UID, no Controller flag.
+		existingJoinSecret := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      cutil.KubeadmJoinSecretName(dpu.Name),
+				Namespace: dpu.Namespace,
+				OwnerReferences: []metav1.OwnerReference{{
+					APIVersion: provisioningv1.GroupVersion.String(),
+					Kind:       provisioningv1.DPUKind,
+					Name:       dpu.Name,
+					UID:        dpu.UID,
+				}},
+			},
+			Data: map[string][]byte{"join": []byte("kubeadm join 10.0.0.1:6443 --token 111111.2222222222222222")},
+		}
+		createObject(existingJoinSecret)
+
+		tempDir, err := os.MkdirTemp("", "bfb-test")
+		Expect(err).NotTo(HaveOccurred())
+		defer func() { _ = os.RemoveAll(tempDir) }()
+
+		originalBFBBaseDir := cutil.BFBBaseDir
+		cutil.BFBBaseDir = tempDir
+		defer func() { cutil.BFBBaseDir = originalBFBBaseDir }()
+
+		generator := &mockJoinCommandGenerator{}
+		status, err := state.PrepareBFB(ctx, dpu,
+			&dutil.ControllerContext{
+				Client:               k8sClient,
+				JoinCommandGenerator: generator,
+				DPUArtifactGenerator: &mockDPUArtifactGenerator{
+					bf3: []byte("bf.cfg"),
+				},
+				Options: dutil.DPUOptions{
+					BFCFGTemplateFile:   "",
+					DPUInstallInterface: string(provisioningv1.InstallViaGNOI),
+				},
+			},
+		)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(status.Phase).To(Equal(provisioningv1.DPUOSInstalling))
+
+		// The stored command is untouched and no token was minted: every mint
+		// creates a bootstrap-token Secret in the DPU cluster.
+		Expect(generator.calls).To(Equal(0))
+		stored := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: dpu.Namespace, Name: cutil.KubeadmJoinSecretName(dpu.Name)}, stored)).To(Succeed())
+		Expect(string(stored.Data["join"])).To(Equal("kubeadm join 10.0.0.1:6443 --token 111111.2222222222222222"))
+	})
+
+	It("should take over an owned join secret that carries no join data", func() {
+		createDPFOperatorConfig()
+
+		node := nodeObj(defaultNodeName)
+		createObject(node)
+
+		flavor := dpuFlavorObj(defaultFlavorName)
+		createObject(flavor)
+
+		cluster := dpuClusterObj(defaultClusterName, string(provisioningv1.StaticCluster))
+		createObject(cluster)
+
+		dpuNode := dpuNodeObj(defaultNodeName)
+		createObject(dpuNode)
+		patch := client.MergeFrom(dpuNode.DeepCopy())
+		dpuNode.Status.KubeNodeRef = ptr.To(node.Name)
+		Expect(k8sClient.Status().Patch(ctx, dpuNode, patch)).To(Succeed())
+
+		dpuDevice := dpuDeviceObj(defaultDeviceName)
+		createObject(dpuDevice)
+
+		dpu := dpuObj(defaultDPUName)
+		dpu.SetUID(types.UID("cccccccc-0000-0000-0000-000000000002"))
+		dpu.Spec.DPUFlavor = defaultFlavorName
+		dpu.Spec.Cluster = provisioningv1.K8sCluster{
+			Name:      defaultClusterName,
+			Namespace: testNS.Name,
+		}
+		dpu.Spec.DPUNodeName = dpuNode.Name
+		dpu.Spec.DPUDeviceName = defaultDeviceName
+		dpu.Status.Phase = provisioningv1.DPUPrepareBFB
+
+		// Owned by this DPU but never populated (e.g. a write that raced a
+		// crash): not reusable, so the step must mint and take the Secret over.
+		emptyJoinSecret := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      cutil.KubeadmJoinSecretName(dpu.Name),
+				Namespace: dpu.Namespace,
+				Annotations: map[string]string{
+					provisioningv1.AnnotationNodeJoinTokenRenewNotBefore: "2999-01-01T00:00:00Z",
+				},
+				OwnerReferences: []metav1.OwnerReference{{
+					APIVersion: provisioningv1.GroupVersion.String(),
+					Kind:       provisioningv1.DPUKind,
+					Name:       dpu.Name,
+					UID:        dpu.UID,
+				}},
+			},
+		}
+		createObject(emptyJoinSecret)
+
+		tempDir, err := os.MkdirTemp("", "bfb-test")
+		Expect(err).NotTo(HaveOccurred())
+		defer func() { _ = os.RemoveAll(tempDir) }()
+
+		originalBFBBaseDir := cutil.BFBBaseDir
+		cutil.BFBBaseDir = tempDir
+		defer func() { cutil.BFBBaseDir = originalBFBBaseDir }()
+
+		generator := &mockJoinCommandGenerator{}
+		status, err := state.PrepareBFB(ctx, dpu,
+			&dutil.ControllerContext{
+				Client:               k8sClient,
+				JoinCommandGenerator: generator,
+				DPUArtifactGenerator: &mockDPUArtifactGenerator{
+					bf3: []byte("bf.cfg"),
+				},
+				Options: dutil.DPUOptions{
+					BFCFGTemplateFile:   "",
+					DPUInstallInterface: string(provisioningv1.InstallViaGNOI),
+				},
+			},
+		)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(status.Phase).To(Equal(provisioningv1.DPUOSInstalling))
+		Expect(generator.calls).To(Equal(1))
+
+		stored := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: dpu.Namespace, Name: cutil.KubeadmJoinSecretName(dpu.Name)}, stored)).To(Succeed())
+		Expect(string(stored.Data["join"])).To(Equal("kubeadm join 10.0.0.1:6443 --token abc123.xyz789"))
+		Expect(stored.Annotations).NotTo(HaveKey(provisioningv1.AnnotationNodeJoinTokenRenewNotBefore))
+	})
+
+	DescribeTable("should return error with FailedToCreateKubeadmSecret when the join secret write path fails",
+		func(getErr, createErr error, expected string) {
+			node := nodeObj(defaultNodeName)
+			createObject(node)
+
+			flavor := dpuFlavorObj(defaultFlavorName)
+			createObject(flavor)
+
+			cluster := dpuClusterObj(defaultClusterName, string(provisioningv1.StaticCluster))
+			createObject(cluster)
+
+			dpuNode := dpuNodeObj(defaultNodeName)
+			createObject(dpuNode)
+			patch := client.MergeFrom(dpuNode.DeepCopy())
+			dpuNode.Status.KubeNodeRef = ptr.To(node.Name)
+			Expect(k8sClient.Status().Patch(ctx, dpuNode, patch)).To(Succeed())
+
+			dpu := dpuObj(defaultDPUName)
+			dpu.Spec.DPUFlavor = defaultFlavorName
+			dpu.Spec.Cluster = provisioningv1.K8sCluster{
+				Name:      defaultClusterName,
+				Namespace: testNS.Name,
+			}
+			dpu.Spec.DPUNodeName = dpuNode.Name
+			dpu.Status.Phase = provisioningv1.DPUPrepareBFB
+
+			status, err := state.PrepareBFB(ctx, dpu,
+				&dutil.ControllerContext{
+					Client: &joinSecretFaultClient{
+						Client:    k8sClient,
+						key:       types.NamespacedName{Namespace: dpu.Namespace, Name: cutil.KubeadmJoinSecretName(dpu.Name)},
+						getErr:    getErr,
+						createErr: createErr,
+					},
+					JoinCommandGenerator: &mockJoinCommandGenerator{},
+				},
+			)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring(expected))
+			Expect(status.Conditions).Should(ContainElements(
+				And(
+					HaveField("Type", provisioningv1.DPUCondBFBPrepared.String()),
+					HaveField("Status", metav1.ConditionFalse),
+					HaveField("Reason", "FailedToCreateKubeadmSecret"),
+				),
+			))
+		},
+		Entry("when the secret lookup fails", fmt.Errorf("injected get failure"), nil, "failed to get kubeadm join secret"),
+		Entry("when the secret create fails", nil, fmt.Errorf("injected create failure"), "failed to create kubeadm join secret"),
+	)
 
 	Describe("BlueField 4 ISO path", func() {
 		It("should create ISO image and set BFCFGFile to iso path when DPUDevice is BlueField 4", func() {
