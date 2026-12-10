@@ -666,7 +666,10 @@ var _ = Describe("ResolveParams registry scheme", func() {
 		Expect(provisioningv1.AddToScheme(scheme)).To(Succeed())
 
 		operatorConfig := &operatorv1.DPFOperatorConfig{
-			ObjectMeta: metav1.ObjectMeta{Name: "config", Namespace: "dpf-operator-system"},
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "config",
+				Namespace: "dpf-operator-system",
+			},
 			Spec: operatorv1.DPFOperatorConfigSpec{
 				Networking: &operatorv1.Networking{ControlPlaneMTU: ptr.To(1500)},
 			},
@@ -696,7 +699,10 @@ var _ = Describe("ResolveParams registry scheme", func() {
 		Expect(provisioningv1.AddToScheme(scheme)).To(Succeed())
 
 		operatorConfig := &operatorv1.DPFOperatorConfig{
-			ObjectMeta: metav1.ObjectMeta{Name: "config", Namespace: "dpf-operator-system"},
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "config",
+				Namespace: "dpf-operator-system",
+			},
 			Spec: operatorv1.DPFOperatorConfigSpec{
 				Networking: &operatorv1.Networking{ControlPlaneMTU: ptr.To(1500)},
 			},
@@ -730,7 +736,10 @@ var _ = Describe("ResolveParams registry scheme", func() {
 		Expect(provisioningv1.AddToScheme(scheme)).To(Succeed())
 
 		operatorConfig := &operatorv1.DPFOperatorConfig{
-			ObjectMeta: metav1.ObjectMeta{Name: "config", Namespace: "dpf-operator-system"},
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "config",
+				Namespace: "dpf-operator-system",
+			},
 			Spec: operatorv1.DPFOperatorConfigSpec{
 				Networking: &operatorv1.Networking{ControlPlaneMTU: ptr.To(1500)},
 				Security: &operatorv1.SecurityConfiguration{
@@ -749,6 +758,61 @@ var _ = Describe("ResolveParams registry scheme", func() {
 		Expect(params.CATrustBundleConfigMapName).To(Equal("custom-ca-trust-bundle"))
 	})
 })
+
+var _ = DescribeTable("ResolveParams NIC device count",
+	func(dpuType provisioningv1.DPUType, withDPUDevice bool, specCount *int, want int) {
+		scheme := runtime.NewScheme()
+		Expect(corev1.AddToScheme(scheme)).To(Succeed())
+		Expect(operatorv1.AddToScheme(scheme)).To(Succeed())
+		Expect(provisioningv1.AddToScheme(scheme)).To(Succeed())
+
+		objs := []client.Object{&operatorv1.DPFOperatorConfig{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "config",
+				Namespace: "dpf-operator-system",
+			},
+			Spec: operatorv1.DPFOperatorConfigSpec{
+				Networking: &operatorv1.Networking{
+					ControlPlaneMTU: ptr.To(1500),
+				},
+			},
+		}}
+		dpu := &provisioningv1.DPU{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "dpu-1",
+				Namespace: "default",
+			},
+			Status: provisioningv1.DPUStatus{
+				DPUType: dpuType,
+			},
+		}
+		if withDPUDevice {
+			dpu.Spec.DPUDeviceName = "device-1"
+			objs = append(objs, &provisioningv1.DPUDevice{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "device-1",
+					Namespace: "default",
+				},
+				Spec: provisioningv1.DPUDeviceSpec{
+					NICDeviceCount: specCount,
+				},
+			})
+		}
+		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).Build()
+
+		ctrlCtx := &util.ControllerContext{
+			Client: c,
+		}
+		params, _, err := ResolveParams(context.Background(), ctrlCtx, dpu, &provisioningv1.DPUFlavor{})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(params.NICDeviceCount).To(Equal(want))
+	},
+	Entry("BlueField4 with no DPUDevice uses the generic default", provisioningv1.DPUTypeBlueField4, false, nil, constants.DefaultNICDeviceCount),
+	Entry("BlueField4 with an unset spec.nicDeviceCount uses the generic default", provisioningv1.DPUTypeBlueField4, true, nil, constants.DefaultNICDeviceCount),
+	Entry("BlueField4CMX with no DPUDevice uses its two NICs", provisioningv1.DPUTypeBlueField4CMX, false, nil, constants.CMXNICDeviceCount),
+	Entry("BlueField4CMX with an unset spec.nicDeviceCount uses its two NICs", provisioningv1.DPUTypeBlueField4CMX, true, nil, constants.CMXNICDeviceCount),
+	Entry("BlueField4CMX keeps an explicit spec.nicDeviceCount", provisioningv1.DPUTypeBlueField4CMX, true, ptr.To(1), 1),
+)
 
 var _ = Describe("ExtractUbuntuPassword", func() {
 	It("should return empty string when no parameters exist", func() {

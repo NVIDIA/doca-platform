@@ -42,11 +42,23 @@ const (
 	CMXFirmwareSBIOSFMC = "SBIOS_FMC_0"
 	CMXFirmwareCX0      = "FW_CX_0"
 	CMXFirmwareCX1      = "FW_CX_1"
+	CMXFirmwareCPLD     = "FW_CPLD_0"
+	CMXFirmwareMCU0     = "FW_MCU_0"
+	CMXFirmwareMCU1     = "FW_MCU_1"
+	CMXFirmwareMCUHPM   = "FW_MCU_HPM_0"
+	CMXFirmwareMCUOSFP  = "FW_MCU_OSFP_0"
+	CMXFirmwareProcMod  = "FW_ProcessorModule_SMA_0"
 	CMXVirtualMediaOS   = "USB1"
 	CMXVirtualMediaSeed = "USB2"
 
 	// CMXResetAuxPowerCycle is the Node AC cycle on Chassis/BMC_0.
 	CMXResetAuxPowerCycle = "AuxPowerCycle"
+
+	// CMXPldmFwBundleKey is the BlueFieldSoftware.spec.pldmFwBundle key of the
+	// package for a BlueField4CMX node. That BMC reports no PSID, so the package
+	// is stored under this key instead of one. A BlueFieldSoftware may hold PSID
+	// keys for BlueField-4 alongside it. Lookup is case-insensitive.
+	CMXPldmFwBundleKey = "CMX"
 )
 
 // CMXNIC is one ConnectX chassis on a CMX node, with the firmware member that RelatedItem points at it.
@@ -199,9 +211,10 @@ func CMXNeedsACPowerCycle(id string) bool {
 	}
 }
 
-// CMXRaiseFirmwareActivation applies one multipart update's Targets to the activation still
-// owed. An empty list is a full-package install: UpdateCMXFirmware omits Targets and the
-// package can contain BMC or ERoT images, so the activation becomes ACPowerCycle. Any other id
+// CMXRaiseFirmwareActivation applies the members one multipart update stages to the activation
+// still owed. An empty list means the staged members are unknown, as for a full-package install:
+// UpdateCMXFirmware omits Targets and the package can contain BMC or ERoT images, so the
+// activation becomes ACPowerCycle. Any other id
 // besides SBIOS_FW_0, SBIOS_FMC_0, FW_CX_0, and FW_CX_1 also raises ACPowerCycle. A list of only
 // those ids sets HostReset when current is empty. ACPowerCycle is never lowered: a later retry
 // that targets only the CX9s leaves it in place, because the earlier image was not activated.

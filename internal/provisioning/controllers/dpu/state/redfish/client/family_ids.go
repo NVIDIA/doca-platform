@@ -21,6 +21,13 @@ func (c *Client) IsBF4() bool {
 	return c != nil && c.family.isBF4()
 }
 
+// IsBF4Family reports whether this client is talking to a BlueField-4 or a CMX BMC. CMX is not
+// reported by IsBF4, because its root service names the product "MGX CMX". Use IsBF4Family where CMX
+// follows the BlueField-4 behavior, and IsBF4 where only a BlueField-4 BMC does.
+func (c *Client) IsBF4Family() bool {
+	return c.IsBF4() || c.IsCMX()
+}
+
 // IsCMX reports whether this client is talking to a CMX BMC.
 func (c *Client) IsCMX() bool {
 	return c != nil && c.family == familyCMX

@@ -2321,7 +2321,7 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `osIso` _string_ | OS ISO points to the OS ISO used by DPU OS installation flow. |  | MinLength: 1 <br />Required: \{\} <br /> |
-| `pldmFwBundle` _object (keys:string, values:string)_ | PldmFwBundle maps each PSID to the PLDM firmware bundle URL used for<br />that DPU model's baseline firmware updates. Each PSID's bundle is a<br />complete PLDM package for that device. Keys are matched<br />case-insensitively against the BMC-reported DPUDevice status PSID. |  | MinProperties: 1 <br />Optional: \{\} <br /> |
+| `pldmFwBundle` _object (keys:string, values:string)_ | PldmFwBundle maps a key to the PLDM firmware bundle URL used for baseline<br />firmware updates. Each bundle is a complete PLDM package for that device.<br />On BlueField-3 and BlueField-4 the key is the device PSID, matched<br />case-insensitively against the BMC-reported DPUDevice status PSID. A<br />BlueField4CMX package is stored under the key "CMX", because that BMC<br />reports no PSID. One BlueFieldSoftware can hold PSID keys and "CMX"<br />together. |  | MinProperties: 1 <br />Optional: \{\} <br /> |
 | `platformPldmFwBundle` _string_ | PlatformPldmFwBundle points to the platform PLDM firmware bundle used<br />for E/W NIC firmware updates. |  | MinLength: 1 <br />Optional: \{\} <br /> |
 | `nicFw` _string_ | NicFw points to the NIC firmware binary used for E/W NIC firmware<br />updates. Use this when a specific NIC firmware binary is required and<br />is not included in the platform PLDM firmware bundle.<br />In production, prefer using PlatformPldmFwBundle. |  | MinLength: 1 <br />Optional: \{\} <br /> |
 
@@ -2331,7 +2331,11 @@ _Appears in:_
 
 
 BluefieldDeviceVersions holds firmware versions extracted from a single
-PSID's PLDM bundle.
+PLDM bundle: the bundle of one PSID, or the BlueField4CMX package under the
+key "CMX". BMCVersion, BMCErotVersion and SBIOSVersion apply to both. Each
+CMX-only field is one FirmwareInventory member and is left unset on a PSID
+bundle; BFNicFwVersion is left unset on the CMX package. An unset field is
+not compared.
 
 
 
@@ -2340,10 +2344,19 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `bmcVersion` _string_ | BMCVersion is the DPU BMC firmware version shipped in the bundle. |  | MinLength: 1 <br />Optional: \{\} <br /> |
-| `bmcErotVersion` _string_ | BMCErotVersion is the BMC ERoT (External Root of Trust) firmware<br />version shipped in the bundle. |  | MinLength: 1 <br />Optional: \{\} <br /> |
-| `sbiosVersion` _string_ | SBIOSVersion is the DPU SBIOS firmware version shipped in the bundle. |  | MinLength: 1 <br />Optional: \{\} <br /> |
+| `bmcVersion` _string_ | BMCVersion is the DPU BMC firmware version shipped in the bundle. On the<br />CMX package it is the FW_BMC_0 version. |  | MinLength: 1 <br />Optional: \{\} <br /> |
+| `bmcErotVersion` _string_ | BMCErotVersion is the BMC ERoT (External Root of Trust) firmware<br />version shipped in the bundle. On the CMX package it is the<br />FW_ERoT_BMC_0 version. |  | MinLength: 1 <br />Optional: \{\} <br /> |
+| `sbiosVersion` _string_ | SBIOSVersion is the DPU SBIOS firmware version shipped in the bundle. On<br />the CMX package it is the SBIOS_FW_0 version. |  | MinLength: 1 <br />Optional: \{\} <br /> |
 | `bfNicFwVersion` _string_ | BFNicFwVersion is the BlueField NIC firmware version shipped in the<br />bundle. |  | MinLength: 1 <br />Optional: \{\} <br /> |
+| `cx0Version` _string_ | CX0Version is the FW_CX_0 version shipped in the CMX package. |  | MinLength: 1 <br />Optional: \{\} <br /> |
+| `cx1Version` _string_ | CX1Version is the FW_CX_1 version shipped in the CMX package. |  | MinLength: 1 <br />Optional: \{\} <br /> |
+| `sbiosFmcVersion` _string_ | SBIOSFMCVersion is the SBIOS_FMC_0 version shipped in the CMX package. |  | MinLength: 1 <br />Optional: \{\} <br /> |
+| `cpldVersion` _string_ | CPLDVersion is the FW_CPLD_0 version shipped in the CMX package. |  | MinLength: 1 <br />Optional: \{\} <br /> |
+| `mcu0Version` _string_ | MCU0Version is the FW_MCU_0 version shipped in the CMX package. |  | MinLength: 1 <br />Optional: \{\} <br /> |
+| `mcu1Version` _string_ | MCU1Version is the FW_MCU_1 version shipped in the CMX package. |  | MinLength: 1 <br />Optional: \{\} <br /> |
+| `mcuHpmVersion` _string_ | MCUHPMVersion is the FW_MCU_HPM_0 version shipped in the CMX package. |  | MinLength: 1 <br />Optional: \{\} <br /> |
+| `mcuOsfpVersion` _string_ | MCUOSFPVersion is the FW_MCU_OSFP_0 version shipped in the CMX package. |  | MinLength: 1 <br />Optional: \{\} <br /> |
+| `processorModuleSmaVersion` _string_ | ProcessorModuleSMAVersion is the FW_ProcessorModule_SMA_0 version shipped<br />in the CMX package. |  | MinLength: 1 <br />Optional: \{\} <br /> |
 
 
 #### BluefieldSoftwareVersions
@@ -2363,7 +2376,7 @@ _Appears in:_
 | `doca` _string_ | DOCA is the formatted, user-facing DOCA version derived from the OS ISO. |  | Optional: \{\} <br /> |
 | `osISOVersion` _string_ | OSISOVersion is the raw DOCA version for the OS ISO, taken from the ISO<br />filename |  | Optional: \{\} <br /> |
 | `ewNicFwVersion` _string_ | EWNicFwVersion is the E/W NIC firmware version taken from the platform<br />PLDM bundle. It is not keyed by PSID because a BlueFieldSoftware<br />carries a single platform bundle. |  |  |
-| `bluefieldSoftwareVersions` _object (keys:string, values:[BluefieldDeviceVersions](#bluefielddeviceversions))_ | BluefieldSoftwareVersions maps each PSID to the firmware versions from<br />that device's PLDM bundle. Keys are matched case-insensitively against<br />the BMC-reported DPUDevice PSID. |  | Optional: \{\} <br /> |
+| `bluefieldSoftwareVersions` _object (keys:string, values:[BluefieldDeviceVersions](#bluefielddeviceversions))_ | BluefieldSoftwareVersions maps each PSID to the firmware versions from<br />that device's PLDM bundle. Keys are matched case-insensitively against<br />the BMC-reported DPUDevice PSID. The BlueField4CMX package is recorded<br />under the key "CMX", because that BMC reports no PSID. |  | Optional: \{\} <br /> |
 
 
 #### CertificateStatus
@@ -3571,7 +3584,8 @@ _Appears in:_
 | `secureBoot` _[SecureBootStatus](#securebootstatus)_ | SecureBoot indicates the current UEFI Secure Boot state. |  | Optional: \{\} <br /> |
 | `identityMode` _[IdentityMode](#identitymode)_ | IdentityMode records which authentication mechanism the DPU Agent uses to<br />reach the management-cluster kube-apiserver. Stamped exactly once by<br />the DPU controller during phase Initializing (nil guard); immutable<br />thereafter. Pre-SPIFFE legacy DPUs have IdentityMode unset (nil) which<br />consumers MUST treat semantically as bootstrap-token. |  | Enum: [spiffe bootstrap-token] <br />Optional: \{\} <br /> |
 | `redfishTaskId` _string_ | The task ID of the last task performed on the DPU BMC |  | Optional: \{\} <br /> |
-| `bmcLastResetTimeBeforeRestart` _string_ | BMCLastResetTimeBeforeRestart is the Manager LastResetTime the BMC<br />Force Restart phase read right before the BMC accepted the restart<br />request. It is set only once the request is accepted, so a set value<br />means the restart was requested. It is not kept up to date; the<br />controller treats a different value reported by the BMC as the sign<br />that the restart has completed. |  | Optional: \{\} <br /> |
+| `pendingFirmwareRebootType` _[FirmwareRebootType](#firmwarereboottype)_ | PendingFirmwareRebootType is the reboot still owed for firmware the BMC<br />has staged. It is raised in the same status update that stores<br />redfishTaskId and is never lowered from ACPowerCycle to HostReset. It is<br />cleared only when the action it names succeeds. Set only on<br />BlueField4CMX. |  | Enum: [HostReset ACPowerCycle] <br />Optional: \{\} <br /> |
+| `bmcLastResetTimeBeforeRestart` _string_ | BMCLastResetTimeBeforeRestart is the Manager LastResetTime read right<br />before the BMC accepted a restart request: the BMC Force Restart phase<br />on BlueField4, or the Node AC cycle of the firmware update on<br />BlueField4CMX. It is set only once the request is accepted, so a set<br />value means the restart was requested. It is not kept up to date; the<br />controller treats a different value reported by the BMC as the sign<br />that the restart has completed. |  | Optional: \{\} <br /> |
 | `hostPrivilegeConfig` _[HostPrivilegeConfigStatus](#hostprivilegeconfigstatus)_ | HostPrivilegeConfig tracks BF4 HostPrivilegeConfig PATCH verification<br />and retry progress during Config FW Parameters. It is cleared when the<br />DPU leaves that phase. |  | Optional: \{\} <br /> |
 | `bmcDiagnostics` _[BMCDiagnosticsStatus](#bmcdiagnosticsstatus)_ | BMCDiagnostics is the state of BMC diagnostics collection for this DPU. |  | Optional: \{\} <br /> |
 
@@ -3767,6 +3781,23 @@ _Appears in:_
 | `bmc` _string_ | BMC is the used BMC firmware version |  |  |
 | `nic` _string_ | NIC is the used NIC firmware version |  |  |
 | `uefi` _string_ | UEFI is the used UEFI firmware version |  |  |
+
+
+#### FirmwareRebootType
+
+_Underlying type:_ _string_
+
+FirmwareRebootType is the reboot that promotes staged firmware.
+
+
+
+_Appears in:_
+- [DPUStatus](#dpustatus)
+
+| Field | Description |
+| --- | --- |
+| `HostReset` | FirmwareRebootTypeHostReset is ComputerSystem.Reset on the host system.<br /> |
+| `ACPowerCycle` | FirmwareRebootTypeACPowerCycle is the Node AC cycle. It promotes every<br />staged image, including the ones a host reset promotes.<br /> |
 
 
 #### GNOI

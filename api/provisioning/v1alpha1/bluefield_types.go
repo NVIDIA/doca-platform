@@ -117,10 +117,13 @@ type BlueFieldSpec struct {
 	// +kubebuilder:validation:MinLength=1
 	OsIso string `json:"osIso"`
 
-	// PldmFwBundle maps each PSID to the PLDM firmware bundle URL used for
-	// that DPU model's baseline firmware updates. Each PSID's bundle is a
-	// complete PLDM package for that device. Keys are matched
-	// case-insensitively against the BMC-reported DPUDevice status PSID.
+	// PldmFwBundle maps a key to the PLDM firmware bundle URL used for baseline
+	// firmware updates. Each bundle is a complete PLDM package for that device.
+	// On BlueField-3 and BlueField-4 the key is the device PSID, matched
+	// case-insensitively against the BMC-reported DPUDevice status PSID. A
+	// BlueField4CMX package is stored under the key "CMX", because that BMC
+	// reports no PSID. One BlueFieldSoftware can hold PSID keys and "CMX"
+	// together.
 	// +optional
 	// +kubebuilder:validation:MinProperties=1
 	// +kubebuilder:validation:XValidation:rule="self.all(k, size(k) > 0 && size(self[k]) > 0)",message="pldmFwBundle entries must have non-empty PSID keys and non-empty bundle URLs"
@@ -184,26 +187,34 @@ type BluefieldSoftwareVersions struct {
 
 	// BluefieldSoftwareVersions maps each PSID to the firmware versions from
 	// that device's PLDM bundle. Keys are matched case-insensitively against
-	// the BMC-reported DPUDevice PSID.
+	// the BMC-reported DPUDevice PSID. The BlueField4CMX package is recorded
+	// under the key "CMX", because that BMC reports no PSID.
 	// +optional
 	BluefieldSoftwareVersions map[string]BluefieldDeviceVersions `json:"bluefieldSoftwareVersions,omitempty"`
 }
 
 // BluefieldDeviceVersions holds firmware versions extracted from a single
-// PSID's PLDM bundle.
+// PLDM bundle: the bundle of one PSID, or the BlueField4CMX package under the
+// key "CMX". BMCVersion, BMCErotVersion and SBIOSVersion apply to both. Each
+// CMX-only field is one FirmwareInventory member and is left unset on a PSID
+// bundle; BFNicFwVersion is left unset on the CMX package. An unset field is
+// not compared.
 type BluefieldDeviceVersions struct {
-	// BMCVersion is the DPU BMC firmware version shipped in the bundle.
+	// BMCVersion is the DPU BMC firmware version shipped in the bundle. On the
+	// CMX package it is the FW_BMC_0 version.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	BMCVersion string `json:"bmcVersion,omitempty"`
 
 	// BMCErotVersion is the BMC ERoT (External Root of Trust) firmware
-	// version shipped in the bundle.
+	// version shipped in the bundle. On the CMX package it is the
+	// FW_ERoT_BMC_0 version.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	BMCErotVersion string `json:"bmcErotVersion,omitempty"`
 
-	// SBIOSVersion is the DPU SBIOS firmware version shipped in the bundle.
+	// SBIOSVersion is the DPU SBIOS firmware version shipped in the bundle. On
+	// the CMX package it is the SBIOS_FW_0 version.
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	SBIOSVersion string `json:"sbiosVersion,omitempty"`
@@ -213,6 +224,52 @@ type BluefieldDeviceVersions struct {
 	// +optional
 	// +kubebuilder:validation:MinLength=1
 	BFNicFwVersion string `json:"bfNicFwVersion,omitempty"`
+
+	// CX0Version is the FW_CX_0 version shipped in the CMX package.
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	CX0Version string `json:"cx0Version,omitempty"`
+
+	// CX1Version is the FW_CX_1 version shipped in the CMX package.
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	CX1Version string `json:"cx1Version,omitempty"`
+
+	// SBIOSFMCVersion is the SBIOS_FMC_0 version shipped in the CMX package.
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	SBIOSFMCVersion string `json:"sbiosFmcVersion,omitempty"`
+
+	// CPLDVersion is the FW_CPLD_0 version shipped in the CMX package.
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	CPLDVersion string `json:"cpldVersion,omitempty"`
+
+	// MCU0Version is the FW_MCU_0 version shipped in the CMX package.
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	MCU0Version string `json:"mcu0Version,omitempty"`
+
+	// MCU1Version is the FW_MCU_1 version shipped in the CMX package.
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	MCU1Version string `json:"mcu1Version,omitempty"`
+
+	// MCUHPMVersion is the FW_MCU_HPM_0 version shipped in the CMX package.
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	MCUHPMVersion string `json:"mcuHpmVersion,omitempty"`
+
+	// MCUOSFPVersion is the FW_MCU_OSFP_0 version shipped in the CMX package.
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	MCUOSFPVersion string `json:"mcuOsfpVersion,omitempty"`
+
+	// ProcessorModuleSMAVersion is the FW_ProcessorModule_SMA_0 version shipped
+	// in the CMX package.
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	ProcessorModuleSMAVersion string `json:"processorModuleSmaVersion,omitempty"`
 }
 
 // DownloadedComponents tracks which components have been downloaded

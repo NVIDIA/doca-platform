@@ -566,6 +566,13 @@ const (
 	DPUTypeBlueField4CMX DPUType = "BlueField4CMX"
 )
 
+// IsBF4Family reports whether t is provisioned like a BlueField-4:
+// from a BlueFieldSoftware with an OS ISO and a PLDM firmware bundle,
+// instead of a BFB.
+func (t DPUType) IsBF4Family() bool {
+	return t == DPUTypeBlueField4 || t == DPUTypeBlueField4CMX
+}
+
 var _ conditions.GetSet = &DPUDevice{}
 
 // GetConditions returns the conditions of the DPUDevice.

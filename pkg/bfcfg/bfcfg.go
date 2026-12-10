@@ -27,7 +27,6 @@ import (
 
 	operatorv1 "github.com/nvidia/doca-platform/api/operator/v1alpha1"
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
-	provisioningconstants "github.com/nvidia/doca-platform/internal/provisioning/constants"
 	"github.com/nvidia/doca-platform/internal/provisioning/controllers/dpu/cloudinit"
 	"github.com/nvidia/doca-platform/internal/provisioning/controllers/dpu/util"
 	cutil "github.com/nvidia/doca-platform/internal/provisioning/controllers/util"
@@ -152,7 +151,7 @@ func GenerateBFConfigWithParams(ctx context.Context, controllerContext *util.Con
 // flavor fields have already been applied to params (e.g. via ResolveParams).
 func Generate(flavor *provisioningv1.DPUFlavor, params cloudinit.Params, templateData []byte) ([]byte, error) {
 	if params.NICDeviceCount <= 0 {
-		params.NICDeviceCount = provisioningconstants.DefaultNICDeviceCount
+		params.NICDeviceCount = cloudinit.DefaultNICDeviceCountFor(params.DPUType)
 	}
 	config := &BFCFGData{
 		Params:       params,

@@ -571,10 +571,20 @@ type DPUStatus struct {
 	// +optional
 	RedfishTaskID *string `json:"redfishTaskId,omitempty"`
 
-	// BMCLastResetTimeBeforeRestart is the Manager LastResetTime the BMC
-	// Force Restart phase read right before the BMC accepted the restart
-	// request. It is set only once the request is accepted, so a set value
-	// means the restart was requested. It is not kept up to date; the
+	// PendingFirmwareRebootType is the reboot still owed for firmware the BMC
+	// has staged. It is raised in the same status update that stores
+	// redfishTaskId and is never lowered from ACPowerCycle to HostReset. It is
+	// cleared only when the action it names succeeds. Set only on
+	// BlueField4CMX.
+	// +kubebuilder:validation:Enum=HostReset;ACPowerCycle
+	// +optional
+	PendingFirmwareRebootType FirmwareRebootType `json:"pendingFirmwareRebootType,omitempty"`
+
+	// BMCLastResetTimeBeforeRestart is the Manager LastResetTime read right
+	// before the BMC accepted a restart request: the BMC Force Restart phase
+	// on BlueField4, or the Node AC cycle of the firmware update on
+	// BlueField4CMX. It is set only once the request is accepted, so a set
+	// value means the restart was requested. It is not kept up to date; the
 	// controller treats a different value reported by the BMC as the sign
 	// that the restart has completed.
 	// +optional
@@ -630,6 +640,17 @@ type BMCDiagnosticsStatus struct {
 	// +optional
 	FailureCollected *bool `json:"failureCollected,omitempty"`
 }
+
+// FirmwareRebootType is the reboot that promotes staged firmware.
+type FirmwareRebootType string
+
+const (
+	// FirmwareRebootTypeHostReset is ComputerSystem.Reset on the host system.
+	FirmwareRebootTypeHostReset FirmwareRebootType = "HostReset"
+	// FirmwareRebootTypeACPowerCycle is the Node AC cycle. It promotes every
+	// staged image, including the ones a host reset promotes.
+	FirmwareRebootTypeACPowerCycle FirmwareRebootType = "ACPowerCycle"
+)
 
 type Firmware struct {
 	// BMC is the used BMC firmware version

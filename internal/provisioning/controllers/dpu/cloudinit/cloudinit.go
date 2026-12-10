@@ -193,7 +193,7 @@ func ResolveParams(ctx context.Context, controllerCtx *util.ControllerContext, d
 		DPUNamespace:           dpu.Namespace,
 		DPUUID:                 string(dpu.UID),
 		DPUType:                dpu.Status.DPUType,
-		NICDeviceCount:         provisioningconstants.DefaultNICDeviceCount,
+		NICDeviceCount:         DefaultNICDeviceCountFor(dpu.Status.DPUType),
 	}
 	if dpu.Spec.AstraEnabled != nil {
 		params.AstraEnabled = *dpu.Spec.AstraEnabled
@@ -275,7 +275,7 @@ func GenerateNetworkCfg() File {
 // ResolveParams).
 func GenerateUserData(params Params) (File, error) {
 	if params.NICDeviceCount <= 0 {
-		params.NICDeviceCount = provisioningconstants.DefaultNICDeviceCount
+		params.NICDeviceCount = DefaultNICDeviceCountFor(params.DPUType)
 	}
 	tmpl, err := template.New("user-data").Funcs(sprig.FuncMap()).Parse(string(userDataTemplate))
 	if err != nil {
@@ -319,9 +319,19 @@ func ExtractUbuntuPassword(flavor *provisioningv1.DPUFlavor) string {
 	return ""
 }
 
+// DefaultNICDeviceCountFor returns the NIC device count the DPU agent expects when the DPUDevice
+// does not set spec.nicDeviceCount. A BlueField4CMX node has two ConnectX-9 NICs, so the generic
+// default would make the agent reject the discovered devices as a count mismatch.
+func DefaultNICDeviceCountFor(dpuType provisioningv1.DPUType) int {
+	if dpuType == provisioningv1.DPUTypeBlueField4CMX {
+		return provisioningconstants.CMXNICDeviceCount
+	}
+	return provisioningconstants.DefaultNICDeviceCount
+}
+
 func resolveDPUDeviceNICDeviceCount(ctx context.Context, controllerCtx *util.ControllerContext, dpu *provisioningv1.DPU) (int, error) {
 	if strings.TrimSpace(dpu.Spec.DPUDeviceName) == "" {
-		return provisioningconstants.DefaultNICDeviceCount, nil
+		return DefaultNICDeviceCountFor(dpu.Status.DPUType), nil
 	}
 
 	dpuDevice := &provisioningv1.DPUDevice{}
@@ -330,7 +340,7 @@ func resolveDPUDeviceNICDeviceCount(ctx context.Context, controllerCtx *util.Con
 	}
 
 	if dpuDevice.Spec.NICDeviceCount == nil {
-		return provisioningconstants.DefaultNICDeviceCount, nil
+		return DefaultNICDeviceCountFor(dpu.Status.DPUType), nil
 	}
 	nicDeviceCount := *dpuDevice.Spec.NICDeviceCount
 	if nicDeviceCount < provisioningconstants.MinNICDeviceCount || nicDeviceCount > provisioningconstants.MaxNICDeviceCount {

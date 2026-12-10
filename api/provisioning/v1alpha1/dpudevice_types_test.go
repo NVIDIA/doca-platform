@@ -88,3 +88,18 @@ func TestBMCAddress(t *testing.T) {
 		})
 	}
 }
+
+// TestDPUTypeIsBF4Family checks that only BlueField-4 and BlueField-4 CMX
+// are provisioned like a BlueField-4.
+func TestDPUTypeIsBF4Family(t *testing.T) {
+	for dpuType, want := range map[DPUType]bool{
+		DPUTypeBlueField3:    false,
+		DPUTypeBlueField4:    true,
+		DPUTypeBlueField4CMX: true,
+		"":                   false,
+	} {
+		if got := dpuType.IsBF4Family(); got != want {
+			t.Errorf("DPUType(%q).IsBF4Family() = %v, want %v", dpuType, got, want)
+		}
+	}
+}

@@ -736,10 +736,11 @@ spec:
                 type: object
               bmcLastResetTimeBeforeRestart:
                 description: |-
-                  BMCLastResetTimeBeforeRestart is the Manager LastResetTime the BMC
-                  Force Restart phase read right before the BMC accepted the restart
-                  request. It is set only once the request is accepted, so a set value
-                  means the restart was requested. It is not kept up to date; the
+                  BMCLastResetTimeBeforeRestart is the Manager LastResetTime read right
+                  before the BMC accepted a restart request: the BMC Force Restart phase
+                  on BlueField4, or the Node AC cycle of the firmware update on
+                  BlueField4CMX. It is set only once the request is accepted, so a set
+                  value means the restart was requested. It is not kept up to date; the
                   controller treats a different value reported by the BMC as the sign
                   that the restart has completed.
                 type: string
@@ -1020,6 +1021,17 @@ spec:
                 type: object
               pciDevice:
                 description: pci device information of this DPU
+                type: string
+              pendingFirmwareRebootType:
+                description: |-
+                  PendingFirmwareRebootType is the reboot still owed for firmware the BMC
+                  has staged. It is raised in the same status update that stores
+                  redfishTaskId and is never lowered from ACPowerCycle to HostReset. It is
+                  cleared only when the action it names succeeds. Set only on
+                  BlueField4CMX.
+                enum:
+                - HostReset
+                - ACPowerCycle
                 type: string
               phase:
                 default: Initializing

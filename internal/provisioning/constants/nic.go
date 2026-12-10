@@ -20,4 +20,6 @@ const (
 	MinNICDeviceCount     = 1
 	MaxNICDeviceCount     = 8
 	DefaultNICDeviceCount = MaxNICDeviceCount
+	// CMXNICDeviceCount is the ConnectX-9 NIC count of a BlueField4CMX node, which has two.
+	CMXNICDeviceCount = 2
 )

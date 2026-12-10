@@ -92,6 +92,17 @@ func bf4Fixture() *bmcFixture {
 	}
 }
 
+// cmxFixture is a hostless CMX BMC, which reports Product "CMX" and names its
+// Redfish resources BMC_0 and System_0.
+func cmxFixture() *bmcFixture {
+	return &bmcFixture{
+		product:   "CMX",
+		managerID: "BMC_0",
+		systemID:  "System_0",
+		collected: sets.New[string](),
+	}
+}
+
 func (f *bmcFixture) managerDumpPath() string {
 	return "/redfish/v1/Managers/" + f.managerID + dumpLogServicePath
 }
@@ -237,6 +248,32 @@ func TestCollectOnBF4CollectsManagerAndSystemDumps(t *testing.T) {
 	g.Expect(string(metadata)).To(ContainSubstring("Selected manager dump entry fresh"))
 }
 
+// TestCollectOnCMXCollectsManagerAndSystemDumps checks that a CMX BMC is
+// recognized by its product and dumped through BMC_0 and System_0 as admin,
+// not through the BF3 Bluefield_BMC path it would fall back to otherwise.
+func TestCollectOnCMXCollectsManagerAndSystemDumps(t *testing.T) {
+	g := NewWithT(t)
+
+	fixture := cmxFixture()
+	c := newFixtureCollector(t, fixture, CollectOptions{Namespace: DefaultNamespace, TaskTimeout: time.Minute})
+
+	g.Expect(c.collect()).To(Succeed())
+
+	for _, unit := range []string{managerUnitName, systemUnitName} {
+		archive, err := os.ReadFile(filepath.Join(c.targetDir, unit, "log_dump.tar.zst"))
+		g.Expect(err).NotTo(HaveOccurred(), "expected an archive for the %s dump", unit)
+		g.Expect(string(archive)).To(Equal(attachmentPayload))
+	}
+
+	g.Expect(fixture.requestsTo(fixture.managerDumpPath() + collectDiagnosticDataPath)).To(HaveLen(1))
+	g.Expect(fixture.requestsTo(fixture.systemDumpPath() + collectDiagnosticDataPath)).To(HaveLen(1))
+
+	metadata, err := os.ReadFile(filepath.Join(c.targetDir, "metadata.txt"))
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(string(metadata)).To(ContainSubstring("BMC product: CMX (treated as CMX)"))
+	g.Expect(string(metadata)).To(ContainSubstring("Redfish user: admin"))
+}
+
 func TestCollectOnBF3SkipsTheSystemDump(t *testing.T) {
 	g := NewWithT(t)
 
@@ -296,6 +333,11 @@ func TestResolveUsername(t *testing.T) {
 	}{
 		{name: "bf3 product resolves to root", product: "Nvidia-BMCMezz", want: "root"},
 		{name: "bf4 product resolves to admin", product: "BlueField-4", want: "admin"},
+		{
+			name:    "cmx product resolves to admin",
+			product: "CMX",
+			want:    "admin",
+		},
 		{name: "unknown product falls back to bf3 user", product: "", want: "root"},
 		{name: "explicit override wins", product: "BlueField-4", override: "operator", want: "operator"},
 	}

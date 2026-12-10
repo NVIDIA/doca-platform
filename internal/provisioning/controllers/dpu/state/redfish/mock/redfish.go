@@ -85,6 +85,8 @@ type RedfishMockServer struct {
 	model                           string                   // DPU model string (optional override)
 	taskState                       string                   // Current task state: "Completed", "Exception", etc.
 	taskStatus                      string                   // Task health: "OK", "Critical", etc. Omitted when empty.
+	taskPercentComplete             int                      // PercentComplete of GET task; defaults to 100
+	updateTaskID                    string                   // task Id the PLDM multipart upload answers with; defaults to "0"
 	taskMessages                    []map[string]interface{} // Task messages for Exception state or Critical status
 	concurrentUpdateBusyRemaining   int                      // Number of InstallBFB calls that return HTTP 400 "Another update is in progress"
 	concurrentUpdateBusyServed      int                      // How many 400 "Another update" responses were actually sent
@@ -102,7 +104,9 @@ type RedfishMockServer struct {
 	hostPrivilegeMode               string                   // Current host privilege mode: "Custom", "Privileged", or "Restricted"
 	bootSourceOverrideTarget        string                   // BootSourceOverrideTarget returned by GET Settings
 	bootSourceOverrideEnabled       string                   // BootSourceOverrideEnabled returned by GET Settings
+	ignoreBootOverrideEnabled       bool                     // PATCH Settings leaves BootSourceOverrideEnabled as it is
 	virtualMediaInserted            map[string]bool          // Inserted state per VirtualMedia ID (IMAGE, CONFIG)
+	virtualMediaImages              map[string]string        // Image URI of the last InsertMedia per VirtualMedia ID
 	time                            string                   // BMC time
 	bmcRShimEnabled                 bool                     // BmcRShimEnabled reported by GET Oem/Nvidia
 	bmcRShimPatchCount              atomic.Int32             // number of enable PATCHes received
@@ -110,6 +114,8 @@ type RedfishMockServer struct {
 	lastForceUpdate                 atomic.Bool              // ForceUpdate requested by the most recent PLDM multipart update, read from the test goroutine
 	pldmMultipartPOSTs              atomic.Int64             // Number of PLDM update-multipart POSTs accepted
 	simpleUpdatePOSTs               atomic.Int64             // Number of SimpleUpdate POSTs accepted (BFB, BF4 ISO and config)
+	lastUpdateParameters            atomic.Value             // raw UpdateParameters JSON of that update
+	lastUpdateFile                  atomic.Value             // UpdateFile body of that update
 	armPoweredOff                   atomic.Bool              // DPU Arm reported as shut down by GET System, toggled by NvidiaChassis.Reset from another goroutine
 	armResetRequests                atomic.Int64             // Accepted ARM reset requests across BF3/BF4 endpoints
 	armShutdownRequests             atomic.Int64             // Number of NvidiaChassis.Reset ArmShutdown requests received
@@ -117,6 +123,7 @@ type RedfishMockServer struct {
 	defaultPasswordAttempts         atomic.Int64             // Requests that presented the factory default password
 	credentialPasswordAttempts      atomic.Int64             // Requests that presented some other password
 	factoryDefaultProbeUnavailable  atomic.Bool              // Factory-default logins answer 503 instead of a rejection
+	cmxFirmware                     map[string]CMXFirmwareMember
 
 	// mu guards the account and factory-reset state below, which tests mutate while requests are
 	// in flight and which the crawler exercises from several goroutines at once.
@@ -136,6 +143,11 @@ type RedfishMockServer struct {
 	bmcResetRequests       int           // Number of well-formed Manager.Reset requests the mock received
 	bmcResetStatus         int           // Override the status returned by Manager.Reset; 0 means 200
 	bmcResetTypes          []string      // ResetType of every accepted Manager.Reset, in order
+	auxPowerResetRequests  int           // Number of accepted NvidiaChassis.AuxPowerReset requests
+	auxPowerResetStatus    int           // Override the status returned by AuxPowerReset; 0 means 200
+	lastAuxPowerResetType  string        // ResetType of the most recent accepted AuxPowerReset
+	commitImageRequests    int           // Number of accepted NvidiaUpdateService.CommitImage requests
+	commitImageStatus      int           // Override the status returned by CommitImage; 0 means 200
 	accountPatches         []string      // Accounts whose password was PATCHed, in order
 	// passwordChangeRequired mirrors a post-ResetToDefaults BlueField BMC: the factory default
 	// password authenticates, but every Redfish resource except the root and account PATCH
@@ -176,11 +188,14 @@ func NewRedfishMockServer(bmcVersion, password string) *RedfishMockServer {
 		erotChassisOemPresent:           true,
 		erotBackgroundCopyStatus:        "Completed",
 		erotBackgroundCopyStatusPresent: true,
+		taskPercentComplete:             100, // Default to a finished task
+		updateTaskID:                    "0",
 		taskState:                       "Completed",                // Default task state
 		taskMessages:                    []map[string]interface{}{}, // Default empty messages
 		bootSourceOverrideTarget:        "None",                     // Default boot target
 		bootSourceOverrideEnabled:       "Disabled",                 // Default boot override state
 		virtualMediaInserted:            map[string]bool{},          // Default: nothing inserted
+		virtualMediaImages:              map[string]string{},        // Default: no image URI recorded
 		serviceAccountPassword:          defaultBMCPassword,         // Out of the box, like a real BMC
 		truststore:                      map[int]string{},           // Empty, like a BMC before bootstrap
 		nextTruststoreID:                1,                          // Member indexes start at 1
@@ -204,12 +219,16 @@ func NewRedfishMockServer(bmcVersion, password string) *RedfishMockServer {
 	mux.HandleFunc("/redfish/v1/Chassis/CX_0", mock.handleGetCXChassis)
 	mux.HandleFunc("/redfish/v1/Chassis/CX_1", mock.handleGetCXChassis)
 	mux.HandleFunc("/redfish/v1/Chassis/BlueField_ERoT_BMC_0", mock.handleGetErotChassis)
+	mux.HandleFunc("/redfish/v1/Chassis/"+client.CMXERoTChassisID, mock.handleGetErotChassis)
+	mux.HandleFunc("/redfish/v1/Chassis/"+client.CMXBMCChassisID+"/Actions/Oem/NvidiaChassis.AuxPowerReset", mock.handleAuxPowerReset)
+	mux.HandleFunc("/"+client.RedfishAPIs.Path("APICommitImage"), mock.handleCommitImage)
 
 	// UpdateService
 	mux.HandleFunc("/"+client.RedfishAPIs.Path("APIUpdateFW"), mock.handleUpdateService)
 	mux.HandleFunc("/redfish/v1/UpdateService/Actions/UpdateService.SimpleUpdate", mock.handleInstallBFB)
 
 	// FirmwareInventory (prefix handler avoids Go ServeMux wildcard conflicts between inventory IDs)
+	mux.HandleFunc("/redfish/v1/UpdateService/FirmwareInventory", mock.handleFirmwareInventoryCollection)
 	mux.HandleFunc("/redfish/v1/UpdateService/FirmwareInventory/", mock.handleCheckFirmwareInventory)
 	mux.HandleFunc("/"+client.RedfishAPIs.Path("APIUpdateBluefieldFWMultipart"), mock.handleUpdateBluefieldFirmwareMultipart)
 	mux.HandleFunc("/"+client.RedfishAPIs.Path("APIActivatePendingBundle"), mock.handleActivatePendingBundle)
@@ -242,7 +261,7 @@ func NewRedfishMockServer(bmcVersion, password string) *RedfishMockServer {
 	mux.HandleFunc("/redfish/v1/Chassis/BlueField_0/NetworkAdapters/BlueField_NIC_0/NetworkDeviceFunctions/0", mock.handleGetNetworkDeviceFunctionBF4)
 
 	// System endpoints (BF3 uses Bluefield; BF4 uses BlueField_0)
-	for _, systemID := range []string{"Bluefield", "BlueField_0"} {
+	for _, systemID := range []string{"Bluefield", "BlueField_0", client.CMXSystemID} {
 		mux.HandleFunc("/redfish/v1/Systems/"+systemID, mock.handleGetSystem)
 		mux.HandleFunc("/redfish/v1/Systems/"+systemID+"/Bios", mock.handleGetBios)
 		mux.HandleFunc("/redfish/v1/Systems/"+systemID+"/Bios/Settings", mock.handleSetBiosSettings)
@@ -476,7 +495,7 @@ func (r *RedfishMockServer) handleRootService(w http.ResponseWriter, req *http.R
 	case BF4:
 		product = "B4240"
 	case CMX:
-		product = "CMX"
+		product = "MGX CMX"
 	}
 
 	response := map[string]interface{}{
@@ -506,10 +525,14 @@ func (r *RedfishMockServer) handleRootService(w http.ResponseWriter, req *http.R
 }
 
 func getSystemID(r *RedfishMockServer) string {
-	if r.dpuVersion == BF4 {
+	switch r.dpuVersion {
+	case BF4:
 		return "BlueField_0"
+	case CMX:
+		return client.CMXSystemID
+	default:
+		return "Bluefield"
 	}
-	return "Bluefield"
 }
 
 // handleGetSystems handles GET requests to /redfish/v1/Systems
@@ -617,7 +640,7 @@ func (r *RedfishMockServer) handleGetChassis(w http.ResponseWriter, req *http.Re
 		defaultModel = "BlueField-4"
 	case CMX:
 		chassisID = "Chassis_0"
-		defaultModel = "CMX"
+		defaultModel = "MGX CMX"
 	}
 
 	model := r.model
@@ -753,10 +776,70 @@ func (r *RedfishMockServer) handleUpdateService(w http.ResponseWriter, req *http
 	}
 }
 
+// CMXFirmwareMember is one CMX FirmwareInventory member the mock serves.
+type CMXFirmwareMember struct {
+	Version         string
+	InactiveVersion string
+}
+
+// handleFirmwareInventoryCollection serves the FirmwareInventory collection.
+func (r *RedfishMockServer) handleFirmwareInventoryCollection(w http.ResponseWriter, req *http.Request) {
+	if req.Method != http.MethodGet {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	ids := r.firmwareInventoryIDs()
+	members := make([]map[string]interface{}, 0, len(ids))
+	for _, id := range ids {
+		members = append(members, map[string]interface{}{
+			"@odata.id": "/redfish/v1/UpdateService/FirmwareInventory/" + id,
+		})
+	}
+	writeJSONResponse(w, map[string]interface{}{
+		"@odata.id":           "/redfish/v1/UpdateService/FirmwareInventory",
+		"Members":             members,
+		"Members@odata.count": len(members),
+	})
+}
+
+// firmwareInventoryIDs lists the firmware members GET FirmwareInventory returns.
+func (r *RedfishMockServer) firmwareInventoryIDs() []string {
+	if r.cmxFirmware != nil {
+		ids := make([]string, 0, len(r.cmxFirmware))
+		for id := range r.cmxFirmware {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		return ids
+	}
+	if r.dpuVersion == CMX {
+		return []string{
+			client.CMXFirmwareBMC,
+			client.CMXFirmwareERoT,
+			client.CMXFirmwareSBIOS,
+			client.CMXFirmwareSBIOSFMC,
+			client.CMXFirmwareCX0,
+			client.CMXFirmwareCX1,
+		}
+	}
+	return []string{"BlueField_FW_BMC_0", "BlueField_FW_ERoT_BMC_0", "BlueField_FW_CPU_0", "BlueField_FW_NIC_0"}
+}
+
 // handleCheckFirmwareInventory handles firmware inventory version requests.
 func (r *RedfishMockServer) handleCheckFirmwareInventory(w http.ResponseWriter, req *http.Request) {
 	if req.Method != http.MethodGet {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	id := path.Base(req.URL.Path)
+	if member, ok := r.cmxFirmware[id]; ok {
+		writeJSONResponse(w, firmwareMemberResponse(id, member.Version, member.InactiveVersion))
+		return
+	}
+	if r.cmxFirmware != nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"error":{"code":"Base.1.0.ResourceMissingAtURI"}}`))
 		return
 	}
 	version := r.firmwareVersionForPath(req.URL.Path)
@@ -768,10 +851,34 @@ func (r *RedfishMockServer) handleCheckFirmwareInventory(w http.ResponseWriter, 
 		_, _ = w.Write([]byte(`{"error":{"code":"Base.1.0.ResourceMissingAtURI"}}`))
 		return
 	}
-	writeJSONResponse(w, map[string]interface{}{
-		"@odata.id": req.URL.Path,
+	writeJSONResponse(w, firmwareMemberResponse(id, version, ""))
+}
+
+// firmwareMemberResponse is one FirmwareInventory member.
+func firmwareMemberResponse(id, version, inactive string) map[string]interface{} {
+	body := map[string]interface{}{
+		"@odata.id": "/redfish/v1/UpdateService/FirmwareInventory/" + id,
+		"Id":        id,
 		"Version":   version,
-	})
+	}
+	if inactive != "" {
+		body["Oem"] = map[string]interface{}{
+			"Nvidia": map[string]interface{}{
+				"InactiveFirmwareSlot": map[string]interface{}{"Version": inactive},
+			},
+		}
+	}
+	return body
+}
+
+// SetCMXFirmware replaces the CMX FirmwareInventory the mock serves. An empty map serves an empty
+// inventory; the default inventory is served only until SetCMXFirmware is first called.
+func (r *RedfishMockServer) SetCMXFirmware(members map[string]CMXFirmwareMember) {
+	copied := make(map[string]CMXFirmwareMember, len(members))
+	for id, member := range members {
+		copied[id] = member
+	}
+	r.cmxFirmware = copied
 }
 
 func (r *RedfishMockServer) firmwareVersionForPath(path string) string {
@@ -829,13 +936,13 @@ func (r *RedfishMockServer) handleUpdateBluefieldFirmwareMultipart(w http.Respon
 	}
 
 	r.pldmMultipartPOSTs.Add(1)
-	r.lastForceUpdate.Store(forceUpdateFromRequest(req))
+	r.captureMultipartUpdate(req)
 
 	taskInfo := map[string]interface{}{
 		"@odata.context": "/redfish/v1/$metadata#Task.Task",
 		"@odata.id":      "/redfish/v1/TaskService/Tasks/0",
 		"@odata.type":    "#Task.v1_10_0.Task",
-		"Id":             "0",
+		"Id":             r.updateTaskID,
 		"Name":           "PLDM Firmware Update Task",
 	}
 
@@ -848,34 +955,55 @@ func (r *RedfishMockServer) GetPldmMultipartPOSTs() int {
 	return int(r.pldmMultipartPOSTs.Load())
 }
 
-// forceUpdateFromRequest reads the ForceUpdate flag out of the multipart UpdateParameters
-// field so tests can assert what the controller asked the BMC to do.
-func forceUpdateFromRequest(req *http.Request) bool {
+// captureMultipartUpdate records the UpdateParameters and UpdateFile of one multipart push.
+func (r *RedfishMockServer) captureMultipartUpdate(req *http.Request) {
+	r.lastForceUpdate.Store(false)
 	reader, err := req.MultipartReader()
 	if err != nil {
-		return false
+		return
 	}
 	for {
 		part, err := reader.NextPart()
 		if err != nil {
-			return false
+			return
 		}
-		if part.FormName() != "UpdateParameters" {
-			continue
+		body, err := io.ReadAll(part)
+		if err != nil {
+			return
 		}
-		var params struct {
-			ForceUpdate bool `json:"ForceUpdate"`
+		switch part.FormName() {
+		case "UpdateParameters":
+			var params struct {
+				ForceUpdate bool `json:"ForceUpdate"`
+			}
+			if err := json.Unmarshal(body, &params); err != nil {
+				return
+			}
+			r.lastForceUpdate.Store(params.ForceUpdate)
+			r.lastUpdateParameters.Store(string(body))
+		case "UpdateFile":
+			// body is owned by this handler, so it is stored without a second copy of the package.
+			r.lastUpdateFile.Store(body)
 		}
-		if err := json.NewDecoder(part).Decode(&params); err != nil {
-			return false
-		}
-		return params.ForceUpdate
 	}
 }
 
 // GetLastForceUpdate reports whether the most recent PLDM multipart update requested ForceUpdate.
 func (r *RedfishMockServer) GetLastForceUpdate() bool {
 	return r.lastForceUpdate.Load()
+}
+
+// GetLastUpdateParameters returns the UpdateParameters JSON of the most recent multipart update.
+func (r *RedfishMockServer) GetLastUpdateParameters() string {
+	parameters, _ := r.lastUpdateParameters.Load().(string)
+	return parameters
+}
+
+// GetLastUpdateFile returns a copy of the UpdateFile body of the most recent multipart update, so
+// a caller cannot change the stored upload.
+func (r *RedfishMockServer) GetLastUpdateFile() []byte {
+	file, _ := r.lastUpdateFile.Load().([]byte)
+	return append([]byte(nil), file...)
 }
 
 // handleActivatePendingBundle handles pending bundle activation requests.
@@ -923,7 +1051,7 @@ func (r *RedfishMockServer) handleGetTask(w http.ResponseWriter, req *http.Reque
 		"Id":              "0",
 		"Name":            "Update Service",
 		"TaskState":       r.taskState,
-		"PercentComplete": 100,
+		"PercentComplete": r.taskPercent(),
 	}
 	if r.taskStatus != "" {
 		taskInfo["TaskStatus"] = r.taskStatus
@@ -1344,6 +1472,95 @@ func (r *RedfishMockServer) SetPassword(password string) {
 // handleResetBMC implements Manager.Reset. It only records the request: the BMC going away and
 // LastResetTime moving on are driven by the test through SetBMCManagerDown and
 // BumpBMCLastResetTime, so a test can hold the BMC in every intermediate state.
+// handleAuxPowerReset serves NvidiaChassis.AuxPowerReset on the CMX BMC chassis.
+func (r *RedfishMockServer) handleAuxPowerReset(w http.ResponseWriter, req *http.Request) {
+	if req.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var body struct {
+		ResetType string `json:"ResetType"`
+	}
+	if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+		http.Error(w, "Invalid request body", http.StatusBadRequest)
+		return
+	}
+	r.mu.Lock()
+	status := r.auxPowerResetStatus
+	// The client treats 200, 202 and 204 as an accepted reset, so only those are counted.
+	accepted := status == 0 || status == http.StatusOK || status == http.StatusAccepted || status == http.StatusNoContent
+	if accepted {
+		r.auxPowerResetRequests++
+		r.lastAuxPowerResetType = body.ResetType
+	}
+	r.mu.Unlock()
+	if status != 0 && status != http.StatusOK {
+		w.WriteHeader(status)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+	writeJSONResponse(w, map[string]interface{}{})
+}
+
+// SetAuxPowerResetStatus overrides the status returned by AuxPowerReset. Zero restores 200 with an
+// empty JSON body. Any other status is sent as it is, with no body. A request answered with 200,
+// 202 or 204 is counted as accepted; a request answered with any other status is not counted.
+func (r *RedfishMockServer) SetAuxPowerResetStatus(status int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.auxPowerResetStatus = status
+}
+
+// GetAuxPowerResetRequests returns how many AuxPowerReset requests the mock accepted.
+func (r *RedfishMockServer) GetAuxPowerResetRequests() int {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.auxPowerResetRequests
+}
+
+// GetLastAuxPowerResetType returns the ResetType of the most recent accepted AuxPowerReset.
+func (r *RedfishMockServer) GetLastAuxPowerResetType() string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.lastAuxPowerResetType
+}
+
+// handleCommitImage serves NvidiaUpdateService.CommitImage on the CMX BMC.
+func (r *RedfishMockServer) handleCommitImage(w http.ResponseWriter, req *http.Request) {
+	if req.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	r.mu.Lock()
+	status := r.commitImageStatus
+	// The client accepts 200, 202 and 204, so the mock counts all three. Other statuses are errors.
+	if status == 0 || status == http.StatusOK || status == http.StatusAccepted || status == http.StatusNoContent {
+		r.commitImageRequests++
+	}
+	r.mu.Unlock()
+	if status != 0 && status != http.StatusOK {
+		w.WriteHeader(status)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+	writeJSONResponse(w, map[string]interface{}{})
+}
+
+// SetCommitImageStatus overrides the status returned by CommitImage. Zero restores 200. A request
+// answered with 200, 202 or 204 is counted as accepted; any other status is not counted.
+func (r *RedfishMockServer) SetCommitImageStatus(status int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.commitImageStatus = status
+}
+
+// GetCommitImageRequests returns how many CommitImage requests the mock accepted.
+func (r *RedfishMockServer) GetCommitImageRequests() int {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.commitImageRequests
+}
+
 func (r *RedfishMockServer) handleResetBMC(w http.ResponseWriter, req *http.Request) {
 	var body struct {
 		ResetType string `json:"ResetType"`
@@ -1419,6 +1636,26 @@ func (r *RedfishMockServer) GetBMCLastResetTime() string {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return r.bmcLastResetTime
+}
+
+// SetIgnoreBootOverrideEnabled makes PATCH Settings leave BootSourceOverrideEnabled as it is, like a
+// BMC that accepts the boot override target but does not arm it for one boot. GET Settings then
+// reports Disabled.
+func (r *RedfishMockServer) SetIgnoreBootOverrideEnabled(ignore bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.ignoreBootOverrideEnabled = ignore
+	if ignore {
+		r.bootSourceOverrideEnabled = "Disabled"
+	}
+}
+
+// SetBMCLastResetTime overrides the Manager LastResetTime the mock reports. An empty value is a
+// manager response that carries no LastResetTime.
+func (r *RedfishMockServer) SetBMCLastResetTime(lastResetTime string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.bmcLastResetTime = lastResetTime
 }
 
 // BumpBMCLastResetTime moves the Manager LastResetTime forward, like a BMC that has rebooted.
@@ -1650,6 +1887,11 @@ func (r *RedfishMockServer) GetLastResetType() string {
 	return r.lastResetType
 }
 
+// GetVirtualMediaImage returns the Image URI of the last InsertMedia on mediaID.
+func (r *RedfishMockServer) GetVirtualMediaImage(mediaID string) string {
+	return r.virtualMediaImages[mediaID]
+}
+
 // SetReplaceCertError enables or disables CertificateService.ReplaceCertificate error simulation,
 // emulating a BMC that rejects the issued server certificate (e.g. key mismatch after a reboot).
 func (r *RedfishMockServer) SetReplaceCertError(simulateError bool) {
@@ -1766,6 +2008,23 @@ func (r *RedfishMockServer) SetTaskState(state string) {
 // SetTaskStatus sets the task health status (e.g. "OK", "Critical") for the mock server
 func (r *RedfishMockServer) SetTaskStatus(status string) {
 	r.taskStatus = status
+}
+
+// SetTaskPercentComplete sets PercentComplete for GET task. The default is 100, and 0 reports a
+// task that has just started.
+func (r *RedfishMockServer) SetTaskPercentComplete(percent int) {
+	r.taskPercentComplete = percent
+}
+
+// SetUpdateTaskID sets the task Id the PLDM multipart upload answers with. The default is "0", and
+// an empty id models a BMC that accepts the upload without naming a task.
+func (r *RedfishMockServer) SetUpdateTaskID(id string) {
+	r.updateTaskID = id
+}
+
+// taskPercent is the PercentComplete GET task reports.
+func (r *RedfishMockServer) taskPercent() int {
+	return r.taskPercentComplete
 }
 
 // SetTaskMessages sets the task messages for the mock server
@@ -2029,7 +2288,7 @@ func (r *RedfishMockServer) handleVirtualMedia(w http.ResponseWriter, req *http.
 			"@odata.id":  req.URL.Path,
 			"Id":         mediaID,
 			"Inserted":   r.virtualMediaInserted[mediaID],
-			"Image":      "",
+			"Image":      r.virtualMediaImages[mediaID],
 			"MediaTypes": []string{"CD", "USBStick"},
 		})
 	case http.MethodPost:
@@ -2039,9 +2298,17 @@ func (r *RedfishMockServer) handleVirtualMedia(w http.ResponseWriter, req *http.
 		}
 		switch parts[2] {
 		case "VirtualMedia.InsertMedia":
+			var body struct {
+				Image string `json:"Image"`
+			}
+			// Older callers post InsertMedia with an empty body. A missing image must not fail them.
+			if err := json.NewDecoder(req.Body).Decode(&body); err == nil && body.Image != "" {
+				r.virtualMediaImages[mediaID] = body.Image
+			}
 			r.virtualMediaInserted[mediaID] = true
 		case "VirtualMedia.EjectMedia":
 			r.virtualMediaInserted[mediaID] = false
+			delete(r.virtualMediaImages, mediaID)
 		default:
 			http.Error(w, "Not found", http.StatusNotFound)
 			return
@@ -2082,7 +2349,7 @@ func (r *RedfishMockServer) handleBluefieldSystemSettings(w http.ResponseWriter,
 		if body.Boot.BootSourceOverrideTarget != "" {
 			r.bootSourceOverrideTarget = body.Boot.BootSourceOverrideTarget
 		}
-		if body.Boot.BootSourceOverrideEnabled != "" {
+		if body.Boot.BootSourceOverrideEnabled != "" && !r.ignoreBootOverrideEnabled {
 			r.bootSourceOverrideEnabled = body.Boot.BootSourceOverrideEnabled
 		}
 		w.WriteHeader(http.StatusNoContent)

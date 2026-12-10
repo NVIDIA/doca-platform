@@ -900,6 +900,13 @@ linters:
         text: "nomaps: field BluefieldSoftwareVersions.BluefieldSoftwareVersions"
         linters:
           - kubeapilinter
+      # Same lookup as BluefieldSoftwareVersions. The key is the bundle name
+      # "CMX", matched case-insensitively, because a BlueField4CMX BMC reports
+      # no PSID.
+      - path: api/provisioning/v1alpha1/bluefield_types.go
+        text: "nomaps: field BluefieldSoftwareVersions.CMXSoftwareVersions"
+        linters:
+          - kubeapilinter
 
       ## defaultorrequired excludes for pre-existing fields.
       # Same default_or_required fields already grandfathered above for

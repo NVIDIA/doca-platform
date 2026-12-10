@@ -801,6 +801,9 @@ func TestExtractedVersionsRecorded(t *testing.T) {
 	const psid = "MT_0000001775"
 	bfs := &provisioningv1.BlueFieldSoftware{}
 	assert.False(t, extractedVersionsRecorded(bfs, butil.ComponentTypeFwBundle, psid))
+	// The CMX package key has no FirmwareInventory mapping to unpack, so it is already done.
+	assert.True(t, extractedVersionsRecorded(bfs, butil.ComponentTypeFwBundle, "CMX"))
+	assert.True(t, extractedVersionsRecorded(bfs, butil.ComponentTypeFwBundle, "cmx"))
 
 	bfs.Status.Versions = &provisioningv1.BluefieldSoftwareVersions{
 		BluefieldSoftwareVersions: map[string]provisioningv1.BluefieldDeviceVersions{},

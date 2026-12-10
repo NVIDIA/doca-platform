@@ -116,7 +116,7 @@ func TestWorkerReadsCMXRootService(t *testing.T) {
 		wantCMX bool
 	}{
 		"cmx": {
-			product: "CMX",
+			product: "MGX CMX",
 			wantCMX: true,
 		},
 		"bluefield": {

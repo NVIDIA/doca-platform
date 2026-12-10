@@ -36,6 +36,7 @@ import (
 	"github.com/nvidia/doca-platform/internal/provisioning/controllers/dpu/state/mock"
 	"github.com/nvidia/doca-platform/internal/provisioning/controllers/dpu/state/redfish"
 	rfclient "github.com/nvidia/doca-platform/internal/provisioning/controllers/dpu/state/redfish/client"
+	"github.com/nvidia/doca-platform/internal/provisioning/controllers/dpu/state/redfish/cmx"
 	"github.com/nvidia/doca-platform/internal/provisioning/controllers/dpu/util"
 	"github.com/nvidia/doca-platform/internal/provisioning/controllers/events"
 	cutil "github.com/nvidia/doca-platform/internal/provisioning/controllers/util"
@@ -96,6 +97,7 @@ func phaseSpanName(phase provisioningv1.DPUPhase) string {
 type DPUReconciler struct {
 	ctrlCtx              *util.ControllerContext
 	handlers             map[provisioningv1.DPUPhase]PhaseHandlerFunc
+	cmxHandlers          map[provisioningv1.DPUPhase]PhaseHandlerFunc
 	DPUInProvisioningMap *util.DPUInProvisioningMap
 	controller           controller.Controller
 }
@@ -135,6 +137,7 @@ func NewDPUReconciler(mgr manager.Manager, alloc allocator.Allocator, joinComman
 		provisioningv1.DPUDeleting:          state.Deleting,
 		provisioningv1.DPUError:             state.Error,
 	}
+	var cmxHandlers map[provisioningv1.DPUPhase]PhaseHandlerFunc
 	switch options.DPUInstallInterface {
 	case string(provisioningv1.InstallViaGNOI), string(provisioningv1.InstallViaHostAgent):
 		handlers[provisioningv1.DPUInitializeInterface] = hostagent.InitializeInterface
@@ -150,6 +153,30 @@ func NewDPUReconciler(mgr manager.Manager, alloc allocator.Allocator, joinComman
 		handlers[provisioningv1.DPURebooting] = redfish.Rebooting
 		handlers[provisioningv1.DPUUpdateFirmware] = redfish.FirmwareUpdate
 		handlers[provisioningv1.DPUBMCForceRestart] = redfish.BMCForceRestart
+
+		// CMX uses its own complete handler map so BlueField4CMX provisioning stays isolated from
+		// the BF3/BF4 phase handlers. Unchanged phases share the existing handlers for now.
+		cmxHandlers = map[provisioningv1.DPUPhase]PhaseHandlerFunc{
+			"":                                       cmx.Initializing,
+			provisioningv1.DPUInitializing:           cmx.Initializing,
+			provisioningv1.DPUPending:                cmx.PendingPhase,
+			provisioningv1.DPUNodeEffect:             state.NodeEffect,
+			provisioningv1.DPUInitializeInterface:    cmx.InitializeInterface,
+			provisioningv1.DPUConfigFWParameters:     cmx.ConfigFWParameters,
+			provisioningv1.DPUUpdateFirmware:         cmx.FirmwareUpdate,
+			provisioningv1.DPUBMCForceRestart:        redfish.BMCForceRestart,
+			provisioningv1.DPUPrepareBFB:             cmx.PrepareBFB,
+			provisioningv1.DPUOSInstalling:           cmx.Installing,
+			provisioningv1.DPUPerformArmForceRestart: redfish.PerformArmForceRestart,
+			provisioningv1.DPUConfig:                 state.DPUConfig,
+			provisioningv1.DPURebooting:              cmx.Rebooting,
+			provisioningv1.DPUClusterConfig:          cmx.ClusterConfig,
+			provisioningv1.DPUServiceReadiness:       state.ServiceReadiness,
+			provisioningv1.DPUNodeEffectRemoval:      state.NodeEffectRemoval,
+			provisioningv1.DPUReady:                  state.Ready,
+			provisioningv1.DPUDeleting:               state.Deleting,
+			provisioningv1.DPUError:                  state.Error,
+		}
 	case string(provisioningv1.InstallViaMock):
 		handlers[provisioningv1.DPUInitializeInterface] = mock.InitializeInterface
 		handlers[provisioningv1.DPUConfigFWParameters] = mock.ConfigFWParameters
@@ -169,8 +196,32 @@ func NewDPUReconciler(mgr manager.Manager, alloc allocator.Allocator, joinComman
 	return &DPUReconciler{
 		ctrlCtx:              ctrlCtx,
 		handlers:             handlers,
+		cmxHandlers:          cmxHandlers,
 		DPUInProvisioningMap: dpuMap,
 	}
+}
+
+// phaseHandlerFor returns the phase handler for dpu. BlueField4CMX DPUs dispatch through the
+// dedicated cmxHandlers map when configured (InstallViaRedFish), leaving the BF3/BF4 handlers
+// isolated. Before Initializing populates dpu.Status.DPUType, it falls back to the referenced
+// DPUDevice status so CMX DPUs enter cmx.Initializing directly.
+func (r *DPUReconciler) phaseHandlerFor(ctx context.Context, dpu *provisioningv1.DPU) PhaseHandlerFunc {
+	if r.cmxHandlers != nil {
+		if dpu.Status.DPUType == provisioningv1.DPUTypeBlueField4CMX {
+			return r.cmxHandlers[dpu.Status.Phase]
+		}
+		if (dpu.Status.DPUType == "" || dpu.Status.DPUType == provisioningv1.DPUTypeUnknown) &&
+			dpu.Spec.DPUDeviceName != "" && r.ctrlCtx != nil && r.ctrlCtx.Client != nil {
+			device := &provisioningv1.DPUDevice{}
+			if err := r.ctrlCtx.Client.Get(ctx, types.NamespacedName{
+				Namespace: dpu.Namespace,
+				Name:      dpu.Spec.DPUDeviceName,
+			}, device); err == nil && device.Status.DPUType == provisioningv1.DPUTypeBlueField4CMX {
+				return r.cmxHandlers[dpu.Status.Phase]
+			}
+		}
+	}
+	return r.handlers[dpu.Status.Phase]
 }
 
 // +kubebuilder:rbac:groups=provisioning.dpu.nvidia.com,resources=dpus,verbs=get;list;watch;create;update;patch;delete
@@ -261,7 +312,7 @@ func (r *DPUReconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl
 		return ctrl.Result{}, fmt.Errorf("failed to update DPUNodeMaintenanceRequestors: %w", err)
 	}
 
-	h := r.handlers[dpu.Status.Phase]
+	h := r.phaseHandlerFor(ctx, dpu)
 	if h == nil {
 		// Unmatching states indicate that the DPU was provisioned using an old version of provisioning-controller.
 		// TODO: delete the DPU and reprovision

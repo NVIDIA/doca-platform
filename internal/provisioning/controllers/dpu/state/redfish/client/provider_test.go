@@ -554,9 +554,11 @@ func TestRootServiceInfoFamily(t *testing.T) {
 		t.Errorf("nil Family() = %q, want %q", got, familyUnknown)
 	}
 	for product, want := range map[string]bfFamily{
+		"MGX CMX":     familyCMX,
 		"CMX":         familyCMX,
-		" cmx ":       familyCMX,
-		"CMX-Board":   familyBF3,
+		"mgx cmx":     familyCMX,
+		" MGX CMX ":   familyCMX,
+		"CMX-Board":   familyCMX,
 		"BlueField-4": familyBF4,
 		"B4-Board":    familyBF4,
 		"BlueField-3": familyBF3,

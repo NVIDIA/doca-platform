@@ -31,6 +31,7 @@ import (
 
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	butil "github.com/nvidia/doca-platform/internal/provisioning/controllers/bluefieldsoftware/util"
+	rc "github.com/nvidia/doca-platform/internal/provisioning/controllers/dpu/state/redfish/client"
 	"github.com/nvidia/doca-platform/internal/provisioning/controllers/events"
 	cutil "github.com/nvidia/doca-platform/internal/provisioning/controllers/util"
 	"github.com/nvidia/doca-platform/pkg/conditions"
@@ -224,6 +225,12 @@ func extractOutputDirForBFS(bfs *provisioningv1.BlueFieldSoftware, componentType
 // applyUnpackedComponentsToDownloaded requires for it: a partial record must not count
 // as done, or checkFirmwareVersions fails forever with no path back into Extracting.
 func extractedVersionsRecorded(bfs *provisioningv1.BlueFieldSoftware, componentType butil.ComponentType, key string) bool {
+	// A BlueField4CMX package is stored under CMXPldmFwBundleKey. The unpacker reports image
+	// file names, and those names do not identify FirmwareInventory members, so the unpack
+	// has no component versions to record.
+	if componentType == butil.ComponentTypeFwBundle && strings.EqualFold(key, rc.CMXPldmFwBundleKey) {
+		return true
+	}
 	if bfs.Status.Versions == nil {
 		return false
 	}

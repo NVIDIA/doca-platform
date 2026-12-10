@@ -50,6 +50,16 @@ var (
 		managerDump: "/redfish/v1/Managers/BlueField_BMC_0" + dumpLogServicePath,
 		systemDump:  "/redfish/v1/Systems/BlueField_0" + dumpLogServicePath,
 	}
+
+	// cmxGeneration is the hostless CMX BMC. Its Redfish resources are named
+	// BMC_0 and System_0 rather than the BlueField_* IDs, and it signs in as the
+	// same admin account as BF4.
+	cmxGeneration = bmcGeneration{
+		name:        "CMX",
+		username:    redfishclient.BF4BMCUser,
+		managerDump: "/redfish/v1/Managers/BMC_0" + dumpLogServicePath,
+		systemDump:  "/redfish/v1/Systems/System_0" + dumpLogServicePath,
+	}
 )
 
 // dumpUnit is one CollectDiagnosticData job: a Dump log service plus the body it
@@ -142,8 +152,12 @@ func (c *collector) resolveUsername(product string) string {
 // unrecognized product.
 func generationFor(product string) bmcGeneration {
 	root := redfishclient.RootServiceInfo{Product: product}
-	if root.IsBF4() {
+	switch {
+	case root.IsCMX():
+		return cmxGeneration
+	case root.IsBF4():
 		return bf4Generation
+	default:
+		return bf3Generation
 	}
-	return bf3Generation
 }

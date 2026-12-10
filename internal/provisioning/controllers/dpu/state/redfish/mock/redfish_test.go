@@ -48,6 +48,146 @@ func TestRedfishMockServer(t *testing.T) {
 	klog.Infof("All tests passed successfully")
 }
 
+// TestAuxPowerResetCountsAcceptedStatuses verifies that AuxPowerReset requests answered with 200,
+// 202 or 204 are counted as accepted, and that an injected error status is not.
+func TestAuxPowerResetCountsAcceptedStatuses(t *testing.T) {
+	cases := []struct {
+		name     string
+		status   int
+		accepted int
+	}{
+		{
+			name:     "default",
+			status:   0,
+			accepted: 1,
+		},
+		{
+			name:     "ok",
+			status:   http.StatusOK,
+			accepted: 1,
+		},
+		{
+			name:     "accepted",
+			status:   http.StatusAccepted,
+			accepted: 1,
+		},
+		{
+			name:     "no content",
+			status:   http.StatusNoContent,
+			accepted: 1,
+		},
+		{
+			name:     "server error",
+			status:   http.StatusInternalServerError,
+			accepted: 0,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server, err := CreateMockRedfishServer("BF-26.04", "testpassword")
+			if err != nil {
+				t.Fatalf("Failed to create mock server: %v", err)
+			}
+			t.Cleanup(server.Stop)
+			server.SetDpuVersion(CMX)
+			server.SetAuxPowerResetStatus(tc.status)
+
+			c, err := server.GetClient()
+			if err != nil {
+				t.Fatalf("Failed to create client: %v", err)
+			}
+			_, err = c.ACPowerCycle(context.Background())
+			if tc.accepted == 1 && err != nil {
+				t.Fatalf("ACPowerCycle failed: %v", err)
+			}
+			if tc.accepted == 0 && err == nil {
+				t.Fatal("ACPowerCycle succeeded on an error status")
+			}
+			if got := server.GetAuxPowerResetRequests(); got != tc.accepted {
+				t.Errorf("Expected %d accepted requests, got %d", tc.accepted, got)
+			}
+			if tc.accepted == 1 && server.GetLastAuxPowerResetType() != client.CMXResetAuxPowerCycle {
+				t.Errorf("Expected reset type %s, got %s", client.CMXResetAuxPowerCycle, server.GetLastAuxPowerResetType())
+			}
+		})
+	}
+}
+
+// TestCommitImageCountsAcceptedStatuses verifies that CommitImage requests answered with 200, 202
+// or 204, the statuses the client accepts, are counted, and that an injected error status is not.
+func TestCommitImageCountsAcceptedStatuses(t *testing.T) {
+	cases := []struct {
+		name     string
+		status   int
+		accepted int
+	}{
+		{
+			name:     "default",
+			status:   0,
+			accepted: 1,
+		},
+		{
+			name:     "ok",
+			status:   http.StatusOK,
+			accepted: 1,
+		},
+		{
+			name:     "accepted",
+			status:   http.StatusAccepted,
+			accepted: 1,
+		},
+		{
+			name:     "no content",
+			status:   http.StatusNoContent,
+			accepted: 1,
+		},
+		{
+			name:     "server error",
+			status:   http.StatusInternalServerError,
+			accepted: 0,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server, err := CreateMockRedfishServer("BF-26.04", "testpassword")
+			if err != nil {
+				t.Fatalf("Failed to create mock server: %v", err)
+			}
+			t.Cleanup(server.Stop)
+			server.SetDpuVersion(CMX)
+			server.SetCommitImageStatus(tc.status)
+
+			c, err := server.GetClient()
+			if err != nil {
+				t.Fatalf("Failed to create client: %v", err)
+			}
+			_, err = c.CommitImage(context.Background())
+			if tc.accepted == 1 && err != nil {
+				t.Fatalf("CommitImage failed: %v", err)
+			}
+			if tc.accepted == 0 && err == nil {
+				t.Fatal("CommitImage succeeded on an error status")
+			}
+			if got := server.GetCommitImageRequests(); got != tc.accepted {
+				t.Errorf("Expected %d accepted requests, got %d", tc.accepted, got)
+			}
+		})
+	}
+}
+
+// TestTaskPercentCompleteDefaultsToFinished verifies that a new mock reports a finished task and
+// that SetTaskPercentComplete(0) reports a task that has just started.
+func TestTaskPercentCompleteDefaultsToFinished(t *testing.T) {
+	server := NewRedfishMockServer("BF-26.04", "testpassword")
+	if got := server.taskPercent(); got != 100 {
+		t.Errorf("Expected a default of 100, got %d", got)
+	}
+	server.SetTaskPercentComplete(0)
+	if got := server.taskPercent(); got != 0 {
+		t.Errorf("Expected 0 after SetTaskPercentComplete(0), got %d", got)
+	}
+}
+
 func testRootService(t *testing.T, client *client.Client) {
 	resp, _, err := client.GetRootService(context.Background())
 	if err != nil {

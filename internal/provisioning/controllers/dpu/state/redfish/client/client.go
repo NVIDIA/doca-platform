@@ -370,13 +370,18 @@ func (r *RootServiceInfo) IsBF4() bool {
 	return strings.Contains(strings.ToUpper(r.Product), "B4") || strings.Contains(strings.ToUpper(r.Product), "BLUEFIELD-4")
 }
 
-// IsCMX reports whether the root service identifies a CMX BMC. The v0.2 mockup returns Product "CMX".
+// isCMXProduct reports whether a Redfish Product or Chassis Model string names a CMX board. Like
+// IsBF4, it is a case-insensitive substring match, so "MGX CMX" and "CMX" both match.
+func isCMXProduct(s string) bool {
+	return strings.Contains(strings.ToUpper(s), "CMX")
+}
+
+// IsCMX reports whether the root service identifies a CMX BMC.
 func (r *RootServiceInfo) IsCMX() bool {
 	if r == nil {
 		return false
 	}
-	product := strings.TrimSpace(r.Product)
-	return strings.EqualFold(product, "CMX")
+	return isCMXProduct(r.Product)
 }
 
 // Family is the client certificate family for this root service. An empty product is unknown,
@@ -506,11 +511,11 @@ func (c *Client) GetBmcManager(ctx context.Context) (*resty.Response, *BmcManage
 // https://docs.nvidia.com/networking/display/bluefieldbmcv2410/connecting+to+bmc+interfaces#src-704886267_ConnectingtoBMCInterfaces-ChangingDefaultPassword
 func (c *Client) ChangeBMCPassword(ctx context.Context, newPassword string, user string) (*resty.Response, *ExtendedInfo, error) {
 	resp, info, err := c.SetRedfishUserPassword(ctx, user, newPassword)
-	if err != nil || !PasswordChangeAccepted(resp) || !c.IsBF4() {
+	if err != nil || !PasswordChangeAccepted(resp) || !c.IsBF4Family() {
 		return resp, info, err
 	}
 
-	// BF4 handling - re-authenticate as the Redfish user after changing its password, and set the
+	// BF4 and CMX handling - re-authenticate as the Redfish user after changing its password, and set the
 	// service account password over the freshly authenticated client.
 	reAuthenticated, err := NewBasicAuthClient(ctx, c.BaseURL, user, newPassword)
 	if err != nil {
@@ -531,10 +536,10 @@ func (c *Client) SetRedfishUserPassword(ctx context.Context, user, newPassword s
 }
 
 // SetServiceAccountPassword sets the password of the BF4 ssh-only service account. It is a no-op on
-// BF3, which has no such account, and tolerates a 404 on BF4 so DPF keeps working against BMC
-// firmware that predates Redfish support for that account.
+// BF3, which has no such account, and tolerates a 404 on BF4 and CMX so DPF keeps working against
+// BMC firmware that predates Redfish support for that account.
 func (c *Client) SetServiceAccountPassword(ctx context.Context, newPassword string) error {
-	if !c.IsBF4() {
+	if !c.IsBF4Family() {
 		return nil
 	}
 
@@ -1188,7 +1193,7 @@ func (c *ChassisInfo) GetBlueFieldVersion() provisioningv1.DPUType {
 	if strings.HasPrefix(strings.ToUpper(c.Model), "B4") {
 		return provisioningv1.DPUTypeBlueField4
 	}
-	if strings.EqualFold(strings.TrimSpace(c.Model), "CMX") {
+	if isCMXProduct(c.Model) {
 		return provisioningv1.DPUTypeBlueField4CMX
 	}
 	return provisioningv1.DPUTypeUnknown

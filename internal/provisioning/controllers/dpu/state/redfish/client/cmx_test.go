@@ -38,12 +38,28 @@ func TestCMXBMCUser(t *testing.T) {
 	g := NewWithT(t)
 	g.Expect(familyCMX.bmcUser()).To(Equal(BF4BMCUser))
 	g.Expect(familyCMX.certDirSuffix()).To(Equal(familyBF4.certDirSuffix()))
-	g.Expect(bmcUserCandidates(&RootServiceInfo{Product: "CMX"})).To(Equal([]string{BF4BMCUser}))
-	g.Expect(bmcUserCandidates(&RootServiceInfo{Product: " cmx "})).To(Equal([]string{BF4BMCUser}))
+	g.Expect(bmcUserCandidates(&RootServiceInfo{Product: "MGX CMX"})).To(Equal([]string{BF4BMCUser}))
 	g.Expect(bmcUserCandidates(&RootServiceInfo{Product: "BlueField-4"})).To(Equal([]string{BF4BMCUser}))
 	g.Expect(bmcUserCandidates(&RootServiceInfo{Product: "BlueField-3"})).To(Equal([]string{BF3BMCUser}))
 	g.Expect(bmcUserCandidates(nil)).To(Equal([]string{BF3BMCUser, BF4BMCUser}))
 	g.Expect(bmcUserCandidates(&RootServiceInfo{})).To(Equal([]string{BF3BMCUser, BF4BMCUser}))
+}
+
+// TestCMXServiceAccountPassword checks that a CMX client hardens the ssh-only service account like
+// a BlueField-4 client does, and tolerates a BMC that does not expose that account over Redfish.
+func TestCMXServiceAccountPassword(t *testing.T) {
+	g := NewWithT(t)
+	bmc := newCMXBMC()
+	server := httptest.NewTLSServer(bmc)
+	t.Cleanup(server.Close)
+
+	c, err := NewBasicAuthClient(context.Background(), server.URL, BF4BMCUser, "password")
+	g.Expect(err).NotTo(HaveOccurred())
+	t.Cleanup(c.CloseIdleConnections)
+	g.Expect(c.IsCMX()).To(BeTrue())
+
+	g.Expect(c.SetServiceAccountPassword(context.Background(), "new-password")).To(Succeed())
+	g.Expect(bmc.paths()).To(ContainElement("/redfish/v1/AccountService/Accounts/" + BF4ServiceUser))
 }
 
 // TestCMXClient checks the Vera BMC calls a DPUDevice or DPU controller uses to provision one CMX node.
@@ -58,11 +74,15 @@ func TestCMXClient(t *testing.T) {
 	t.Cleanup(c.CloseIdleConnections)
 	g.Expect(c.IsCMX()).To(BeTrue())
 	g.Expect(c.IsBF4()).To(BeFalse())
+	g.Expect(c.IsBF4Family()).To(BeTrue())
 
 	_, chassis, err := c.GetChassis(context.Background())
 	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(chassis.Model).To(Equal("CMX"))
+	g.Expect(chassis.Model).To(Equal("MGX CMX"))
 	g.Expect(chassis.GetBlueFieldVersion()).To(Equal(provisioningv1.DPUTypeBlueField4CMX))
+	g.Expect((&ChassisInfo{
+		Model: "MGX CMX",
+	}).GetBlueFieldVersion()).To(Equal(provisioningv1.DPUTypeBlueField4CMX))
 	g.Expect(bmc.paths()).To(ContainElement("/redfish/v1/Chassis/Chassis_0"))
 
 	_, version, err := c.CheckBMCFirmware(context.Background())
@@ -194,7 +214,7 @@ func (b *cmxBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	switch {
 	case r.URL.Path == "/redfish/v1" || r.URL.Path == "/redfish/v1/":
-		writeJSON(w, map[string]string{"Product": "CMX"})
+		writeJSON(w, map[string]string{"Product": "MGX CMX"})
 	case r.URL.Path == "/redfish/v1/Systems":
 		writeJSON(w, map[string]interface{}{"Members": []map[string]string{{"@odata.id": "/redfish/v1/Systems/System_0"}}})
 	case r.URL.Path == "/redfish/v1/Systems/System_0":
@@ -222,7 +242,7 @@ func (b *cmxBMC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			{"@odata.id": "/redfish/v1/Chassis/BMC_0"},
 		}})
 	case r.URL.Path == "/redfish/v1/Chassis/Chassis_0":
-		writeJSON(w, map[string]string{"Model": "CMX", "SerialNumber": "node-sn", "PartNumber": "pn", "AssetTag": "CMX-MOCKUP-AT"})
+		writeJSON(w, map[string]string{"Model": "MGX CMX", "SerialNumber": "node-sn", "PartNumber": "pn", "AssetTag": "CMX-MOCKUP-AT"})
 	case r.URL.Path == "/redfish/v1/Chassis/CX_0" || r.URL.Path == "/redfish/v1/Chassis/CX_1":
 		id := pathID(r.URL.Path)
 		ordinal := 0

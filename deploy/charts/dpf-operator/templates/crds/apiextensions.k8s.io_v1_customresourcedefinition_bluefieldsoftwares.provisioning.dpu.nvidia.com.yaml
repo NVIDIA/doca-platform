@@ -73,10 +73,13 @@ spec:
                 additionalProperties:
                   type: string
                 description: |-
-                  PldmFwBundle maps each PSID to the PLDM firmware bundle URL used for
-                  that DPU model's baseline firmware updates. Each PSID's bundle is a
-                  complete PLDM package for that device. Keys are matched
-                  case-insensitively against the BMC-reported DPUDevice status PSID.
+                  PldmFwBundle maps a key to the PLDM firmware bundle URL used for baseline
+                  firmware updates. Each bundle is a complete PLDM package for that device.
+                  On BlueField-3 and BlueField-4 the key is the device PSID, matched
+                  case-insensitively against the BMC-reported DPUDevice status PSID. A
+                  BlueField4CMX package is stored under the key "CMX", because that BMC
+                  reports no PSID. One BlueFieldSoftware can hold PSID keys and "CMX"
+                  together.
                 minProperties: 1
                 type: object
                 x-kubernetes-validations:
@@ -208,7 +211,11 @@ spec:
                     additionalProperties:
                       description: |-
                         BluefieldDeviceVersions holds firmware versions extracted from a single
-                        PSID's PLDM bundle.
+                        PLDM bundle: the bundle of one PSID, or the BlueField4CMX package under the
+                        key "CMX". BMCVersion, BMCErotVersion and SBIOSVersion apply to both. Each
+                        CMX-only field is one FirmwareInventory member and is left unset on a PSID
+                        bundle; BFNicFwVersion is left unset on the CMX package. An unset field is
+                        not compared.
                       properties:
                         bfNicFwVersion:
                           description: |-
@@ -219,24 +226,74 @@ spec:
                         bmcErotVersion:
                           description: |-
                             BMCErotVersion is the BMC ERoT (External Root of Trust) firmware
-                            version shipped in the bundle.
+                            version shipped in the bundle. On the CMX package it is the
+                            FW_ERoT_BMC_0 version.
                           minLength: 1
                           type: string
                         bmcVersion:
-                          description: BMCVersion is the DPU BMC firmware version
-                            shipped in the bundle.
+                          description: |-
+                            BMCVersion is the DPU BMC firmware version shipped in the bundle. On the
+                            CMX package it is the FW_BMC_0 version.
+                          minLength: 1
+                          type: string
+                        cpldVersion:
+                          description: CPLDVersion is the FW_CPLD_0 version shipped
+                            in the CMX package.
+                          minLength: 1
+                          type: string
+                        cx0Version:
+                          description: CX0Version is the FW_CX_0 version shipped in
+                            the CMX package.
+                          minLength: 1
+                          type: string
+                        cx1Version:
+                          description: CX1Version is the FW_CX_1 version shipped in
+                            the CMX package.
+                          minLength: 1
+                          type: string
+                        mcu0Version:
+                          description: MCU0Version is the FW_MCU_0 version shipped
+                            in the CMX package.
+                          minLength: 1
+                          type: string
+                        mcu1Version:
+                          description: MCU1Version is the FW_MCU_1 version shipped
+                            in the CMX package.
+                          minLength: 1
+                          type: string
+                        mcuHpmVersion:
+                          description: MCUHPMVersion is the FW_MCU_HPM_0 version shipped
+                            in the CMX package.
+                          minLength: 1
+                          type: string
+                        mcuOsfpVersion:
+                          description: MCUOSFPVersion is the FW_MCU_OSFP_0 version
+                            shipped in the CMX package.
+                          minLength: 1
+                          type: string
+                        processorModuleSmaVersion:
+                          description: |-
+                            ProcessorModuleSMAVersion is the FW_ProcessorModule_SMA_0 version shipped
+                            in the CMX package.
+                          minLength: 1
+                          type: string
+                        sbiosFmcVersion:
+                          description: SBIOSFMCVersion is the SBIOS_FMC_0 version
+                            shipped in the CMX package.
                           minLength: 1
                           type: string
                         sbiosVersion:
-                          description: SBIOSVersion is the DPU SBIOS firmware version
-                            shipped in the bundle.
+                          description: |-
+                            SBIOSVersion is the DPU SBIOS firmware version shipped in the bundle. On
+                            the CMX package it is the SBIOS_FW_0 version.
                           minLength: 1
                           type: string
                       type: object
                     description: |-
                       BluefieldSoftwareVersions maps each PSID to the firmware versions from
                       that device's PLDM bundle. Keys are matched case-insensitively against
-                      the BMC-reported DPUDevice PSID.
+                      the BMC-reported DPUDevice PSID. The BlueField4CMX package is recorded
+                      under the key "CMX", because that BMC reports no PSID.
                     type: object
                   doca:
                     description: DOCA is the formatted, user-facing DOCA version derived
