@@ -64,8 +64,11 @@ RUN git clone https://github.com/alibaba/nginx-http-concat.git && cd nginx-http-
 RUN tar -czf nginx-http-concat.tar.gz nginx-http-concat
 
 WORKDIR /workspace/nginx-release-${nginx_version}
-RUN auto/configure  --add-module=/workspace/nginx-http-concat --with-http_ssl_module
-RUN make -j $(nproc) && make install
+# Configure and build in one RUN step: a configure result is then only cached
+# together with a successful build of it.
+RUN auto/configure --add-module=/workspace/nginx-http-concat --with-http_ssl_module && \
+    make -j $(nproc) && \
+    make install
 
 # Create necessary directories in the builder stage
 RUN mkdir -p /nginx
