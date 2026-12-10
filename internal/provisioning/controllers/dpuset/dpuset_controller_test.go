@@ -23,6 +23,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -31,6 +32,7 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
 const testNamespace = "test-namespace"
@@ -979,9 +981,7 @@ var _ = Describe("DPUSetReconciler BlueFieldSoftware finalizer", func() {
 				Recorder: record.NewFakeRecorder(10),
 			}
 
-			remaining, err := reconciler.reconcileDelete(ctx, dpuSet)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(remaining).To(Equal(0))
+			Expect(reconciler.reconcileDelete(ctx, dpuSet)).To(Succeed())
 
 			updatedBFS := &provisioningv1.BlueFieldSoftware{}
 			Expect(fakeClient.Get(ctx, client.ObjectKeyFromObject(bfs), updatedBFS)).To(Succeed())
@@ -998,9 +998,7 @@ var _ = Describe("DPUSetReconciler BlueFieldSoftware finalizer", func() {
 				Recorder: record.NewFakeRecorder(10),
 			}
 
-			remaining, err := reconciler.reconcileDelete(ctx, newDPUSet())
-			Expect(err).NotTo(HaveOccurred())
-			Expect(remaining).To(Equal(0))
+			Expect(reconciler.reconcileDelete(ctx, newDPUSet())).To(Succeed())
 		})
 
 		It("should leave another DPUSet's finalizer on the same BlueFieldSoftware", func() {
@@ -1028,9 +1026,7 @@ var _ = Describe("DPUSetReconciler BlueFieldSoftware finalizer", func() {
 				Recorder: record.NewFakeRecorder(10),
 			}
 
-			remaining, err := reconciler.reconcileDelete(ctx, dpuSet)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(remaining).To(Equal(0))
+			Expect(reconciler.reconcileDelete(ctx, dpuSet)).To(Succeed())
 
 			updatedBFS := &provisioningv1.BlueFieldSoftware{}
 			Expect(fakeClient.Get(ctx, client.ObjectKeyFromObject(bfs), updatedBFS)).To(Succeed())
@@ -1070,13 +1066,82 @@ var _ = Describe("DPUSetReconciler BlueFieldSoftware finalizer", func() {
 				Recorder: record.NewFakeRecorder(10),
 			}
 
-			remaining, err := reconciler.reconcileDelete(ctx, dpuSet)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(remaining).To(Equal(1))
+			Expect(reconciler.reconcileDelete(ctx, dpuSet)).To(Succeed())
+
+			By("reporting the DPU that still exists")
+			reconciled := conditions.Get(dpuSet, provisioningv1.ConditionDPUSetReconciled)
+			Expect(reconciled).NotTo(BeNil())
+			Expect(reconciled.Status).To(Equal(metav1.ConditionFalse))
+			Expect(reconciled.Reason).To(Equal(string(conditions.ReasonAwaitingDeletion)))
+			Expect(reconciled.Message).To(Equal("1 DPU(s) still exist"))
 
 			updatedBFS := &provisioningv1.BlueFieldSoftware{}
 			Expect(fakeClient.Get(ctx, client.ObjectKeyFromObject(bfs), updatedBFS)).To(Succeed())
 			Expect(updatedBFS.Finalizers).To(ContainElement(provisioningv1.BlueFieldSoftwareFinalizerForDPUSet(dpuSet.Name)))
+		})
+
+		// newOwnedDPU returns a DPU owned by the DPUSet under test.
+		newOwnedDPU := func() *provisioningv1.DPU {
+			return &provisioningv1.DPU{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "owned-dpu",
+					Namespace: testNamespace,
+					Labels: map[string]string{
+						cutil.DPUSetNameLabel:      "test-dpuset",
+						cutil.DPUSetNamespaceLabel: testNamespace,
+					},
+				},
+			}
+		}
+
+		// newReconcilerFailingDPUDelete returns a reconciler whose client fails every DPU delete
+		// with the given error.
+		newReconcilerFailingDPUDelete := func(deleteErr error, objs ...client.Object) *DPUSetReconciler {
+			funcs := interceptor.Funcs{
+				Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+					if _, ok := obj.(*provisioningv1.DPU); ok {
+						return deleteErr
+					}
+					return c.Delete(ctx, obj, opts...)
+				},
+			}
+			fakeClient := fake.NewClientBuilder().
+				WithScheme(scheme).
+				WithObjects(objs...).
+				WithInterceptorFuncs(funcs).
+				Build()
+			return &DPUSetReconciler{
+				Client:   fakeClient,
+				Scheme:   scheme,
+				Recorder: record.NewFakeRecorder(10),
+			}
+		}
+
+		It("should report the DPU that failed to delete", func() {
+			dpuSet := newDPUSet()
+			reconciler := newReconcilerFailingDPUDelete(apierrors.NewServiceUnavailable("boom"), newOwnedDPU())
+
+			Expect(reconciler.reconcileDelete(ctx, dpuSet)).To(MatchError(ContainSubstring("boom")))
+
+			reconciled := conditions.Get(dpuSet, provisioningv1.ConditionDPUSetReconciled)
+			Expect(reconciled).NotTo(BeNil())
+			Expect(reconciled.Status).To(Equal(metav1.ConditionFalse))
+			Expect(reconciled.Reason).To(Equal(string(conditions.ReasonAwaitingDeletion)))
+			Expect(reconciled.Message).To(And(ContainSubstring("owned-dpu"), ContainSubstring("boom")))
+		})
+
+		It("should not fail when a DPU is already gone at the delete call", func() {
+			dpuSet := newDPUSet()
+			notFound := apierrors.NewNotFound(provisioningv1.GroupVersion.WithResource("dpus").GroupResource(), "owned-dpu")
+			reconciler := newReconcilerFailingDPUDelete(notFound, newOwnedDPU())
+
+			Expect(reconciler.reconcileDelete(ctx, dpuSet)).To(Succeed())
+
+			By("waiting for the next reconcile to see the DPU gone")
+			reconciled := conditions.Get(dpuSet, provisioningv1.ConditionDPUSetReconciled)
+			Expect(reconciled).NotTo(BeNil())
+			Expect(reconciled.Reason).To(Equal(string(conditions.ReasonAwaitingDeletion)))
+			Expect(reconciled.Message).To(Equal("1 DPU(s) still exist"))
 		})
 	})
 })

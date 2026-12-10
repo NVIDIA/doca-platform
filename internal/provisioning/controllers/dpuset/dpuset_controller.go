@@ -116,26 +116,10 @@ func (r *DPUSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ c
 	conditions.EnsureConditions(dpuSet, provisioningv1.DPUSetConditions)
 
 	if !dpuSet.DeletionTimestamp.IsZero() {
-		remaining, err := r.reconcileDelete(ctx, dpuSet)
-		if err != nil {
-			return ctrl.Result{}, err
-		}
-		if remaining > 0 {
-			conditions.AddFalse(dpuSet, provisioningv1.ConditionDPUSetReconciled, conditions.ReasonAwaitingDeletion,
-				conditions.ConditionMessage(fmt.Sprintf("%d DPU(s) still exist", remaining)))
-		}
-		return ctrl.Result{}, nil
+		return ctrl.Result{}, r.reconcileDelete(ctx, dpuSet)
 	}
 
-	res, err := r.Handle(ctx, dpuSet)
-	if err != nil {
-		// DPUsReady may still hold the verdict on the previous spec. Report the failure, so Ready
-		// is not True for a spec whose DPUs were not checked.
-		conditions.AddFalse(dpuSet, provisioningv1.ConditionDPUSetReconciled, conditions.ReasonError,
-			conditions.ConditionMessage(fmt.Sprintf("Error occurred: %s", err.Error())))
-		return ctrl.Result{}, err
-	}
-	return res, nil
+	return r.Handle(ctx, dpuSet)
 }
 
 // validateDPUSet runs the pre-checks the controller requires before it manages DPUs for the
@@ -163,9 +147,9 @@ func (r *DPUSetReconciler) validateDPUSet(dpuSet *provisioningv1.DPUSet) (dpuSet
 	return selectors, nil
 }
 
-// reconcileDelete deletes the DPUs of the DPUSet and returns how many of them still exist. The
-// DPUSet finalizer is removed once none is left.
-func (r *DPUSetReconciler) reconcileDelete(ctx context.Context, dpuSet *provisioningv1.DPUSet) (int, error) {
+// reconcileDelete deletes the DPUs of the DPUSet and reports the ones that still exist on
+// ConditionDPUSetReconciled. The DPUSet finalizer is removed once none is left.
+func (r *DPUSetReconciler) reconcileDelete(ctx context.Context, dpuSet *provisioningv1.DPUSet) error {
 	logger := log.FromContext(ctx)
 	logger.Info("Reconcile Delete DPUSet")
 
@@ -174,7 +158,7 @@ func (r *DPUSetReconciler) reconcileDelete(ctx context.Context, dpuSet *provisio
 		cutil.DPUSetNameLabel:      dpuSet.Name,
 		cutil.DPUSetNamespaceLabel: dpuSet.Namespace,
 	}); err != nil {
-		return 0, fmt.Errorf("failed to list DPUs %w", err)
+		return fmt.Errorf("failed to list DPUs %w", err)
 	}
 
 	// Processing logic:
@@ -188,30 +172,35 @@ func (r *DPUSetReconciler) reconcileDelete(ctx context.Context, dpuSet *provisio
 			continue
 		}
 
-		if err := r.Delete(ctx, &dpu); err != nil {
+		// A DPU that is not found is already gone.
+		if err := r.Delete(ctx, &dpu); client.IgnoreNotFound(err) != nil {
 			logger.Error(err, "Failed to delete DPU", "DPU", dpu.Name)
-			return 0, fmt.Errorf("failed to delete DPU %w", err)
+			conditions.AddFalse(dpuSet, provisioningv1.ConditionDPUSetReconciled, conditions.ReasonAwaitingDeletion,
+				conditions.ConditionMessage(fmt.Sprintf("Failed to delete DPU %s: %s", dpu.Name, err.Error())))
+			return fmt.Errorf("failed to delete DPU %w", err)
 		}
 
 		logger.Info("Delete DPU", "DPU", dpu.Name)
 	}
-	if len(dpuList.Items) > 0 {
-		return len(dpuList.Items), nil
+	if remaining := len(dpuList.Items); remaining > 0 {
+		conditions.AddFalse(dpuSet, provisioningv1.ConditionDPUSetReconciled, conditions.ReasonAwaitingDeletion,
+			conditions.ConditionMessage(fmt.Sprintf("%d DPU(s) still exist", remaining)))
+		return nil
 	}
 
 	// All owned DPUs are gone, so release this DPUSet's protection finalizer from
 	// any BlueFieldSoftware that still carries it.
 	if err := r.removeBlueFieldSoftwareFinalizer(ctx, dpuSet, nil); err != nil {
-		return 0, err
+		return err
 	}
 
 	if err := r.cleanupCollisionLabels(ctx, dpuSet); err != nil {
-		return 0, fmt.Errorf("failed to clean up collision labels: %w", err)
+		return fmt.Errorf("failed to clean up collision labels: %w", err)
 	}
 
 	controllerutil.RemoveFinalizer(dpuSet, provisioningv1.DPUSetFinalizer)
 
-	return 0, nil
+	return nil
 }
 
 // addBlueFieldSoftwareFinalizer places this DPUSet's protection finalizer on the
@@ -283,8 +272,19 @@ func (r *DPUSetReconciler) cleanupCollisionLabels(ctx context.Context, dpuSet *p
 	return nil
 }
 
-func (r *DPUSetReconciler) Handle(ctx context.Context, dpuSet *provisioningv1.DPUSet) (ctrl.Result, error) {
+// Handle reconciles a DPUSet that is not being deleted. A failure is reported on
+// ConditionDPUSetReconciled.
+func (r *DPUSetReconciler) Handle(ctx context.Context, dpuSet *provisioningv1.DPUSet) (_ ctrl.Result, reterr error) {
 	logger := log.FromContext(ctx)
+
+	// DPUsReady may still hold the verdict on the previous spec. Report the failure, so Ready
+	// is not True for a spec whose DPUs were not checked.
+	defer func() {
+		if reterr != nil {
+			conditions.AddFalse(dpuSet, provisioningv1.ConditionDPUSetReconciled, conditions.ReasonError,
+				conditions.ConditionMessage(fmt.Sprintf("Error occurred: %s", reterr.Error())))
+		}
+	}()
 
 	selectors, err := r.validateDPUSet(dpuSet)
 	if err != nil {
@@ -296,22 +296,7 @@ func (r *DPUSetReconciler) Handle(ctx context.Context, dpuSet *provisioningv1.DP
 		return ctrl.Result{}, fmt.Errorf("failed to list DPUClusters %w", err)
 	}
 
-	if dpuSet.GetLabels() == nil {
-		dpuSet.SetLabels(make(map[string]string))
-	}
-
-	// Only compute hash if template spec has changed
-	var dpuTemplateSpecHash string
-	existingHash, exists := dpuSet.GetLabels()[cutil.DPUSetDPUTemplateSpecHashLabelKey]
-	// Check if we need to recompute by comparing generation or if hash is missing
-	if exists && dpuSet.Status.ObservedGeneration == dpuSet.Generation {
-		dpuTemplateSpecHash = existingHash
-	} else {
-		// First time or hash is missing, compute it
-		dpuTemplateSpecHash = calculateDPUTemplateSpecDigest(&dpuSet.Spec.DPUTemplate.Spec)
-	}
-
-	dpuSet.GetLabels()[cutil.DPUSetDPUTemplateSpecHashLabelKey] = dpuTemplateSpecHash
+	setDPUTemplateSpecHashLabel(dpuSet)
 
 	// Add the DPUSet finalizer in memory and return so the deferred patch persists
 	// it before anything else. Do not attach the BlueFieldSoftware finalizer on
@@ -1537,6 +1522,18 @@ func updateNodeEffectApplyOnLabelChange(ctx context.Context, dpuSet *provisionin
 	}
 
 	return false
+}
+
+// setDPUTemplateSpecHashLabel sets the label that holds the digest of the DPU template spec.
+// The digest is computed only when the label is missing or the spec has changed.
+func setDPUTemplateSpecHashLabel(dpuSet *provisioningv1.DPUSet) {
+	if dpuSet.GetLabels() == nil {
+		dpuSet.SetLabels(make(map[string]string))
+	}
+	if _, exists := dpuSet.GetLabels()[cutil.DPUSetDPUTemplateSpecHashLabelKey]; exists && dpuSet.Status.ObservedGeneration == dpuSet.Generation {
+		return
+	}
+	dpuSet.GetLabels()[cutil.DPUSetDPUTemplateSpecHashLabelKey] = calculateDPUTemplateSpecDigest(&dpuSet.Spec.DPUTemplate.Spec)
 }
 
 // calculateDPUTemplateSpecDigest calculates the digest of the DPU template spec.
