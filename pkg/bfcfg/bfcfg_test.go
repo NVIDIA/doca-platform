@@ -935,15 +935,11 @@ var _ = Describe("getTemplateDataFromConfigMap", func() {
 	const testProvisioningNamespace = "dpf-provisioning"
 
 	var (
-		ctx                context.Context
-		scheme             *runtime.Scheme
-		namespace          string
-		bfbName            string
-		bfbNamespace       string
-		clusterName        string
-		clusterNamespace   string
-		dpuFlavorName      string
-		dpuFlavorNamespace string
+		ctx              context.Context
+		scheme           *runtime.Scheme
+		namespace        string
+		clusterName      string
+		clusterNamespace string
 	)
 
 	BeforeEach(func() {
@@ -951,12 +947,8 @@ var _ = Describe("getTemplateDataFromConfigMap", func() {
 		scheme = runtime.NewScheme()
 		Expect(corev1.AddToScheme(scheme)).To(Succeed())
 		namespace = "dpf-system"
-		bfbName = "my-bfb"
-		bfbNamespace = testProvisioningNamespace
 		clusterName = "my-cluster"
 		clusterNamespace = testProvisioningNamespace
-		dpuFlavorName = "my-flavor"
-		dpuFlavorNamespace = testProvisioningNamespace
 	})
 
 	makeConfigMap := func(name string, templateData string) *corev1.ConfigMap {
@@ -968,12 +960,8 @@ var _ = Describe("getTemplateDataFromConfigMap", func() {
 					TemplateLabel: "true",
 				},
 				Annotations: map[string]string{
-					TemplateBFBNameAnnotation:            bfbName,
-					TemplateBFBNamespaceAnnotation:       bfbNamespace,
-					TemplateClusterNameAnnotation:        clusterName,
-					TemplateClusterNamespaceAnnotation:   clusterNamespace,
-					TemplateDPUFlavorNameAnnotation:      dpuFlavorName,
-					TemplateDPUFlavorNamespaceAnnotation: dpuFlavorNamespace,
+					TemplateClusterNameAnnotation:      clusterName,
+					TemplateClusterNamespaceAnnotation: clusterNamespace,
 				},
 			},
 			Data: map[string]string{
@@ -984,7 +972,7 @@ var _ = Describe("getTemplateDataFromConfigMap", func() {
 
 	It("should return nil when no matching ConfigMaps exist", func() {
 		c := fake.NewClientBuilder().WithScheme(scheme).Build()
-		_, err := getTemplateDataFromConfigMap(ctx, c, namespace, bfbName, bfbNamespace, clusterName, clusterNamespace, dpuFlavorName, dpuFlavorNamespace)
+		_, err := getTemplateDataFromConfigMap(ctx, c, namespace, clusterName, clusterNamespace)
 		Expect(err).To(HaveOccurred())
 	})
 
@@ -992,7 +980,7 @@ var _ = Describe("getTemplateDataFromConfigMap", func() {
 		cm := makeConfigMap("bfcfg-template-1", "hostname={{.DPUHostName}}")
 		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cm).Build()
 
-		data, err := getTemplateDataFromConfigMap(ctx, c, namespace, bfbName, bfbNamespace, clusterName, clusterNamespace, dpuFlavorName, dpuFlavorNamespace)
+		data, err := getTemplateDataFromConfigMap(ctx, c, namespace, clusterName, clusterNamespace)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(data).NotTo(BeNil())
 		Expect(string(data)).To(Equal("hostname={{.DPUHostName}}"))
@@ -1003,7 +991,7 @@ var _ = Describe("getTemplateDataFromConfigMap", func() {
 		cm2 := makeConfigMap("bfcfg-template-2", "template2")
 		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cm1, cm2).Build()
 
-		data, err := getTemplateDataFromConfigMap(ctx, c, namespace, bfbName, bfbNamespace, clusterName, clusterNamespace, dpuFlavorName, dpuFlavorNamespace)
+		data, err := getTemplateDataFromConfigMap(ctx, c, namespace, clusterName, clusterNamespace)
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("found 2 bf.cfg template ConfigMaps"))
 		Expect(data).To(BeNil())
@@ -1018,12 +1006,8 @@ var _ = Describe("getTemplateDataFromConfigMap", func() {
 					TemplateLabel: "true",
 				},
 				Annotations: map[string]string{
-					TemplateBFBNameAnnotation:            bfbName,
-					TemplateBFBNamespaceAnnotation:       bfbNamespace,
-					TemplateClusterNameAnnotation:        clusterName,
-					TemplateClusterNamespaceAnnotation:   clusterNamespace,
-					TemplateDPUFlavorNameAnnotation:      dpuFlavorName,
-					TemplateDPUFlavorNamespaceAnnotation: dpuFlavorNamespace,
+					TemplateClusterNameAnnotation:      clusterName,
+					TemplateClusterNamespaceAnnotation: clusterNamespace,
 				},
 			},
 			Data: map[string]string{
@@ -1032,65 +1016,40 @@ var _ = Describe("getTemplateDataFromConfigMap", func() {
 		}
 		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cm).Build()
 
-		data, err := getTemplateDataFromConfigMap(ctx, c, namespace, bfbName, bfbNamespace, clusterName, clusterNamespace, dpuFlavorName, dpuFlavorNamespace)
+		data, err := getTemplateDataFromConfigMap(ctx, c, namespace, clusterName, clusterNamespace)
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("missing required key"))
 		Expect(err.Error()).To(ContainSubstring(ConfigMapDataKey))
 		Expect(data).To(BeNil())
 	})
 
-	It("should not match ConfigMaps with different BFB annotations", func() {
-		cm := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "bfcfg-template-different",
-				Namespace: namespace,
-				Labels: map[string]string{
-					TemplateLabel: "true",
-				},
-				Annotations: map[string]string{
-					TemplateBFBNameAnnotation:            "different-bfb",
-					TemplateBFBNamespaceAnnotation:       bfbNamespace,
-					TemplateClusterNameAnnotation:        clusterName,
-					TemplateClusterNamespaceAnnotation:   clusterNamespace,
-					TemplateDPUFlavorNameAnnotation:      dpuFlavorName,
-					TemplateDPUFlavorNamespaceAnnotation: dpuFlavorNamespace,
-				},
-			},
-			Data: map[string]string{
-				ConfigMapDataKey: "template",
-			},
-		}
+	It("should not match ConfigMaps for a different DPUCluster", func() {
+		cm := makeConfigMap("bfcfg-template-different-cluster", "template")
+		cm.Annotations[TemplateClusterNameAnnotation] = "different-cluster"
 		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cm).Build()
 
-		_, err := getTemplateDataFromConfigMap(ctx, c, namespace, bfbName, bfbNamespace, clusterName, clusterNamespace, dpuFlavorName, dpuFlavorNamespace)
+		_, err := getTemplateDataFromConfigMap(ctx, c, namespace, clusterName, clusterNamespace)
 		Expect(err).To(HaveOccurred())
 	})
 
-	It("should not match ConfigMaps with different DPUFlavor annotations", func() {
-		cm := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "bfcfg-template-different-flavor",
-				Namespace: namespace,
-				Labels: map[string]string{
-					TemplateLabel: "true",
-				},
-				Annotations: map[string]string{
-					TemplateBFBNameAnnotation:            bfbName,
-					TemplateBFBNamespaceAnnotation:       bfbNamespace,
-					TemplateClusterNameAnnotation:        clusterName,
-					TemplateClusterNamespaceAnnotation:   clusterNamespace,
-					TemplateDPUFlavorNameAnnotation:      "different-flavor",
-					TemplateDPUFlavorNamespaceAnnotation: dpuFlavorNamespace,
-				},
-			},
-			Data: map[string]string{
-				ConfigMapDataKey: "template",
-			},
-		}
+	It("should not match ConfigMaps for a DPUCluster in a different namespace", func() {
+		cm := makeConfigMap("bfcfg-template-different-cluster-ns", "template")
+		cm.Annotations[TemplateClusterNamespaceAnnotation] = "other-namespace"
 		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cm).Build()
 
-		_, err := getTemplateDataFromConfigMap(ctx, c, namespace, bfbName, bfbNamespace, clusterName, clusterNamespace, dpuFlavorName, dpuFlavorNamespace)
+		_, err := getTemplateDataFromConfigMap(ctx, c, namespace, clusterName, clusterNamespace)
 		Expect(err).To(HaveOccurred())
+	})
+
+	It("should ignore other annotations on the ConfigMap", func() {
+		cm := makeConfigMap("bfcfg-template-extra-annotations", "template")
+		cm.Annotations["provisioning.dpu.nvidia.com/bfcfg-template-bfb-name"] = "any-bfb"
+		cm.Annotations["provisioning.dpu.nvidia.com/bfcfg-template-dpuflavor-name"] = "any-flavor"
+		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cm).Build()
+
+		data, err := getTemplateDataFromConfigMap(ctx, c, namespace, clusterName, clusterNamespace)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(data)).To(Equal("template"))
 	})
 
 	It("should not match ConfigMaps in a different namespace", func() {
@@ -1098,7 +1057,7 @@ var _ = Describe("getTemplateDataFromConfigMap", func() {
 		cm.Namespace = "other-namespace"
 		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cm).Build()
 
-		_, err := getTemplateDataFromConfigMap(ctx, c, namespace, bfbName, bfbNamespace, clusterName, clusterNamespace, dpuFlavorName, dpuFlavorNamespace)
+		_, err := getTemplateDataFromConfigMap(ctx, c, namespace, clusterName, clusterNamespace)
 		Expect(err).To(HaveOccurred())
 	})
 })

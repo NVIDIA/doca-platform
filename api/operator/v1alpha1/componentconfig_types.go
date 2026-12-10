@@ -67,8 +67,8 @@ type ProvisioningControllerConfiguration struct {
 
 	// EnableDynamicBFCFGTemplates enables runtime discovery of bf.cfg templates
 	// via ConfigMaps. When enabled, the provisioning controller discovers
-	// ConfigMaps by matching labels for BFB name/namespace and DPUCluster
-	// name/namespace. Mutually exclusive with bfCFGTemplateConfigMap.
+	// ConfigMaps by matching annotations for the DPUCluster name and
+	// namespace. Mutually exclusive with bfCFGTemplateConfigMap.
 	// +optional
 	EnableDynamicBFCFGTemplates bool `json:"enableDynamicBFCFGTemplates,omitempty"`
 

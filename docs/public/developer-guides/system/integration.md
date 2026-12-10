@@ -215,7 +215,9 @@ To understand how to write a custom bf.cfg.template [the default template](https
 
 As an alternative to the deprecated `bfCFGTemplateConfigMap` approach, you can use `enableDynamicBFCFGTemplates` for
 runtime discovery of bf.cfg templates. When enabled, the provisioning controller discovers ConfigMaps by matching
-a label and annotations for the BFB, DPUCluster, and DPUFlavor used during provisioning.
+a label and annotations for the DPUCluster the DPU joins. The same template is used for every BFB and DPUFlavor
+in that DPUCluster. The template is rendered with the DPU's DPUFlavor, so flavor specific settings can still be
+templated.
 
 **1.** Create a `ConfigMap` with the required label and annotations:
 
@@ -228,18 +230,14 @@ metadata:
   labels:
     provisioning.dpu.nvidia.com/bfcfg-template: "true"
   annotations:
-    provisioning.dpu.nvidia.com/bfcfg-template-bfb-name: "my-bfb"
-    provisioning.dpu.nvidia.com/bfcfg-template-bfb-namespace: "dpf-provisioning"
     provisioning.dpu.nvidia.com/bfcfg-template-cluster-name: "my-cluster"
     provisioning.dpu.nvidia.com/bfcfg-template-cluster-namespace: "dpf-provisioning"
-    provisioning.dpu.nvidia.com/bfcfg-template-dpuflavor-name: "my-flavor"
-    provisioning.dpu.nvidia.com/bfcfg-template-dpuflavor-namespace: "dpf-provisioning"
 data:
   BF_CFG_TEMPLATE: |
     {{.KubeadmSecretName}}
 ```
 
-Exactly one ConfigMap must match for a given combination of BFB, DPUCluster, and DPUFlavor.
+Exactly one ConfigMap must match for a given DPUCluster.
 
 **2.** Enable dynamic templates in the DPFOperatorConfig:
 

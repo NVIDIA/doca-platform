@@ -38,7 +38,6 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 )
@@ -52,23 +51,11 @@ const (
 	// ConfigMaps with this label set to "true" are candidates for dynamic template resolution.
 	TemplateLabel = cutil.DPUProvisioningPrefix + "bfcfg-template"
 
-	// TemplateBFBNameAnnotation is the annotation on a bf.cfg template ConfigMap specifying the target BFB name.
-	TemplateBFBNameAnnotation = cutil.DPUProvisioningPrefix + "bfcfg-template-bfb-name"
-
-	// TemplateBFBNamespaceAnnotation is the annotation on a bf.cfg template ConfigMap specifying the target BFB namespace.
-	TemplateBFBNamespaceAnnotation = cutil.DPUProvisioningPrefix + "bfcfg-template-bfb-namespace"
-
 	// TemplateClusterNameAnnotation is the annotation on a bf.cfg template ConfigMap specifying the target DPUCluster name.
 	TemplateClusterNameAnnotation = cutil.DPUProvisioningPrefix + "bfcfg-template-cluster-name"
 
 	// TemplateClusterNamespaceAnnotation is the annotation on a bf.cfg template ConfigMap specifying the target DPUCluster namespace.
 	TemplateClusterNamespaceAnnotation = cutil.DPUProvisioningPrefix + "bfcfg-template-cluster-namespace"
-
-	// TemplateDPUFlavorNameAnnotation is the annotation on a bf.cfg template ConfigMap specifying the target DPUFlavor name.
-	TemplateDPUFlavorNameAnnotation = cutil.DPUProvisioningPrefix + "bfcfg-template-dpuflavor-name"
-
-	// TemplateDPUFlavorNamespaceAnnotation is the annotation on a bf.cfg template ConfigMap specifying the target DPUFlavor namespace.
-	TemplateDPUFlavorNamespaceAnnotation = cutil.DPUProvisioningPrefix + "bfcfg-template-dpuflavor-namespace"
 )
 
 var (
@@ -97,9 +84,7 @@ func getTemplateData(ctx context.Context, controllerCtx *util.ControllerContext,
 
 	if provisioningConfig != nil && provisioningConfig.EnableDynamicBFCFGTemplates {
 		data, err := getTemplateDataFromConfigMap(ctx, controllerCtx.Client, dpfOperatorConfig.Namespace,
-			ptr.Deref(dpu.Spec.BFB, ""), dpu.Namespace,
-			dpu.Spec.Cluster.Name, dpu.Spec.Cluster.Namespace,
-			dpu.Spec.DPUFlavor, dpu.Namespace)
+			dpu.Spec.Cluster.Name, dpu.Spec.Cluster.Namespace)
 		if err != nil {
 			return nil, false, fmt.Errorf("resolving dynamic bf.cfg template: %w", err)
 		}
@@ -226,9 +211,9 @@ func bfcfgParams(flavor *provisioningv1.DPUFlavor) []string {
 }
 
 // getTemplateDataFromConfigMap discovers a bf.cfg template ConfigMap by listing ConfigMaps
-// with the well-known label and filtering by annotation values for the given BFB, DPUCluster, and DPUFlavor.
-// It returns an error if there is not exactly one matching ConfigMap for the given parameters.
-func getTemplateDataFromConfigMap(ctx context.Context, c client.Client, namespace, bfbName, bfbNamespace, clusterName, clusterNamespace, dpuFlavorName, dpuFlavorNamespace string) ([]byte, error) {
+// with the well-known label and filtering by annotation values for the given DPUCluster.
+// It returns an error if there is not exactly one matching ConfigMap for the given DPUCluster.
+func getTemplateDataFromConfigMap(ctx context.Context, c client.Client, namespace, clusterName, clusterNamespace string) ([]byte, error) {
 	selector := labels.SelectorFromSet(labels.Set{
 		TemplateLabel: "true",
 	})
@@ -248,24 +233,20 @@ func getTemplateDataFromConfigMap(ctx context.Context, c client.Client, namespac
 	}
 
 	// Filter by annotations.
-	// Annotations are used here because label values are limited to 64 characters. BFB and DPUCluster names could exceed this limit.
+	// Annotations are used here because label values are limited to 63 characters. DPUCluster names could exceed this limit.
 	var matches []metav1.PartialObjectMetadata
 	for i := range metadataList.Items {
 		item := &metadataList.Items[i]
 		annotations := item.GetAnnotations()
-		if annotations[TemplateBFBNameAnnotation] == bfbName &&
-			annotations[TemplateBFBNamespaceAnnotation] == bfbNamespace &&
-			annotations[TemplateClusterNameAnnotation] == clusterName &&
-			annotations[TemplateClusterNamespaceAnnotation] == clusterNamespace &&
-			annotations[TemplateDPUFlavorNameAnnotation] == dpuFlavorName &&
-			annotations[TemplateDPUFlavorNamespaceAnnotation] == dpuFlavorNamespace {
+		if annotations[TemplateClusterNameAnnotation] == clusterName &&
+			annotations[TemplateClusterNamespaceAnnotation] == clusterNamespace {
 			matches = append(matches, *item)
 		}
 	}
 
 	if len(matches) != 1 {
-		return nil, fmt.Errorf("found %d bf.cfg template ConfigMaps matching BFB %s/%s, DPUCluster %s/%s, and DPUFlavor %s/%s; exactly one is required",
-			len(matches), bfbNamespace, bfbName, clusterNamespace, clusterName, dpuFlavorNamespace, dpuFlavorName)
+		return nil, fmt.Errorf("found %d bf.cfg template ConfigMaps matching DPUCluster %s/%s; exactly one is required",
+			len(matches), clusterNamespace, clusterName)
 	}
 	// Fetch the full ConfigMap to get the data.
 	cm := &corev1.ConfigMap{}
