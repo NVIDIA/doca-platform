@@ -600,10 +600,9 @@ MIIBdummycertbase64contentline2
 		Expect(caFile.Permissions).To(Equal("0644"))
 		Expect(caFile.Content).To(Equal(caBundle + "\n"))
 
-		// update-ca-certificates must run before installing the agent
-		// (which fetches packages over HTTPS).
+		// CA trust refresh must run before installing the agent (which fetches packages over HTTPS).
 		Expect(parsed.RunCmd).To(Equal([][]string{
-			{"update-ca-certificates"},
+			{"bash", "-c", `. /etc/os-release 2>/dev/null; case " $ID $ID_LIKE " in *" rhel "*|*" fedora "*) install -D -m 0644 /usr/local/share/ca-certificates/dpf-ca.crt /etc/pki/ca-trust/source/anchors/dpf-ca.crt && update-ca-trust extract ;; *) update-ca-certificates ;; esac`},
 			{"/opt/dpf/install-dpu-agent.sh"},
 		}))
 	})

@@ -281,6 +281,6 @@ write_files:
 
 runcmd:
 {{- if .CATrustBundle}}
-  - [ update-ca-certificates ]
+  - [ bash, -c, '. /etc/os-release 2>/dev/null; case " $ID $ID_LIKE " in *" rhel "*|*" fedora "*) install -D -m 0644 /usr/local/share/ca-certificates/dpf-ca.crt /etc/pki/ca-trust/source/anchors/dpf-ca.crt && update-ca-trust extract ;; *) update-ca-certificates ;; esac' ]
 {{- end}}
   - [ /opt/dpf/install-dpu-agent.sh ]
