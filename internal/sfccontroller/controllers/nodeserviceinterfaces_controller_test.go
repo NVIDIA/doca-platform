@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	dpuservicev1 "github.com/nvidia/doca-platform/api/dpuservice/v1alpha1"
 	"github.com/nvidia/doca-platform/internal/utils"
@@ -33,11 +34,15 @@ import (
 	. "github.com/onsi/gomega"
 	"go.uber.org/mock/gomock"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
 
@@ -125,6 +130,170 @@ var _ = Describe("node service interfaces controller", func() {
 
 		Expect(testClient.Get(ctx, types.NamespacedName{Namespace: nsi.Namespace, Name: nsi.Name}, nsi)).To(Succeed())
 		Expect(controllerutil.ContainsFinalizer(nsi, dpuservicev1.NodeServiceInterfacesFinalizer)).To(BeTrue())
+	})
+
+	Context("patch", func() {
+		const otherFinalizer = "example.com/other"
+		var nsi *dpuservicev1.NodeServiceInterfaces
+
+		BeforeEach(func() {
+			nsi = newNSI(pfEntry())
+			controllerutil.AddFinalizer(nsi, dpuservicev1.NodeServiceInterfacesFinalizer)
+			Expect(testClient.Create(ctx, nsi)).To(Succeed())
+			cleanupObjects = append(cleanupObjects, nsi)
+		})
+
+		// changedByOthers changes the spec of the stored object like servicechainset does, so a copy read before is
+		// stale and one generation behind.
+		changedByOthers := func() {
+			changed := nsi.DeepCopy()
+			changed.Spec.Interfaces[0].Labels = map[string]string{"changed": "true"}
+			Expect(testClient.Update(ctx, changed)).To(Succeed())
+		}
+
+		It("writes the status of a stale copy without a conflict", func() {
+			stale := nsi.DeepCopy()
+			changedByOthers()
+
+			updated := stale.DeepCopy()
+			conditions.AddTrue(updated, dpuservicev1.NodeServiceInterfacesReconciled)
+			Expect(nsir.patch(ctx, stale, updated)).To(Succeed())
+
+			got := &dpuservicev1.NodeServiceInterfaces{}
+			Expect(testClient.Get(ctx, client.ObjectKeyFromObject(nsi), got)).To(Succeed())
+			Expect(got.Spec.Interfaces[0].Labels).To(HaveKeyWithValue("changed", "true"))
+			// The status reports the generation it was computed for, the newer spec is reconciled next.
+			Expect(got.Generation).To(Equal(stale.Generation + 1))
+			Expect(got.Status.ObservedGeneration).To(Equal(stale.Generation))
+			Expect(conditions.Get(got, dpuservicev1.NodeServiceInterfacesReconciled)).To(And(
+				HaveField("Status", metav1.ConditionTrue), HaveField("ObservedGeneration", stale.Generation)))
+		})
+
+		It("removes the finalizer together with a status change", func() {
+			stale := nsi.DeepCopy()
+			changedByOthers()
+
+			updated := stale.DeepCopy()
+			conditions.AddTrue(updated, dpuservicev1.NodeServiceInterfacesReconciled)
+			controllerutil.RemoveFinalizer(updated, dpuservicev1.NodeServiceInterfacesFinalizer)
+			Expect(nsir.patch(ctx, stale, updated)).To(Succeed())
+
+			got := &dpuservicev1.NodeServiceInterfaces{}
+			Expect(testClient.Get(ctx, client.ObjectKeyFromObject(nsi), got)).To(Succeed())
+			Expect(got.Finalizers).To(BeEmpty())
+			Expect(got.Spec.Interfaces[0].Labels).To(HaveKeyWithValue("changed", "true"))
+			Expect(conditions.Get(got, dpuservicev1.NodeServiceInterfacesReconciled)).To(And(
+				HaveField("Status", metav1.ConditionTrue), HaveField("ObservedGeneration", stale.Generation)))
+		})
+
+		It("keeps a finalizer of others when it removes its own after a status change", func() {
+			stale := nsi.DeepCopy()
+			others := nsi.DeepCopy()
+			controllerutil.AddFinalizer(others, otherFinalizer)
+			Expect(testClient.Update(ctx, others)).To(Succeed())
+
+			updated := stale.DeepCopy()
+			conditions.AddTrue(updated, dpuservicev1.NodeServiceInterfacesReconciled)
+			controllerutil.RemoveFinalizer(updated, dpuservicev1.NodeServiceInterfacesFinalizer)
+			Expect(nsir.patch(ctx, stale, updated)).To(Succeed())
+
+			got := &dpuservicev1.NodeServiceInterfaces{}
+			Expect(testClient.Get(ctx, client.ObjectKeyFromObject(nsi), got)).To(Succeed())
+			Expect(got.Finalizers).To(ConsistOf(otherFinalizer))
+		})
+
+		It("writes the status of a deleted slice others still hold when it removes its finalizer", func() {
+			others := nsi.DeepCopy()
+			controllerutil.AddFinalizer(others, otherFinalizer)
+			Expect(testClient.Update(ctx, others)).To(Succeed())
+			Expect(testClient.Delete(ctx, others)).To(Succeed())
+			deleted := &dpuservicev1.NodeServiceInterfaces{}
+			Expect(testClient.Get(ctx, client.ObjectKeyFromObject(nsi), deleted)).To(Succeed())
+
+			updated := deleted.DeepCopy()
+			conditions.AddTrue(updated, dpuservicev1.NodeServiceInterfacesReconciled)
+			controllerutil.RemoveFinalizer(updated, dpuservicev1.NodeServiceInterfacesFinalizer)
+			Expect(nsir.patch(ctx, deleted, updated)).To(Succeed())
+
+			got := &dpuservicev1.NodeServiceInterfaces{}
+			Expect(testClient.Get(ctx, client.ObjectKeyFromObject(nsi), got)).To(Succeed())
+			Expect(got.Finalizers).To(ConsistOf(otherFinalizer))
+			Expect(conditions.IsTrue(got, dpuservicev1.NodeServiceInterfacesReconciled)).To(BeTrue())
+		})
+
+		It("skips the status of a deleted slice when it removes the last finalizer", func() {
+			// The slice is gone right after, so the skipped write can only be seen by counting the requests.
+			deleted := nsi.DeepCopy()
+			deleted.DeletionTimestamp = &metav1.Time{Time: time.Now()}
+			var statusWrites int
+			c := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(deleted).
+				WithStatusSubresource(&dpuservicev1.NodeServiceInterfaces{}).
+				WithInterceptorFuncs(interceptor.Funcs{
+					SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+						statusWrites++
+						return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
+					},
+				}).Build()
+			orig := &dpuservicev1.NodeServiceInterfaces{}
+			Expect(c.Get(ctx, client.ObjectKeyFromObject(deleted), orig)).To(Succeed())
+
+			updated := orig.DeepCopy()
+			conditions.AddTrue(updated, dpuservicev1.NodeServiceInterfacesReconciled)
+			controllerutil.RemoveFinalizer(updated, dpuservicev1.NodeServiceInterfacesFinalizer)
+			r := &NodeServiceInterfacesReconciler{Client: c}
+			Expect(r.patch(ctx, orig, updated)).To(Succeed())
+
+			Expect(statusWrites).To(BeZero())
+			Expect(apierrors.IsNotFound(c.Get(ctx, client.ObjectKeyFromObject(deleted), orig))).To(BeTrue())
+		})
+
+		It("fails on a conflict when others changed the finalizers of a stale copy", func() {
+			// The stored status already holds what patch adds, so only the finalizer is left to write.
+			conditions.SetSummary(nsi)
+			nsi.Status.ObservedGeneration = nsi.Generation
+			Expect(testClient.Status().Update(ctx, nsi)).To(Succeed())
+			stale := nsi.DeepCopy()
+			others := nsi.DeepCopy()
+			controllerutil.AddFinalizer(others, otherFinalizer)
+			Expect(testClient.Update(ctx, others)).To(Succeed())
+
+			updated := stale.DeepCopy()
+			controllerutil.RemoveFinalizer(updated, dpuservicev1.NodeServiceInterfacesFinalizer)
+			Expect(apierrors.IsConflict(nsir.patch(ctx, stale, updated))).To(BeTrue())
+
+			got := &dpuservicev1.NodeServiceInterfaces{}
+			Expect(testClient.Get(ctx, client.ObjectKeyFromObject(nsi), got)).To(Succeed())
+			Expect(got.Finalizers).To(ConsistOf(dpuservicev1.NodeServiceInterfacesFinalizer, otherFinalizer))
+		})
+
+		It("removes the finalizer when the status does not change", func() {
+			// The stored status already holds what patch adds, so only the finalizer is left to write.
+			conditions.SetSummary(nsi)
+			nsi.Status.ObservedGeneration = nsi.Generation
+			Expect(testClient.Status().Update(ctx, nsi)).To(Succeed())
+
+			updated := nsi.DeepCopy()
+			controllerutil.RemoveFinalizer(updated, dpuservicev1.NodeServiceInterfacesFinalizer)
+			Expect(nsir.patch(ctx, nsi.DeepCopy(), updated)).To(Succeed())
+
+			got := &dpuservicev1.NodeServiceInterfaces{}
+			Expect(testClient.Get(ctx, client.ObjectKeyFromObject(nsi), got)).To(Succeed())
+			Expect(got.Finalizers).To(BeEmpty())
+		})
+
+		It("writes nothing when nothing changed", func() {
+			// The stored status already holds what patch adds: the summary and the observed generation.
+			conditions.SetSummary(nsi)
+			nsi.Status.ObservedGeneration = nsi.Generation
+			Expect(testClient.Status().Update(ctx, nsi)).To(Succeed())
+			rv := nsi.ResourceVersion
+
+			Expect(nsir.patch(ctx, nsi.DeepCopy(), nsi.DeepCopy())).To(Succeed())
+
+			got := &dpuservicev1.NodeServiceInterfaces{}
+			Expect(testClient.Get(ctx, client.ObjectKeyFromObject(nsi), got)).To(Succeed())
+			Expect(got.ResourceVersion).To(Equal(rv))
+		})
 	})
 
 	Context("reconcile active entries", func() {

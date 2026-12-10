@@ -29,7 +29,7 @@ import (
 	"github.com/nvidia/doca-platform/pkg/ecpf"
 	"github.com/nvidia/doca-platform/pkg/ovsutils"
 
-	"github.com/fluxcd/pkg/runtime/patch"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	kerrors "k8s.io/apimachinery/pkg/util/errors"
@@ -185,19 +185,13 @@ func (r *NodeServiceInterfacesReconciler) Reconcile(ctx context.Context, req ctr
 	ctx, endSpan := tracing.ReconcileSpan(ctx, NodeServiceInterfacesController, nsi)
 	defer endSpan(&reterr)
 
-	patcher := patch.NewSerialPatcher(nsi, r.Client)
+	orig := nsi.DeepCopy()
 	conditions.EnsureConditions(nsi, dpuservicev1.NodeServiceInterfacesConditions)
 	// Defer a patch call to always patch the object when Reconcile exits.
 	defer func() {
 		log.V(4).Info("Patching")
-
-		conditions.SetSummary(nsi)
-		if err := patcher.Patch(ctx, nsi,
-			patch.WithFieldOwner(NodeServiceInterfacesController),
-			patch.WithStatusObservedGeneration{},
-			patch.WithOwnedConditions{Conditions: conditions.TypesAsStrings(dpuservicev1.NodeServiceInterfacesConditions)},
-		); err != nil && !isOnlyNotFoundErr(err) {
-			// Removing the last finalizer above can race the object's deletion, so a NotFound here is expected, not a failure.
+		if err := r.patch(ctx, orig, nsi); err != nil && !apierrors.IsNotFound(err) {
+			// Removing the last finalizer can race the object's deletion, so a NotFound here is expected, not a failure.
 			reterr = kerrors.NewAggregate([]error{reterr, err})
 		}
 	}()
@@ -231,6 +225,56 @@ func (r *NodeServiceInterfacesReconciler) Reconcile(ctx context.Context, req ctr
 
 	setTrueNodeServiceInterfacesReconciledCondition(nsi)
 	return requeueSuccess()
+}
+
+// patch writes the status and the finalizer of nsi, return early if nothing has changed.
+func (r *NodeServiceInterfacesReconciler) patch(ctx context.Context, orig, nsi *dpuservicev1.NodeServiceInterfaces) error {
+	conditions.SetSummary(nsi)
+	nsi.Status.ObservedGeneration = nsi.Generation
+	hasFinalizer := controllerutil.ContainsFinalizer(nsi, dpuservicev1.NodeServiceInterfacesFinalizer)
+	// A deleted slice without other finalizers is gone once ours is removed, nobody reads its status anymore.
+	if !nsi.DeletionTimestamp.IsZero() && len(nsi.Finalizers) == 0 {
+		return r.patchFinalizer(ctx, orig, false)
+	}
+
+	stored, err := r.patchStatus(ctx, orig, nsi)
+	if err != nil {
+		return err
+	}
+	return r.patchFinalizer(ctx, stored, hasFinalizer)
+}
+
+// patchStatus writes the status of nsi if it changed and returns the latest stored object it knows.
+// sfc-controller is the only writer of the status, so the patch has no optimistic lock. With a lock every status
+// write raced the spec writes of servicechainset, and its retries read the same stale cache.
+func (r *NodeServiceInterfacesReconciler) patchStatus(ctx context.Context, orig, nsi *dpuservicev1.NodeServiceInterfaces) (*dpuservicev1.NodeServiceInterfaces, error) {
+	if equality.Semantic.DeepEqual(orig.Status, nsi.Status) {
+		return orig, nil
+	}
+	if err := r.Client.Status().Patch(ctx, nsi, client.MergeFrom(orig), client.FieldOwner(NodeServiceInterfacesController)); err != nil {
+		return nil, fmt.Errorf("failed to patch status: %w", err)
+	}
+	return nsi, nil
+}
+
+// patchFinalizer adds or removes the controller's finalizer on the stored object.
+// The merge patch replaces the whole list, so the optimistic lock keeps the finalizers of others.
+func (r *NodeServiceInterfacesReconciler) patchFinalizer(ctx context.Context, stored *dpuservicev1.NodeServiceInterfaces, add bool) error {
+	nsi := stored.DeepCopy()
+	var changed bool
+	if add {
+		changed = controllerutil.AddFinalizer(nsi, dpuservicev1.NodeServiceInterfacesFinalizer)
+	} else {
+		changed = controllerutil.RemoveFinalizer(nsi, dpuservicev1.NodeServiceInterfacesFinalizer)
+	}
+	if !changed {
+		return nil
+	}
+	patch := client.MergeFromWithOptions(stored, client.MergeFromWithOptimisticLock{})
+	if err := r.Client.Patch(ctx, nsi, patch, client.FieldOwner(NodeServiceInterfacesController)); err != nil {
+		return fmt.Errorf("failed to patch finalizers: %w", err)
+	}
+	return nil
 }
 
 // SetupWithManager sets up the controller with the Manager.
