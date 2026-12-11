@@ -59,6 +59,11 @@ const (
 	// useFlavorTemplateEnvVar, when set to "true", makes the DPUDeployment full-creation flow
 	// exercise the DPUFlavorTemplate path instead of a static DPUFlavor.
 	useFlavorTemplateEnvVar = "E2E_USE_FLAVOR_TEMPLATE"
+
+	// dpfOperatorConfigReadyTimeout is the wait for DPFOperatorConfig to become Ready. A transiently Degraded
+	// ArgoCD Application is only re-evaluated on the periodic ArgoCD resync, so this must stay greater than the
+	// ArgoCD resync period (including jitter).
+	dpfOperatorConfigReadyTimeout = 5 * time.Minute
 )
 
 // useFlavorTemplate reports whether the DPUDeployment full-creation flow should render a
@@ -2338,7 +2343,7 @@ func useServiceAccountTokenForDPUAgentBootstrap(ctx context.Context, c client.Cl
 	})
 
 	By("Validating that the DPFOperatorConfig is ready for the current generation")
-	VerifyDPFOperatorConfigReady(ctx, c, 2*time.Minute)
+	VerifyDPFOperatorConfigReady(ctx, c, dpfOperatorConfigReadyTimeout)
 }
 
 // revertDPUAgentBootstrapCredential restores the bootstrap credential captured by
@@ -2362,7 +2367,7 @@ func revertDPUAgentBootstrapCredential(ctx context.Context, c client.Client, ori
 		g.Expect(c.Patch(ctx, updated, client.MergeFrom(current))).To(Succeed())
 	}).WithTimeout(30 * time.Second).Should(Succeed())
 
-	VerifyDPFOperatorConfigReady(ctx, c, 2*time.Minute)
+	VerifyDPFOperatorConfigReady(ctx, c, dpfOperatorConfigReadyTimeout)
 }
 
 // setMaxUnavailableDPUNodes patches the DPFOperatorConfig to set MaxUnavailableDPUNodes to 1 so that only
@@ -2389,7 +2394,7 @@ func setMaxUnavailableDPUNodes(ctx context.Context, c client.Client) {
 	})
 
 	By("Validating that the DPFOperatorConfig is ready for the current generation")
-	VerifyDPFOperatorConfigReady(ctx, c, 2*time.Minute)
+	VerifyDPFOperatorConfigReady(ctx, c, dpfOperatorConfigReadyTimeout)
 
 	// TODO: This check can be dropped if DPFOperatorConfig updates its status readiness to reflect
 	// the correct generation of the underlying objects it creates (e.g. the provisioning controller deployment).
@@ -2411,7 +2416,7 @@ func revertMaxUnavailableDPUNodes(ctx context.Context, c client.Client, dpfOpera
 	}).WithTimeout(30 * time.Second).Should(Succeed())
 
 	By("Validating that the DPFOperatorConfig is ready for the current generation")
-	VerifyDPFOperatorConfigReady(ctx, c, 2*time.Minute)
+	VerifyDPFOperatorConfigReady(ctx, c, dpfOperatorConfigReadyTimeout)
 
 	// VerifyDPFOperatorConfigReady does not prove the deployment rolled out, so wait for the pods themselves.
 	// Otherwise the software readiness wait below could pass against the old controller pod.
