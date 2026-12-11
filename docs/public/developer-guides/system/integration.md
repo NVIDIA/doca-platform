@@ -209,7 +209,87 @@ spec:
 ```
 
 This example template contains only one variable and misses many important configuration steps. It is not sufficient to provision a DPU in DPF.
-To understand how to write a custom bf.cfg.template [the default template](https://github.com/NVIDIA/doca-platform/blob/release-v25.1/internal/provisioning/controllers/dpu/bfcfg/bf.cfg.template) serves as the best example.
+To understand how to write a custom bf.cfg.template the default template serves as the best example.
+
+<details markdown="1">
+<summary>Default bf.cfg.template</summary>
+
+[embedmd]:#(../../../../pkg/bfcfg/bf.cfg.template)
+```template
+{{range .BFGCFGParams}}{{.}}
+{{end}}
+
+BMC_PASSWORD="$(tr -dc 'A-Za-z0-9' </dev/urandom | head -c 4)-$(tr -dc 'A-Za-z0-9' </dev/urandom | head -c 4)_$(tr -dc '0-9' </dev/urandom | head -c 2)$(tr -dc 'a-z' </dev/urandom | head -c 1)$(tr -dc 'A-Z' </dev/urandom | head -c 1)"
+BMC_USER="fw_updater"
+BMC_REBOOT="yes"
+CEC_REBOOT="yes"
+USER_ID=8
+
+pre_bmc_components_update() {
+    ipmitool user set name $USER_ID $BMC_USER
+    ipmitool user set password $USER_ID $BMC_PASSWORD
+    ipmitool user enable $USER_ID
+    ipmitool channel setaccess 1 $USER_ID ipmi=on
+    ipmitool user priv $USER_ID 0x4 1
+}
+
+post_bmc_components_update() {
+    ipmitool user set name $USER_ID ""
+}
+
+bfb_modify_os()
+{
+    dpf_disable_default_ovs_bridges || return 1
+{{- range .CloudInitFiles}}
+cat << \EOF > {{.Path}}
+{{.Content | trimSuffix "\n"}}
+EOF
+{{end -}}
+{{if not .OOBNetwork}}
+# BFB images may ship an earlier-sorting 00-tmfifo.network without IPv6, which
+# shadows netplan. Override it so tmfifo_net0 has fe80::2 from first boot, as
+# install-dpu-agent.sh reaches the hostagent at fe80::1%tmfifo_net0.
+mkdir -p /mnt/etc/systemd/network
+cat << \EOF > /mnt/etc/systemd/network/00-tmfifo.network
+[Match]
+Name=tmfifo_net0
+
+[Network]
+Address=fe80::2/64
+LinkLocalAddressing=no
+EOF
+{{end -}}
+{{if not .RedfishInterface}}
+# Best-effort E2E console routing: this intentionally does nothing if the BFB
+# default console parameters change because it is only used for test log collection.
+grub_file=/mnt/etc/default/grub
+sed -i \
+    's/console=hvc0 console=ttyAMA0/console=ttyAMA0 console=hvc0/g' \
+    "$grub_file"
+chroot /mnt env PATH="$CHROOT_PATH" /usr/sbin/update-grub
+{{end -}}
+}
+
+# Update the target OS before mlnx_bf_configure creates bridges on first boot.
+# Cloud-init write_files runs too late. DPUFlavors can opt out with CREATE_OVS_BRIDGES=yes.
+dpf_disable_default_ovs_bridges()
+{
+    if [ "${CREATE_OVS_BRIDGES:-}" != "yes" ]; then
+        local ovs_conf=/mnt/etc/mellanox/mlnx-ovs.conf
+        mkdir -p /mnt/etc/mellanox || return 1
+        if [ ! -s "$ovs_conf" ]; then
+            printf '%s\n' 'CREATE_OVS_BRIDGES="no"' > "$ovs_conf" || return 1
+        elif grep -q '^[[:space:]]*CREATE_OVS_BRIDGES=' "$ovs_conf"; then
+            sed -i -E 's/^[[:space:]]*CREATE_OVS_BRIDGES=.*/CREATE_OVS_BRIDGES="no"/' "$ovs_conf" || return 1
+        else
+            sed -i '$a\
+CREATE_OVS_BRIDGES="no"' "$ovs_conf" || return 1
+        fi
+    fi
+}
+```
+
+</details>
 
 #### Dynamic bf.cfg templates
 
