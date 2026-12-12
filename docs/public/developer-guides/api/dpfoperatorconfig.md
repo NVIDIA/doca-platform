@@ -389,7 +389,7 @@ spec:
 
 * `spec.provisioningController.bfCFGTemplateConfigMap`: Name of ConfigMap containing a bf.cfg template for DPU configuration. **Deprecated** and will be removed in a future release; use `enableDynamicBFCFGTemplates` instead. Mutually exclusive with `enableDynamicBFCFGTemplates`.
 
-* `spec.provisioningController.enableDynamicBFCFGTemplates`: Enables runtime discovery of bf.cfg templates via ConfigMaps. When enabled, the provisioning controller discovers ConfigMaps by matching labels for BFB name/namespace and DPUCluster name/namespace. Mutually exclusive with `bfCFGTemplateConfigMap`.
+* `spec.provisioningController.enableDynamicBFCFGTemplates`: Enables runtime discovery of bf.cfg templates via ConfigMaps. When enabled, the provisioning controller discovers ConfigMaps by matching annotations for the DPUCluster name and namespace. Mutually exclusive with `bfCFGTemplateConfigMap`.
 
 * `spec.provisioningController.customCASecretName`: Name of Secret containing custom CA certificates for secure communication.
 
