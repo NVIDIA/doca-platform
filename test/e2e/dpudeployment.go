@@ -886,29 +886,55 @@ func ValidateDPUDeploymentFullCreation(ctx context.Context, input *systemTestInp
 	}).WithTimeout(15 * time.Minute).WithPolling(time.Second).Should(Succeed())
 }
 
-func VerifyDPUDeploymentIsReady(ctx context.Context, input *systemTestInput) {
-	if input.numberOfDPUNodes != 2 {
+func VerifyDPUDeploymentIsReady(ctx context.Context, input DisruptiveUpgradeInput) {
+	if input.NumberOfDPUNodes != 2 {
 		// Test assumes that there are exactly 2 host nodes to match the DPU cluster
 		Skip("Skip test as there are not exactly 2 nodes")
 	}
 	By("Getting the existing DPUDeployment")
 	// Get the DPUDeployment created in ValidateDPUDeploymentFullCreation
 	dpuDeployment := &dpuservicev1.DPUDeployment{}
-	dpuDeployment.SetName("dpf-dpudeployment")
-	dpuDeployment.SetNamespace(dpfOperatorSystemNamespace)
-	Expect(input.client.Get(ctx, client.ObjectKeyFromObject(dpuDeployment), dpuDeployment)).To(Succeed())
+	dpuDeployment.SetName(input.Deployment.Name)
+	dpuDeployment.SetNamespace(input.Deployment.Namespace)
+	Expect(input.ManagementClient.Get(ctx, client.ObjectKeyFromObject(dpuDeployment), dpuDeployment)).To(Succeed())
 
 	By(fmt.Sprintf("Verifying that the dpuDeployment %s is ready", dpuDeployment.GetName()))
 	Eventually(func(g Gomega) {
-		g.Expect(input.client.Get(ctx, client.ObjectKeyFromObject(dpuDeployment), dpuDeployment)).To(Succeed())
+		g.Expect(input.ManagementClient.Get(ctx, client.ObjectKeyFromObject(dpuDeployment), dpuDeployment)).To(Succeed())
 		g.Expect(conditions.IsTrue(dpuDeployment, conditions.TypeReady)).To(BeTrue())
 	}).WithTimeout(15 * time.Minute).WithPolling(1 * time.Second).Should(Succeed())
 }
 
+// DisruptiveUpgradeInput describes a test deployment with sequential node
+// effects and preinstalled service or service-chain fixtures. These Ginkgo
+// scenarios can disrupt workloads. Callers own fixture setup and cleanup.
+type DisruptiveUpgradeInput struct {
+	// ManagementClient accesses the DPF objects and workload nodes.
+	ManagementClient client.Client
+	// HostedClient accesses the DPU cluster. It is not used by the in-cluster scenario.
+	HostedClient client.Client
+	// Deployment identifies the DPUDeployment. Its namespace also scopes the
+	// DPF resources and hosted workloads checked by these scenarios.
+	Deployment client.ObjectKey
+	// ServiceName is the key in the deployment's Services map.
+	// ServiceConfiguration is the backing resource name in the same namespace.
+	// Neither is needed by the readiness or service-chain scenario.
+	ServiceName          string
+	ServiceConfiguration string
+	// NumberOfDPUNodes and NumberOfDPUsPerNode describe the deployment topology.
+	// The scenarios require two DPU-enabled host nodes.
+	NumberOfDPUNodes    int
+	NumberOfDPUsPerNode int
+}
+
+func (input DisruptiveUpgradeInput) totalDPUs() int {
+	return input.NumberOfDPUNodes * input.NumberOfDPUsPerNode
+}
+
 // ValidateDPUDeploymentDPUServiceDisruptiveUpgradeDrain validates that DPUDeployment disruptive upgrade flow for
 // standard DPUService works as expected with node effect drain which is the recommendation for Host Trusted
-func ValidateDPUDeploymentDPUServiceDisruptiveUpgradeDrain(ctx context.Context, input *systemTestInput) {
-	if input.numberOfDPUNodes != 2 {
+func ValidateDPUDeploymentDPUServiceDisruptiveUpgradeDrain(ctx context.Context, input DisruptiveUpgradeInput) {
+	if input.NumberOfDPUNodes != 2 {
 		// Test assumes that there are exactly 2 host nodes to match the DPU cluster
 		Skip("Skip test as there are not exactly 2 nodes")
 	}
@@ -916,26 +942,26 @@ func ValidateDPUDeploymentDPUServiceDisruptiveUpgradeDrain(ctx context.Context, 
 	By("Getting the existing DPUDeployment")
 	// Get the DPUDeployment created in ValidateDPUDeploymentFullCreation
 	dpuDeployment := &dpuservicev1.DPUDeployment{}
-	dpuDeployment.SetName("dpf-dpudeployment")
-	dpuDeployment.SetNamespace(dpfOperatorSystemNamespace)
-	Expect(input.client.Get(ctx, client.ObjectKeyFromObject(dpuDeployment), dpuDeployment)).To(Succeed())
+	dpuDeployment.SetName(input.Deployment.Name)
+	dpuDeployment.SetNamespace(input.Deployment.Namespace)
+	Expect(input.ManagementClient.Get(ctx, client.ObjectKeyFromObject(dpuDeployment), dpuDeployment)).To(Succeed())
 
 	By("Getting the DPUServiceConfiguration for example service")
 	dpuServiceConfiguration := &dpuservicev1.DPUServiceConfiguration{}
-	dpuServiceConfiguration.SetName("dpudeployment-example-serviceconfiguration")
-	dpuServiceConfiguration.SetNamespace(dpfOperatorSystemNamespace)
-	Expect(input.client.Get(ctx, client.ObjectKeyFromObject(dpuServiceConfiguration), dpuServiceConfiguration)).To(Succeed())
+	dpuServiceConfiguration.SetName(input.ServiceConfiguration)
+	dpuServiceConfiguration.SetNamespace(input.Deployment.Namespace)
+	Expect(input.ManagementClient.Get(ctx, client.ObjectKeyFromObject(dpuServiceConfiguration), dpuServiceConfiguration)).To(Succeed())
 
 	By("Getting the ServiceID for example service from the DPUService")
-	serviceIDForExample := GetServiceIDForDPUDeploymentService(ctx, input.client, dpuDeployment, "example")
+	serviceIDForExample := GetServiceIDForDPUDeploymentService(ctx, input.ManagementClient, dpuDeployment, input.ServiceName)
 
 	By("Getting initial pods for example service in DPU cluster")
 	var initialPods []corev1.Pod
 	Eventually(func(g Gomega) {
 		podList := &corev1.PodList{}
-		g.Expect(dpuClusterClient[0].List(ctx, podList,
+		g.Expect(input.HostedClient.List(ctx, podList,
 			client.MatchingLabels{"svc.dpu.nvidia.com/service": serviceIDForExample},
-			client.InNamespace(dpfOperatorSystemNamespace))).To(Succeed())
+			client.InNamespace(input.Deployment.Namespace))).To(Succeed())
 		g.Expect(podList.Items).To(HaveLen(input.totalDPUs()))
 		initialPods = podList.Items
 	}).WithTimeout(30 * time.Second).Should(Succeed())
@@ -943,7 +969,7 @@ func ValidateDPUDeploymentDPUServiceDisruptiveUpgradeDrain(ctx context.Context, 
 	By("Getting the mapping between host nodes and pods running on the DPU cluster on a DPU that is part of that node")
 	// Get all nodes in the DPU cluster
 	dpuClusterNodes := &corev1.NodeList{}
-	Expect(dpuClusterClient[0].List(ctx, dpuClusterNodes)).To(Succeed())
+	Expect(input.HostedClient.List(ctx, dpuClusterNodes)).To(Succeed())
 
 	// Create a map from DPU cluster node name to DPUNode name using the DPUNodeNameLabel label
 	dpuClusterNodeToHostNodeMap := make(map[string]string)
@@ -964,7 +990,7 @@ func ValidateDPUDeploymentDPUServiceDisruptiveUpgradeDrain(ctx context.Context, 
 		}
 		hostNodeToPodMap[hostNodeName] = pod
 	}
-	Expect(hostNodeToPodMap).To(HaveLen(input.numberOfDPUNodes), "Expected to find a pod on the DPU for each host node")
+	Expect(hostNodeToPodMap).To(HaveLen(input.NumberOfDPUNodes), "Expected to find a pod on the DPU for each host node")
 
 	By("Modifying the DPUServiceConfiguration by adding an extra label")
 	originalDPUServiceConfiguration := dpuServiceConfiguration.DeepCopy()
@@ -975,17 +1001,17 @@ func ValidateDPUDeploymentDPUServiceDisruptiveUpgradeDrain(ctx context.Context, 
 		dpuServiceConfiguration.Spec.ServiceConfiguration.ServiceDaemonSet.Labels = make(map[string]string)
 	}
 	dpuServiceConfiguration.Spec.ServiceConfiguration.ServiceDaemonSet.Labels["test-disruptive-upgrade"] = "true"
-	Expect(input.client.Patch(ctx, dpuServiceConfiguration, client.MergeFrom(originalDPUServiceConfiguration))).To(Succeed())
+	Expect(input.ManagementClient.Patch(ctx, dpuServiceConfiguration, client.MergeFrom(originalDPUServiceConfiguration))).To(Succeed())
 
 	oldServiceIDForExample := serviceIDForExample
 	By("Waiting for the new DPUService revision and updating the ServiceID")
 	Eventually(func(g Gomega) {
 		updatedDPUServiceList := &dpuservicev1.DPUServiceList{}
-		g.Expect(input.client.List(ctx, updatedDPUServiceList,
+		g.Expect(input.ManagementClient.List(ctx, updatedDPUServiceList,
 			client.InNamespace(dpuDeployment.GetNamespace()),
 			client.MatchingLabels{
 				dpuservicev1.ParentDPUDeploymentNameLabel:            fmt.Sprintf("%s_%s", dpuDeployment.GetNamespace(), dpuDeployment.GetName()),
-				dpuservicev1.ServiceReferenceInDPUDeploymentLabelKey: "example",
+				dpuservicev1.ServiceReferenceInDPUDeploymentLabelKey: input.ServiceName,
 			})).To(Succeed())
 		g.Expect(updatedDPUServiceList.Items).ToNot(BeEmpty())
 		for _, svc := range updatedDPUServiceList.Items {
@@ -1000,7 +1026,7 @@ func ValidateDPUDeploymentDPUServiceDisruptiveUpgradeDrain(ctx context.Context, 
 	By("Checking that one of the nodes is drained")
 	var drainedHostNode *corev1.Node
 	Eventually(func(g Gomega) {
-		drainedHostNode = verifySingleNodeDrained(g, ctx, input.client, dpuDeployment)
+		drainedHostNode = verifySingleNodeDrained(g, ctx, input.ManagementClient, dpuDeployment)
 	}).WithTimeout(5 * time.Minute).Should(Succeed())
 
 	By("Checking that the pod running on the DPU which belongs to the drained node is replaced by a new one while the other DPU has its pod intact")
@@ -1011,9 +1037,9 @@ func ValidateDPUDeploymentDPUServiceDisruptiveUpgradeDrain(ctx context.Context, 
 		allPods := make([]corev1.Pod, 0, 2)
 		for _, sid := range []string{oldServiceIDForExample, serviceIDForExample} {
 			podList := &corev1.PodList{}
-			g.Expect(dpuClusterClient[0].List(ctx, podList,
+			g.Expect(input.HostedClient.List(ctx, podList,
 				client.MatchingLabels{"svc.dpu.nvidia.com/service": sid},
-				client.InNamespace(dpfOperatorSystemNamespace))).To(Succeed())
+				client.InNamespace(input.Deployment.Namespace))).To(Succeed())
 			allPods = append(allPods, podList.Items...)
 		}
 		g.Expect(allPods).To(HaveLen(input.totalDPUs()))
@@ -1061,7 +1087,7 @@ func ValidateDPUDeploymentDPUServiceDisruptiveUpgradeDrain(ctx context.Context, 
 	Eventually(func(g Gomega) {
 		// Get the pod to understand if it's ready or not
 		gotPod := &corev1.Pod{}
-		g.Expect(dpuClusterClient[0].Get(ctx, client.ObjectKeyFromObject(newPod), gotPod)).To(Succeed())
+		g.Expect(input.HostedClient.Get(ctx, client.ObjectKeyFromObject(newPod), gotPod)).To(Succeed())
 
 		// Determine whether pod is ready
 		isPodReady := false
@@ -1074,7 +1100,7 @@ func ValidateDPUDeploymentDPUServiceDisruptiveUpgradeDrain(ctx context.Context, 
 
 		// Get the node to understand if it's tainted or not
 		node := &corev1.Node{}
-		g.Expect(input.client.Get(ctx, client.ObjectKey{Name: drainedHostNode.Name}, node)).To(Succeed())
+		g.Expect(input.ManagementClient.Get(ctx, client.ObjectKey{Name: drainedHostNode.Name}, node)).To(Succeed())
 
 		// Determine whether node is drained
 		isNodeDrained := false
@@ -1098,16 +1124,16 @@ func ValidateDPUDeploymentDPUServiceDisruptiveUpgradeDrain(ctx context.Context, 
 
 	By("Verifying that the DPUDeployment becomes ready")
 	Eventually(func(g Gomega) {
-		g.Expect(input.client.Get(ctx, client.ObjectKeyFromObject(dpuDeployment), dpuDeployment)).To(Succeed())
+		g.Expect(input.ManagementClient.Get(ctx, client.ObjectKeyFromObject(dpuDeployment), dpuDeployment)).To(Succeed())
 		g.Expect(conditions.IsTrue(dpuDeployment, conditions.TypeReady)).To(BeTrue())
 	}).WithTimeout(15 * time.Minute).Should(Succeed())
 
 	By("Verifying all pods are running the new configuration")
 	Eventually(func(g Gomega) {
 		podList := &corev1.PodList{}
-		g.Expect(dpuClusterClient[0].List(ctx, podList,
+		g.Expect(input.HostedClient.List(ctx, podList,
 			client.MatchingLabels{"svc.dpu.nvidia.com/service": serviceIDForExample},
-			client.InNamespace(dpfOperatorSystemNamespace))).To(Succeed())
+			client.InNamespace(input.Deployment.Namespace))).To(Succeed())
 		g.Expect(podList.Items).To(HaveLen(input.totalDPUs()))
 
 		// Verify all pods have the new label
@@ -1119,8 +1145,8 @@ func ValidateDPUDeploymentDPUServiceDisruptiveUpgradeDrain(ctx context.Context, 
 
 // ValidateDPUDeploymentDPUServiceDisruptiveUpgradeHold validates that DPUDeployment disruptive upgrade flow for
 // standard DPUService works as expected with hold node effect which is the recommendation for Zero Trust
-func ValidateDPUDeploymentDPUServiceDisruptiveUpgradeHold(ctx context.Context, input *systemTestInput) {
-	if input.numberOfDPUNodes != 2 {
+func ValidateDPUDeploymentDPUServiceDisruptiveUpgradeHold(ctx context.Context, input DisruptiveUpgradeInput) {
+	if input.NumberOfDPUNodes != 2 {
 		// Test assumes that there are exactly 2 DPUNodes
 		Skip("Skip test as there are not exactly 2 DPUNodes")
 	}
@@ -1128,23 +1154,23 @@ func ValidateDPUDeploymentDPUServiceDisruptiveUpgradeHold(ctx context.Context, i
 	By("Getting the existing DPUDeployment")
 	// Get the DPUDeployment created in ValidateDPUDeploymentFullCreation
 	dpuDeployment := &dpuservicev1.DPUDeployment{}
-	dpuDeployment.SetName("dpf-dpudeployment")
-	dpuDeployment.SetNamespace(dpfOperatorSystemNamespace)
-	Expect(input.client.Get(ctx, client.ObjectKeyFromObject(dpuDeployment), dpuDeployment)).To(Succeed())
+	dpuDeployment.SetName(input.Deployment.Name)
+	dpuDeployment.SetNamespace(input.Deployment.Namespace)
+	Expect(input.ManagementClient.Get(ctx, client.ObjectKeyFromObject(dpuDeployment), dpuDeployment)).To(Succeed())
 
 	By("Getting the DPUServiceConfiguration for example service")
 	dpuServiceConfiguration := &dpuservicev1.DPUServiceConfiguration{}
-	dpuServiceConfiguration.SetName("dpudeployment-example-serviceconfiguration")
-	dpuServiceConfiguration.SetNamespace(dpfOperatorSystemNamespace)
-	Expect(input.client.Get(ctx, client.ObjectKeyFromObject(dpuServiceConfiguration), dpuServiceConfiguration)).To(Succeed())
+	dpuServiceConfiguration.SetName(input.ServiceConfiguration)
+	dpuServiceConfiguration.SetNamespace(input.Deployment.Namespace)
+	Expect(input.ManagementClient.Get(ctx, client.ObjectKeyFromObject(dpuServiceConfiguration), dpuServiceConfiguration)).To(Succeed())
 
 	By("Getting the ServiceID for example service from the DPUService")
-	serviceIDForExample := GetServiceIDForDPUDeploymentService(ctx, input.client, dpuDeployment, "example")
+	serviceIDForExample := GetServiceIDForDPUDeploymentService(ctx, input.ManagementClient, dpuDeployment, input.ServiceName)
 
 	By("Getting the mapping between DPUs and DPUNodes")
 	// Get all DPUs in the system
 	dpuList := &provisioningv1.DPUList{}
-	Expect(input.client.List(ctx, dpuList, client.InNamespace(dpfOperatorSystemNamespace))).To(Succeed())
+	Expect(input.ManagementClient.List(ctx, dpuList, client.InNamespace(input.Deployment.Namespace))).To(Succeed())
 
 	// Create a map from DPU name to DPUNode name
 	dpuToDPUNodeMap := make(map[string]string)
@@ -1161,17 +1187,17 @@ func ValidateDPUDeploymentDPUServiceDisruptiveUpgradeHold(ctx context.Context, i
 		dpuServiceConfiguration.Spec.ServiceConfiguration.ServiceDaemonSet.Labels = make(map[string]string)
 	}
 	dpuServiceConfiguration.Spec.ServiceConfiguration.ServiceDaemonSet.Labels["test-disruptive-upgrade-zt"] = "true"
-	Expect(input.client.Patch(ctx, dpuServiceConfiguration, client.MergeFrom(originalDPUServiceConfiguration))).To(Succeed())
+	Expect(input.ManagementClient.Patch(ctx, dpuServiceConfiguration, client.MergeFrom(originalDPUServiceConfiguration))).To(Succeed())
 
 	oldServiceIDForExample := serviceIDForExample
 	By("Waiting for the new DPUService revision and updating the ServiceID")
 	Eventually(func(g Gomega) {
 		updatedDPUServiceList := &dpuservicev1.DPUServiceList{}
-		g.Expect(input.client.List(ctx, updatedDPUServiceList,
+		g.Expect(input.ManagementClient.List(ctx, updatedDPUServiceList,
 			client.InNamespace(dpuDeployment.GetNamespace()),
 			client.MatchingLabels{
 				dpuservicev1.ParentDPUDeploymentNameLabel:            fmt.Sprintf("%s_%s", dpuDeployment.GetNamespace(), dpuDeployment.GetName()),
-				dpuservicev1.ServiceReferenceInDPUDeploymentLabelKey: "example",
+				dpuservicev1.ServiceReferenceInDPUDeploymentLabelKey: input.ServiceName,
 			})).To(Succeed())
 		g.Expect(updatedDPUServiceList.Items).ToNot(BeEmpty())
 		for _, svc := range updatedDPUServiceList.Items {
@@ -1189,7 +1215,7 @@ func ValidateDPUDeploymentDPUServiceDisruptiveUpgradeHold(ctx context.Context, i
 	Eventually(func(g Gomega) {
 		// Get all DPUNodeMaintenance objects
 		dpuNodeMaintenanceList := &provisioningv1.DPUNodeMaintenanceList{}
-		g.Expect(input.client.List(ctx, dpuNodeMaintenanceList, client.InNamespace(dpfOperatorSystemNamespace))).To(Succeed())
+		g.Expect(input.ManagementClient.List(ctx, dpuNodeMaintenanceList, client.InNamespace(input.Deployment.Namespace))).To(Succeed())
 
 		// Find the DPUNodeMaintenance with hold annotation set to "true"
 		for i, dpuNodeMaintenance := range dpuNodeMaintenanceList.Items {
@@ -1202,7 +1228,7 @@ func ValidateDPUDeploymentDPUServiceDisruptiveUpgradeHold(ctx context.Context, i
 				g.Expect(err).ToNot(HaveOccurred())
 
 				dpuNode := &provisioningv1.DPUNode{}
-				err = input.client.Get(ctx, client.ObjectKey{Name: dpuNodeMaintenance.Spec.DPUNodeName, Namespace: dpuNodeMaintenance.Namespace}, dpuNode)
+				err = input.ManagementClient.Get(ctx, client.ObjectKey{Name: dpuNodeMaintenance.Spec.DPUNodeName, Namespace: dpuNodeMaintenance.Namespace}, dpuNode)
 				if err == nil && labelSelectorForNodes.Matches(labels.Set(dpuNode.Labels)) {
 					dpuUnderNodeEffect = dpuNodeMaintenance.Spec.DPUNodeName
 					inProgressDPUNodeMaintenance = &dpuNodeMaintenanceList.Items[i]
@@ -1216,9 +1242,9 @@ func ValidateDPUDeploymentDPUServiceDisruptiveUpgradeHold(ctx context.Context, i
 	By("Verifying pods are NOT updated while hold annotation is true")
 	Consistently(func(g Gomega) {
 		podList := &corev1.PodList{}
-		g.Expect(dpuClusterClient[0].List(ctx, podList,
+		g.Expect(input.HostedClient.List(ctx, podList,
 			client.MatchingLabels{"svc.dpu.nvidia.com/service": oldServiceIDForExample},
-			client.InNamespace(dpfOperatorSystemNamespace))).To(Succeed())
+			client.InNamespace(input.Deployment.Namespace))).To(Succeed())
 
 		// Verify no pods have the new label yet (update hasn't started)
 		for _, pod := range podList.Items {
@@ -1228,7 +1254,7 @@ func ValidateDPUDeploymentDPUServiceDisruptiveUpgradeHold(ctx context.Context, i
 	}).WithTimeout(30 * time.Second).WithPolling(time.Second).Should(Succeed())
 
 	By("Simulating user action: setting hold annotation to false to allow update")
-	Eventually(releaseDPUNodeMaintenanceHold).WithArguments(ctx, input.client, inProgressDPUNodeMaintenance).WithTimeout(30 * time.Second).Should(Succeed())
+	Eventually(releaseDPUNodeMaintenanceHold).WithArguments(ctx, input.ManagementClient, inProgressDPUNodeMaintenance).WithTimeout(30 * time.Second).Should(Succeed())
 
 	By("Checking that the pod on the DPU belonging to the DPUNode under node effect is now updated")
 	var newPod *corev1.Pod
@@ -1238,9 +1264,9 @@ func ValidateDPUDeploymentDPUServiceDisruptiveUpgradeHold(ctx context.Context, i
 		allPods := make([]corev1.Pod, 0, 2)
 		for _, sid := range []string{oldServiceIDForExample, serviceIDForExample} {
 			podList := &corev1.PodList{}
-			g.Expect(dpuClusterClient[0].List(ctx, podList,
+			g.Expect(input.HostedClient.List(ctx, podList,
 				client.MatchingLabels{"svc.dpu.nvidia.com/service": sid},
-				client.InNamespace(dpfOperatorSystemNamespace))).To(Succeed())
+				client.InNamespace(input.Deployment.Namespace))).To(Succeed())
 			allPods = append(allPods, podList.Items...)
 		}
 		g.Expect(allPods).To(HaveLen(input.totalDPUs()))
@@ -1286,7 +1312,7 @@ func ValidateDPUDeploymentDPUServiceDisruptiveUpgradeHold(ctx context.Context, i
 	By("Verifying the new pod becomes ready on the DPUNode under node effect")
 	Eventually(func(g Gomega) {
 		gotPod := &corev1.Pod{}
-		g.Expect(dpuClusterClient[0].Get(ctx, client.ObjectKeyFromObject(newPod), gotPod)).To(Succeed())
+		g.Expect(input.HostedClient.Get(ctx, client.ObjectKeyFromObject(newPod), gotPod)).To(Succeed())
 
 		// Verify pod is ready
 		isPodReady := false
@@ -1302,7 +1328,7 @@ func ValidateDPUDeploymentDPUServiceDisruptiveUpgradeHold(ctx context.Context, i
 	By("Verifying the DPU(s) for the updated DPUNode become ready")
 	Eventually(func(g Gomega) {
 		dpus := &provisioningv1.DPUList{}
-		g.Expect(input.client.List(ctx, dpus, client.InNamespace(dpfOperatorSystemNamespace))).To(Succeed())
+		g.Expect(input.ManagementClient.List(ctx, dpus, client.InNamespace(input.Deployment.Namespace))).To(Succeed())
 
 		// Find the DPU(s) belonging to the DPUNode that was updated and verify they're ready
 		foundDPU := false
@@ -1321,7 +1347,7 @@ func ValidateDPUDeploymentDPUServiceDisruptiveUpgradeHold(ctx context.Context, i
 	var secondMaintenanceWithHold *provisioningv1.DPUNodeMaintenance
 	Eventually(func(g Gomega) {
 		dpuNodeMaintenanceList := &provisioningv1.DPUNodeMaintenanceList{}
-		g.Expect(input.client.List(ctx, dpuNodeMaintenanceList, client.InNamespace(dpfOperatorSystemNamespace))).To(Succeed())
+		g.Expect(input.ManagementClient.List(ctx, dpuNodeMaintenanceList, client.InNamespace(input.Deployment.Namespace))).To(Succeed())
 		// We expect only a single DPUNodeMaintenance left
 		g.Expect(dpuNodeMaintenanceList.Items).To(HaveLen(1))
 
@@ -1332,20 +1358,20 @@ func ValidateDPUDeploymentDPUServiceDisruptiveUpgradeHold(ctx context.Context, i
 	}).WithTimeout(5 * time.Minute).Should(Succeed())
 
 	By("Simulating user action: Setting hold annotation to false on the second DPUNode")
-	Eventually(releaseDPUNodeMaintenanceHold).WithArguments(ctx, input.client, secondMaintenanceWithHold).WithTimeout(30 * time.Second).Should(Succeed())
+	Eventually(releaseDPUNodeMaintenanceHold).WithArguments(ctx, input.ManagementClient, secondMaintenanceWithHold).WithTimeout(30 * time.Second).Should(Succeed())
 
 	By("Verifying that the DPUDeployment becomes ready")
 	Eventually(func(g Gomega) {
-		g.Expect(input.client.Get(ctx, client.ObjectKeyFromObject(dpuDeployment), dpuDeployment)).To(Succeed())
+		g.Expect(input.ManagementClient.Get(ctx, client.ObjectKeyFromObject(dpuDeployment), dpuDeployment)).To(Succeed())
 		g.Expect(conditions.IsTrue(dpuDeployment, conditions.TypeReady)).To(BeTrue())
 	}).WithTimeout(15 * time.Minute).Should(Succeed())
 
 	By("Verifying all pods are running the new configuration")
 	Eventually(func(g Gomega) {
 		podList := &corev1.PodList{}
-		g.Expect(dpuClusterClient[0].List(ctx, podList,
+		g.Expect(input.HostedClient.List(ctx, podList,
 			client.MatchingLabels{"svc.dpu.nvidia.com/service": serviceIDForExample},
-			client.InNamespace(dpfOperatorSystemNamespace))).To(Succeed())
+			client.InNamespace(input.Deployment.Namespace))).To(Succeed())
 		g.Expect(podList.Items).To(HaveLen(input.totalDPUs()))
 
 		// Verify all pods have the new label
@@ -1357,7 +1383,7 @@ func ValidateDPUDeploymentDPUServiceDisruptiveUpgradeHold(ctx context.Context, i
 	By("Verifying that all DPUs are ready")
 	Eventually(func(g Gomega) {
 		dpus := &provisioningv1.DPUList{}
-		g.Expect(input.client.List(ctx, dpus, client.InNamespace(dpfOperatorSystemNamespace))).To(Succeed())
+		g.Expect(input.ManagementClient.List(ctx, dpus, client.InNamespace(input.Deployment.Namespace))).To(Succeed())
 
 		readyDPUs := 0
 		for _, dpu := range dpus.Items {
@@ -1377,8 +1403,8 @@ func ValidateDPUDeploymentDPUServiceDisruptiveUpgradeHold(ctx context.Context, i
 // CrashLoopBackOff). It validates that only one host node is drained, the DPU is stuck in Node Effect Removal
 // for 1 minute, and that reverting to the original configuration recovers the DPU. The other DPU should not be
 // drained at any point.
-func ValidateDPUDeploymentDPUServiceDisruptiveUpgradeBadConfigurationAndBack(ctx context.Context, input *systemTestInput) {
-	if input.numberOfDPUNodes != 2 {
+func ValidateDPUDeploymentDPUServiceDisruptiveUpgradeBadConfigurationAndBack(ctx context.Context, input DisruptiveUpgradeInput) {
+	if input.NumberOfDPUNodes != 2 {
 		// Test assumes that there are exactly 2 host nodes to match the DPU cluster
 		Skip("Skip test as there are not exactly 2 nodes")
 	}
@@ -1386,26 +1412,26 @@ func ValidateDPUDeploymentDPUServiceDisruptiveUpgradeBadConfigurationAndBack(ctx
 	By("Getting the existing DPUDeployment")
 	// Get the DPUDeployment created in ValidateDPUDeploymentFullCreation
 	dpuDeployment := &dpuservicev1.DPUDeployment{}
-	dpuDeployment.SetName("dpf-dpudeployment")
-	dpuDeployment.SetNamespace(dpfOperatorSystemNamespace)
-	Expect(input.client.Get(ctx, client.ObjectKeyFromObject(dpuDeployment), dpuDeployment)).To(Succeed())
+	dpuDeployment.SetName(input.Deployment.Name)
+	dpuDeployment.SetNamespace(input.Deployment.Namespace)
+	Expect(input.ManagementClient.Get(ctx, client.ObjectKeyFromObject(dpuDeployment), dpuDeployment)).To(Succeed())
 
 	By("Getting the DPUServiceConfiguration for example service")
 	dpuServiceConfiguration := &dpuservicev1.DPUServiceConfiguration{}
-	dpuServiceConfiguration.SetName("dpudeployment-example-serviceconfiguration")
-	dpuServiceConfiguration.SetNamespace(dpfOperatorSystemNamespace)
-	Expect(input.client.Get(ctx, client.ObjectKeyFromObject(dpuServiceConfiguration), dpuServiceConfiguration)).To(Succeed())
+	dpuServiceConfiguration.SetName(input.ServiceConfiguration)
+	dpuServiceConfiguration.SetNamespace(input.Deployment.Namespace)
+	Expect(input.ManagementClient.Get(ctx, client.ObjectKeyFromObject(dpuServiceConfiguration), dpuServiceConfiguration)).To(Succeed())
 
 	By("Getting the ServiceID for example service from the DPUService")
-	serviceIDForExample := GetServiceIDForDPUDeploymentService(ctx, input.client, dpuDeployment, "example")
+	serviceIDForExample := GetServiceIDForDPUDeploymentService(ctx, input.ManagementClient, dpuDeployment, input.ServiceName)
 
 	By("Getting initial pods for example service in DPU cluster")
 	var initialPods []corev1.Pod
 	Eventually(func(g Gomega) {
 		podList := &corev1.PodList{}
-		g.Expect(dpuClusterClient[0].List(ctx, podList,
+		g.Expect(input.HostedClient.List(ctx, podList,
 			client.MatchingLabels{"svc.dpu.nvidia.com/service": serviceIDForExample},
-			client.InNamespace(dpfOperatorSystemNamespace))).To(Succeed())
+			client.InNamespace(input.Deployment.Namespace))).To(Succeed())
 		g.Expect(podList.Items).To(HaveLen(input.totalDPUs()))
 		initialPods = podList.Items
 	}).WithTimeout(30 * time.Second).Should(Succeed())
@@ -1413,7 +1439,7 @@ func ValidateDPUDeploymentDPUServiceDisruptiveUpgradeBadConfigurationAndBack(ctx
 	By("Getting the mapping between host nodes and pods running on the DPU cluster on a DPU that is part of that node")
 	// Get all nodes in the DPU cluster
 	dpuClusterNodes := &corev1.NodeList{}
-	Expect(dpuClusterClient[0].List(ctx, dpuClusterNodes)).To(Succeed())
+	Expect(input.HostedClient.List(ctx, dpuClusterNodes)).To(Succeed())
 
 	// Create a map from DPU cluster node name to host node name using the DPUNodeNameLabel label
 	dpuClusterNodeToHostNodeMap := make(map[string]string)
@@ -1432,24 +1458,24 @@ func ValidateDPUDeploymentDPUServiceDisruptiveUpgradeBadConfigurationAndBack(ctx
 		}
 		hostNodeToPodMap[hostNodeName] = pod
 	}
-	Expect(hostNodeToPodMap).To(HaveLen(input.numberOfDPUNodes), "Expected to find a pod on the DPU for each host node")
+	Expect(hostNodeToPodMap).To(HaveLen(input.NumberOfDPUNodes), "Expected to find a pod on the DPU for each host node")
 
 	By("Modifying the DPUServiceConfiguration with a bad image to trigger a failing disruptive upgrade")
 	originalDPUServiceConfiguration := dpuServiceConfiguration.DeepCopy()
 	dpuServiceConfiguration.Spec.ServiceConfiguration.HelmChart.Values = &machineryruntime.RawExtension{
 		Raw: []byte(`{"image": {"repository": "invalid-image-does-not-exist", "tag": "invalid-tag-for-testing"}}`),
 	}
-	Expect(input.client.Patch(ctx, dpuServiceConfiguration, client.MergeFrom(originalDPUServiceConfiguration))).To(Succeed())
+	Expect(input.ManagementClient.Patch(ctx, dpuServiceConfiguration, client.MergeFrom(originalDPUServiceConfiguration))).To(Succeed())
 
 	oldServiceIDForExample := serviceIDForExample
 	By("Waiting for the new DPUService revision with the bad image and updating the ServiceID")
 	Eventually(func(g Gomega) {
 		dpuServiceList := &dpuservicev1.DPUServiceList{}
-		g.Expect(input.client.List(ctx, dpuServiceList,
+		g.Expect(input.ManagementClient.List(ctx, dpuServiceList,
 			client.InNamespace(dpuDeployment.GetNamespace()),
 			client.MatchingLabels{
 				dpuservicev1.ParentDPUDeploymentNameLabel:            fmt.Sprintf("%s_%s", dpuDeployment.GetNamespace(), dpuDeployment.GetName()),
-				dpuservicev1.ServiceReferenceInDPUDeploymentLabelKey: "example",
+				dpuservicev1.ServiceReferenceInDPUDeploymentLabelKey: input.ServiceName,
 			})).To(Succeed())
 		g.Expect(dpuServiceList.Items).ToNot(BeEmpty())
 		for _, svc := range dpuServiceList.Items {
@@ -1464,7 +1490,7 @@ func ValidateDPUDeploymentDPUServiceDisruptiveUpgradeBadConfigurationAndBack(ctx
 	By("Checking that one of the nodes is drained")
 	var drainedHostNode *corev1.Node
 	Eventually(func(g Gomega) {
-		drainedHostNode = verifySingleNodeDrained(g, ctx, input.client, dpuDeployment)
+		drainedHostNode = verifySingleNodeDrained(g, ctx, input.ManagementClient, dpuDeployment)
 	}).WithTimeout(5 * time.Minute).Should(Succeed())
 
 	parentLabel := fmt.Sprintf("%s_%s", dpuDeployment.Namespace, dpuDeployment.Name)
@@ -1473,14 +1499,14 @@ func ValidateDPUDeploymentDPUServiceDisruptiveUpgradeBadConfigurationAndBack(ctx
 	// requestor is not removed from the DPUNodeMaintenance, the drained node remains drained, and no other node is drained.
 	checkStuckState := func(g Gomega) {
 		// Verify that the DPU for the node that is drained is in Node Effect Removal state
-		verifyDPUInNodeEffectRemoval(g, ctx, input.client, drainedHostNode.Name)
+		verifyDPUInNodeEffectRemoval(g, ctx, input.ManagementClient, input.Deployment.Namespace, drainedHostNode.Name)
 
 		// Verify that the pod from the new service is deployed and not ready.
 		// Capture the new pod's DPUService name label at the same time for the requestor check below.
 		podList := &corev1.PodList{}
-		g.Expect(dpuClusterClient[0].List(ctx, podList,
+		g.Expect(input.HostedClient.List(ctx, podList,
 			client.MatchingLabels{"svc.dpu.nvidia.com/service": serviceIDForExample},
-			client.InNamespace(dpfOperatorSystemNamespace))).To(Succeed())
+			client.InNamespace(input.Deployment.Namespace))).To(Succeed())
 		foundNewPod := false
 		for _, pod := range podList.Items {
 			podHostNodeName := dpuClusterNodeToHostNodeMap[pod.Spec.NodeName]
@@ -1504,11 +1530,11 @@ func ValidateDPUDeploymentDPUServiceDisruptiveUpgradeBadConfigurationAndBack(ctx
 
 		// Identify the new DPUService by its service ID.
 		dpuServiceList := &dpuservicev1.DPUServiceList{}
-		g.Expect(input.client.List(ctx, dpuServiceList,
-			client.InNamespace(dpfOperatorSystemNamespace),
+		g.Expect(input.ManagementClient.List(ctx, dpuServiceList,
+			client.InNamespace(input.Deployment.Namespace),
 			client.MatchingLabels{
 				dpuservicev1.ParentDPUDeploymentNameLabel:            parentLabel,
-				dpuservicev1.ServiceReferenceInDPUDeploymentLabelKey: "example",
+				dpuservicev1.ServiceReferenceInDPUDeploymentLabelKey: input.ServiceName,
 			})).To(Succeed())
 		var newDPUServiceName string
 		for _, dpuService := range dpuServiceList.Items {
@@ -1524,10 +1550,10 @@ func ValidateDPUDeploymentDPUServiceDisruptiveUpgradeBadConfigurationAndBack(ctx
 		expectedRequestor := fmt.Sprintf("%s_%s_%s", dpuDeployment.Namespace, dpuDeployment.Name, newDPUServiceName)
 
 		// Verify that the DPUNodeMaintenance has the expected requestor
-		verifyDPUNodeMaintenanceHasRequestor(g, ctx, input.client, drainedHostNode.Name, expectedRequestor)
+		verifyDPUNodeMaintenanceHasRequestor(g, ctx, input.ManagementClient, input.Deployment.Namespace, drainedHostNode.Name, expectedRequestor)
 
 		// Verify that drainedHostNode remains drained and is the only drained node.
-		g.Expect(verifySingleNodeDrained(g, ctx, input.client, dpuDeployment).Name).To(Equal(drainedHostNode.Name),
+		g.Expect(verifySingleNodeDrained(g, ctx, input.ManagementClient, dpuDeployment).Name).To(Equal(drainedHostNode.Name),
 			"The same node should remain drained")
 	}
 
@@ -1541,9 +1567,9 @@ func ValidateDPUDeploymentDPUServiceDisruptiveUpgradeBadConfigurationAndBack(ctx
 	allPods := make([]corev1.Pod, 0, 2)
 	for _, sid := range []string{oldServiceIDForExample, serviceIDForExample} {
 		podList := &corev1.PodList{}
-		Expect(dpuClusterClient[0].List(ctx, podList,
+		Expect(input.HostedClient.List(ctx, podList,
 			client.MatchingLabels{"svc.dpu.nvidia.com/service": sid},
-			client.InNamespace(dpfOperatorSystemNamespace))).To(Succeed())
+			client.InNamespace(input.Deployment.Namespace))).To(Succeed())
 		allPods = append(allPods, podList.Items...)
 	}
 	Expect(allPods).To(HaveLen(input.totalDPUs()), "Expected to find a pod in each DPU")
@@ -1563,31 +1589,31 @@ func ValidateDPUDeploymentDPUServiceDisruptiveUpgradeBadConfigurationAndBack(ctx
 
 	By("Reverting the DPUServiceConfiguration to the original to fix the bad image")
 	Eventually(func(g Gomega) {
-		g.Expect(input.client.Get(ctx, client.ObjectKeyFromObject(dpuServiceConfiguration), dpuServiceConfiguration)).To(Succeed())
+		g.Expect(input.ManagementClient.Get(ctx, client.ObjectKeyFromObject(dpuServiceConfiguration), dpuServiceConfiguration)).To(Succeed())
 		resetConfig := dpuServiceConfiguration.DeepCopy()
 		resetConfig.Spec = originalDPUServiceConfiguration.Spec
-		g.Expect(input.client.Patch(ctx, resetConfig, client.MergeFrom(dpuServiceConfiguration))).To(Succeed())
+		g.Expect(input.ManagementClient.Patch(ctx, resetConfig, client.MergeFrom(dpuServiceConfiguration))).To(Succeed())
 	}).WithTimeout(30 * time.Second).Should(Succeed())
 
 	By("Verifying that the drained node gets its drain removed")
 	Eventually(func(g Gomega) {
-		verifyNodeDrainRemoved(g, ctx, input.client, drainedHostNode)
+		verifyNodeDrainRemoved(g, ctx, input.ManagementClient, drainedHostNode)
 	}).WithTimeout(15 * time.Minute).Should(Succeed())
 
 	By("Verifying that the DPUDeployment becomes ready")
 	Eventually(func(g Gomega) {
-		g.Expect(input.client.Get(ctx, client.ObjectKeyFromObject(dpuDeployment), dpuDeployment)).To(Succeed())
+		g.Expect(input.ManagementClient.Get(ctx, client.ObjectKeyFromObject(dpuDeployment), dpuDeployment)).To(Succeed())
 		g.Expect(conditions.IsTrue(dpuDeployment, conditions.TypeReady)).To(BeTrue())
 	}).WithTimeout(15 * time.Minute).Should(Succeed())
 
 	By("Getting the ServiceID for the reverted DPUService")
 	Eventually(func(g Gomega) {
 		dpuServiceList := &dpuservicev1.DPUServiceList{}
-		g.Expect(input.client.List(ctx, dpuServiceList,
+		g.Expect(input.ManagementClient.List(ctx, dpuServiceList,
 			client.InNamespace(dpuDeployment.GetNamespace()),
 			client.MatchingLabels{
 				dpuservicev1.ParentDPUDeploymentNameLabel:            fmt.Sprintf("%s_%s", dpuDeployment.GetNamespace(), dpuDeployment.GetName()),
-				dpuservicev1.ServiceReferenceInDPUDeploymentLabelKey: "example",
+				dpuservicev1.ServiceReferenceInDPUDeploymentLabelKey: input.ServiceName,
 			})).To(Succeed())
 		g.Expect(dpuServiceList.Items).To(HaveLen(1))
 		g.Expect(dpuServiceList.Items[0].Status.ServiceID).ToNot(BeEmpty())
@@ -1598,9 +1624,9 @@ func ValidateDPUDeploymentDPUServiceDisruptiveUpgradeBadConfigurationAndBack(ctx
 	By("Verifying that the new pod on the DPU of the drained host has the new pod and is ready and that the other DPU has its pod remain intact")
 	Eventually(func(g Gomega) {
 		recoveredPodList := &corev1.PodList{}
-		g.Expect(dpuClusterClient[0].List(ctx, recoveredPodList,
+		g.Expect(input.HostedClient.List(ctx, recoveredPodList,
 			client.MatchingLabels{"svc.dpu.nvidia.com/service": serviceIDForExample},
-			client.InNamespace(dpfOperatorSystemNamespace))).To(Succeed())
+			client.InNamespace(input.Deployment.Namespace))).To(Succeed())
 		g.Expect(recoveredPodList.Items).To(HaveLen(input.totalDPUs()), "Expected to find a pod in each DPU")
 		foundNewReadyPod := false
 		foundIntactPod := false
@@ -1633,33 +1659,32 @@ func ValidateDPUDeploymentDPUServiceDisruptiveUpgradeBadConfigurationAndBack(ctx
 
 // ValidateDPUDeploymentInClusterDPUServiceDisruptiveUpgrade validates that DPUDeployment disruptive upgrade flow for
 // in-cluster DPUServices works as expected
-func ValidateDPUDeploymentInClusterDPUServiceDisruptiveUpgrade(ctx context.Context, input *systemTestInput) {
-	skipInOCPReuse("example-in-cluster is not created; hello-world nginx cannot run under restricted-v2")
-	if input.numberOfDPUNodes != 2 {
+func ValidateDPUDeploymentInClusterDPUServiceDisruptiveUpgrade(ctx context.Context, input DisruptiveUpgradeInput) {
+	if input.NumberOfDPUNodes != 2 {
 		// Test assumes that there are exactly 2 host nodes to match the DPU cluster
 		Skip("Skip test as there are not exactly 2 nodes")
 	}
 
 	By("Getting the existing DPUDeployment")
 	dpuDeployment := &dpuservicev1.DPUDeployment{}
-	dpuDeployment.SetName("dpf-dpudeployment")
-	dpuDeployment.SetNamespace(dpfOperatorSystemNamespace)
-	Expect(input.client.Get(ctx, client.ObjectKeyFromObject(dpuDeployment), dpuDeployment)).To(Succeed())
+	dpuDeployment.SetName(input.Deployment.Name)
+	dpuDeployment.SetNamespace(input.Deployment.Namespace)
+	Expect(input.ManagementClient.Get(ctx, client.ObjectKeyFromObject(dpuDeployment), dpuDeployment)).To(Succeed())
 
 	parentLabel := fmt.Sprintf("%s_%s", dpuDeployment.Namespace, dpuDeployment.Name)
 
 	By("Getting the dpuServiceConfiguration for in-cluster service")
 	dpuServiceConfiguration := &dpuservicev1.DPUServiceConfiguration{}
-	dpuServiceConfiguration.SetName("dpudeployment-example-in-cluster-serviceconfiguration")
-	dpuServiceConfiguration.SetNamespace(dpfOperatorSystemNamespace)
-	Expect(input.client.Get(ctx, client.ObjectKeyFromObject(dpuServiceConfiguration), dpuServiceConfiguration)).To(Succeed())
+	dpuServiceConfiguration.SetName(input.ServiceConfiguration)
+	dpuServiceConfiguration.SetNamespace(input.Deployment.Namespace)
+	Expect(input.ManagementClient.Get(ctx, client.ObjectKeyFromObject(dpuServiceConfiguration), dpuServiceConfiguration)).To(Succeed())
 
 	dpuDeploymentKey := client.ObjectKeyFromObject(dpuDeployment)
-	expectedVersionKey := fmt.Sprintf("%s-%s", "svc.dpu.nvidia.com/dpuservice-in-cluster-version", digest.Short(digest.FromObjects(dpuDeploymentKey, "example-in-cluster"), 10))
+	expectedVersionKey := fmt.Sprintf("%s-%s", "svc.dpu.nvidia.com/dpuservice-in-cluster-version", digest.Short(digest.FromObjects(dpuDeploymentKey, input.ServiceName), 10))
 
 	By("Getting the in-cluster DPUService")
 	dpuServiceList := &dpuservicev1.DPUServiceList{}
-	Expect(input.client.List(ctx, dpuServiceList,
+	Expect(input.ManagementClient.List(ctx, dpuServiceList,
 		client.InNamespace(dpuDeployment.Namespace),
 		client.MatchingLabels{dpuservicev1.ParentDPUDeploymentNameLabel: parentLabel},
 	)).To(Succeed())
@@ -1670,12 +1695,12 @@ func ValidateDPUDeploymentInClusterDPUServiceDisruptiveUpgrade(ctx context.Conte
 	originalInClusterService := inClusterServices[0].DeepCopy()
 
 	By("Getting the target nodes")
-	nodesInfo := getTargetNodesAndDPUNodeNames(ctx, input.client, dpuDeployment)
+	nodesInfo := getTargetNodesAndDPUNodeNames(ctx, input.ManagementClient, dpuDeployment)
 
 	By("Verifying that the in-cluster service is deployed")
 	Eventually(func(g Gomega) {
 		allNodes := &corev1.NodeList{}
-		g.Expect(input.client.List(ctx, allNodes)).To(Succeed())
+		g.Expect(input.ManagementClient.List(ctx, allNodes)).To(Succeed())
 
 		nodesWithLabel := make(map[string]struct{})
 		for _, node := range allNodes.Items {
@@ -1692,10 +1717,10 @@ func ValidateDPUDeploymentInClusterDPUServiceDisruptiveUpgrade(ctx context.Conte
 	}).WithTimeout(15 * time.Minute).WithPolling(1 * time.Second).Should(Succeed())
 
 	By("Capturing old pod UIDs before update")
-	oldPodUIDs := captureOldPodUIDs(ctx, input.client, dpuDeployment.Namespace, originalInClusterService.Name)
+	oldPodUIDs := captureOldPodUIDs(ctx, input.ManagementClient, dpuDeployment.Namespace, originalInClusterService.Name)
 
 	By("Capturing initial NodeEffect condition times from DPUs before update")
-	initialNodeEffectStates := captureInitialNodeEffectStates(ctx, input.client, nodesInfo.dpuNodeNames)
+	initialNodeEffectStates := captureInitialNodeEffectStates(ctx, input.ManagementClient, input.Deployment.Namespace, nodesInfo.dpuNodeNames)
 
 	By("Updating the dpuServiceConfiguration by adding an extra label to trigger disruptive upgrade")
 	originalDPUServiceConfiguration := dpuServiceConfiguration.DeepCopy()
@@ -1706,28 +1731,28 @@ func ValidateDPUDeploymentInClusterDPUServiceDisruptiveUpgrade(ctx context.Conte
 		dpuServiceConfiguration.Spec.ServiceConfiguration.ServiceDaemonSet.Labels = make(map[string]string)
 	}
 	dpuServiceConfiguration.Spec.ServiceConfiguration.ServiceDaemonSet.Labels["test-disruptive-upgrade"] = "true"
-	Expect(input.client.Patch(ctx, dpuServiceConfiguration, client.MergeFrom(originalDPUServiceConfiguration))).To(Succeed())
+	Expect(input.ManagementClient.Patch(ctx, dpuServiceConfiguration, client.MergeFrom(originalDPUServiceConfiguration))).To(Succeed())
 
 	By("Verifying that a new DPUService is created")
-	newInClusterService := waitForNewInClusterDPUService(ctx, input.client, dpuDeployment.Namespace, parentLabel, originalInClusterService.Name)
+	newInClusterService := waitForNewInClusterDPUService(ctx, input.ManagementClient, dpuDeployment.Namespace, parentLabel, originalInClusterService.Name)
 
 	By("Verifying that all target DPUs went through dpuNodeMaintenance (NodeEffectReady completed and NodeEffectRemoved)")
-	verifyDPUsCompletedMaintenance(ctx, input.client, nodesInfo.dpuNodeNames, initialNodeEffectStates)
+	verifyDPUsCompletedMaintenance(ctx, input.ManagementClient, input.Deployment.Namespace, nodesInfo.dpuNodeNames, initialNodeEffectStates)
 
 	By("Verifying that pods were recreated")
-	verifyPodsRecreated(ctx, input.client, dpuDeployment.Namespace, newInClusterService.Name, oldPodUIDs)
+	verifyPodsRecreated(ctx, input.ManagementClient, dpuDeployment.Namespace, newInClusterService.Name, oldPodUIDs)
 
 	By("Verifying that the DPUDeployment becomes ready")
 	Eventually(func(g Gomega) {
-		g.Expect(input.client.Get(ctx, client.ObjectKeyFromObject(dpuDeployment), dpuDeployment)).To(Succeed())
+		g.Expect(input.ManagementClient.Get(ctx, client.ObjectKeyFromObject(dpuDeployment), dpuDeployment)).To(Succeed())
 		g.Expect(conditions.IsTrue(dpuDeployment, conditions.TypeReady)).To(BeTrue())
 	}).WithTimeout(15 * time.Minute).Should(Succeed())
 }
 
 // ValidateDPUDeploymentDPUServiceChainDisruptiveUpgradeDrain validates that DPUDeployment disruptive upgrade flow for
 // DPUServiceChain works as expected with drain node effect which is the recommendation for Host Trusted
-func ValidateDPUDeploymentDPUServiceChainDisruptiveUpgradeDrain(ctx context.Context, input *systemTestInput) {
-	if input.numberOfDPUNodes != 2 {
+func ValidateDPUDeploymentDPUServiceChainDisruptiveUpgradeDrain(ctx context.Context, input DisruptiveUpgradeInput) {
+	if input.NumberOfDPUNodes != 2 {
 		// Test assumes that there are exactly 2 host nodes to match the DPU cluster
 		Skip("Skip test as there are not exactly 2 nodes")
 	}
@@ -1735,16 +1760,16 @@ func ValidateDPUDeploymentDPUServiceChainDisruptiveUpgradeDrain(ctx context.Cont
 	By("Getting the existing DPUDeployment")
 	// Get the DPUDeployment created in ValidateDPUDeploymentFullCreation
 	dpuDeployment := &dpuservicev1.DPUDeployment{}
-	dpuDeployment.SetName("dpf-dpudeployment")
-	dpuDeployment.SetNamespace(dpfOperatorSystemNamespace)
-	Expect(input.client.Get(ctx, client.ObjectKeyFromObject(dpuDeployment), dpuDeployment)).To(Succeed())
+	dpuDeployment.SetName(input.Deployment.Name)
+	dpuDeployment.SetNamespace(input.Deployment.Namespace)
+	Expect(input.ManagementClient.Get(ctx, client.ObjectKeyFromObject(dpuDeployment), dpuDeployment)).To(Succeed())
 
 	By("Getting initial ServiceChains in DPU cluster")
 	var initialServiceChains []dpuservicev1.ServiceChain
 	Eventually(func(g Gomega) {
 		serviceChainList := &dpuservicev1.ServiceChainList{}
-		g.Expect(dpuClusterClient[0].List(ctx, serviceChainList,
-			client.InNamespace(dpfOperatorSystemNamespace))).To(Succeed())
+		g.Expect(input.HostedClient.List(ctx, serviceChainList,
+			client.InNamespace(input.Deployment.Namespace))).To(Succeed())
 		g.Expect(serviceChainList.Items).To(HaveLen(input.totalDPUs()))
 		initialServiceChains = serviceChainList.Items
 	}).WithTimeout(30 * time.Second).Should(Succeed())
@@ -1752,11 +1777,11 @@ func ValidateDPUDeploymentDPUServiceChainDisruptiveUpgradeDrain(ctx context.Cont
 	By("Getting the mapping between host nodes and ServiceChains existing in the DPU cluster on a DPU that is part of that node")
 	// Get all DPUs in the system
 	dpuList := &provisioningv1.DPUList{}
-	Expect(input.client.List(ctx, dpuList, client.InNamespace(dpfOperatorSystemNamespace))).To(Succeed())
+	Expect(input.ManagementClient.List(ctx, dpuList, client.InNamespace(input.Deployment.Namespace))).To(Succeed())
 
 	// Get all DPUNodes in the system
 	dpuNodeList := &provisioningv1.DPUNodeList{}
-	Expect(input.client.List(ctx, dpuNodeList, client.InNamespace(dpfOperatorSystemNamespace))).To(Succeed())
+	Expect(input.ManagementClient.List(ctx, dpuNodeList, client.InNamespace(input.Deployment.Namespace))).To(Succeed())
 
 	// Create a map from DPUNode name to host node name (via KubeNodeRef)
 	dpuNodeToHostNodeMap := make(map[string]string)
@@ -1787,26 +1812,26 @@ func ValidateDPUDeploymentDPUServiceChainDisruptiveUpgradeDrain(ctx context.Cont
 		}
 		hostNodeToServiceChainMap[hostNodeName] = serviceChain
 	}
-	Expect(hostNodeToServiceChainMap).To(HaveLen(input.numberOfDPUNodes), "Expected to find a ServiceChain for each host node")
+	Expect(hostNodeToServiceChainMap).To(HaveLen(input.NumberOfDPUNodes), "Expected to find a ServiceChain for each host node")
 
 	By("Modifying the DPUDeployment ServiceChains by changing ServiceMTU")
 	originalDPUDeployment := dpuDeployment.DeepCopy()
 	// Change the ServiceMTU to trigger a disruptive upgrade
 	dpuDeployment.Spec.ServiceChains.Switches[0].ServiceMTU = ptr.To(testMTUValue)
-	Expect(input.client.Patch(ctx, dpuDeployment, client.MergeFrom(originalDPUDeployment))).To(Succeed())
+	Expect(input.ManagementClient.Patch(ctx, dpuDeployment, client.MergeFrom(originalDPUDeployment))).To(Succeed())
 
 	By("Checking that one of the nodes is drained")
 	var drainedHostNode *corev1.Node
 	Eventually(func(g Gomega) {
-		drainedHostNode = verifySingleNodeDrained(g, ctx, input.client, dpuDeployment)
+		drainedHostNode = verifySingleNodeDrained(g, ctx, input.ManagementClient, dpuDeployment)
 	}).WithTimeout(5 * time.Minute).Should(Succeed())
 
 	By("Checking that the ServiceChain on the DPU correlated with the drained host node is updated while the others remain unchanged")
 	var newServiceChain *dpuservicev1.ServiceChain
 	Eventually(func(g Gomega) {
 		serviceChainList := &dpuservicev1.ServiceChainList{}
-		g.Expect(dpuClusterClient[0].List(ctx, serviceChainList,
-			client.InNamespace(dpfOperatorSystemNamespace))).To(Succeed())
+		g.Expect(input.HostedClient.List(ctx, serviceChainList,
+			client.InNamespace(input.Deployment.Namespace))).To(Succeed())
 
 		// Verify that we have service chains on both nodes
 		g.Expect(serviceChainList.Items).To(HaveLen(input.totalDPUs()))
@@ -1858,14 +1883,14 @@ func ValidateDPUDeploymentDPUServiceChainDisruptiveUpgradeDrain(ctx context.Cont
 	Eventually(func(g Gomega) {
 		// Get the ServiceChain to understand if it's ready or not
 		gotServiceChain := &dpuservicev1.ServiceChain{}
-		g.Expect(dpuClusterClient[0].Get(ctx, client.ObjectKeyFromObject(newServiceChain), gotServiceChain)).To(Succeed())
+		g.Expect(input.HostedClient.Get(ctx, client.ObjectKeyFromObject(newServiceChain), gotServiceChain)).To(Succeed())
 
 		// Determine whether ServiceChain is ready
 		isServiceChainReady := conditions.IsTrue(gotServiceChain, conditions.TypeReady)
 
 		// Get the node to understand if it's tainted or not
 		node := &corev1.Node{}
-		g.Expect(input.client.Get(ctx, client.ObjectKey{Name: drainedHostNode.Name}, node)).To(Succeed())
+		g.Expect(input.ManagementClient.Get(ctx, client.ObjectKey{Name: drainedHostNode.Name}, node)).To(Succeed())
 
 		// Determine whether node is drained
 		isNodeDrained := false
@@ -1889,15 +1914,15 @@ func ValidateDPUDeploymentDPUServiceChainDisruptiveUpgradeDrain(ctx context.Cont
 
 	By("Verifying that the DPUDeployment becomes ready")
 	Eventually(func(g Gomega) {
-		g.Expect(input.client.Get(ctx, client.ObjectKeyFromObject(dpuDeployment), dpuDeployment)).To(Succeed())
+		g.Expect(input.ManagementClient.Get(ctx, client.ObjectKeyFromObject(dpuDeployment), dpuDeployment)).To(Succeed())
 		g.Expect(conditions.IsTrue(dpuDeployment, conditions.TypeReady)).To(BeTrue())
 	}).WithTimeout(15 * time.Minute).Should(Succeed())
 
 	By("Verifying all ServiceChains are running the new configuration")
 	Eventually(func(g Gomega) {
 		serviceChainList := &dpuservicev1.ServiceChainList{}
-		g.Expect(dpuClusterClient[0].List(ctx, serviceChainList,
-			client.InNamespace(dpfOperatorSystemNamespace))).To(Succeed())
+		g.Expect(input.HostedClient.List(ctx, serviceChainList,
+			client.InNamespace(input.Deployment.Namespace))).To(Succeed())
 		g.Expect(serviceChainList.Items).To(HaveLen(input.totalDPUs()))
 
 		// Verify all ServiceChains have the new MTU
@@ -2181,7 +2206,7 @@ func ValidateDPUDeploymentDPUServiceChainDisruptiveUpgradeBadConfigurationAndBac
 	// the requestor is not removed from the DPUNodeMaintenance, the drained node remains drained, and no other node is drained.
 	checkStuckState := func(g Gomega) {
 		// Verify that the DPU for the node that is drained is in Node Effect Removal state
-		verifyDPUInNodeEffectRemoval(g, ctx, input.client, drainedHostNode.Name)
+		verifyDPUInNodeEffectRemoval(g, ctx, input.client, dpfOperatorSystemNamespace, drainedHostNode.Name)
 
 		// Verify that the new ServiceChain on the DPU correlated with the drained host node is not ready.
 		serviceChainList := &dpuservicev1.ServiceChainList{}
@@ -2234,7 +2259,7 @@ func ValidateDPUDeploymentDPUServiceChainDisruptiveUpgradeBadConfigurationAndBac
 		expectedRequestor := fmt.Sprintf("%s_%s_%s", dpuDeployment.Namespace, dpuDeployment.Name, newDPUServiceChainName)
 
 		// Verify that the DPUNodeMaintenance has the expected requestor
-		verifyDPUNodeMaintenanceHasRequestor(g, ctx, input.client, drainedHostNode.Name, expectedRequestor)
+		verifyDPUNodeMaintenanceHasRequestor(g, ctx, input.client, dpfOperatorSystemNamespace, drainedHostNode.Name, expectedRequestor)
 
 		// Verify that drainedHostNode remains drained and is the only drained node.
 		g.Expect(verifySingleNodeDrained(g, ctx, input.client, dpuDeployment).Name).To(Equal(drainedHostNode.Name),
@@ -2550,9 +2575,9 @@ func verifyNodeDrainRemoved(g Gomega, ctx context.Context, c client.Client, node
 
 // verifyDPUInNodeEffectRemoval asserts that the DPU associated with drainedHostNodeName is in the
 // DPUNodeEffectRemoval phase.
-func verifyDPUInNodeEffectRemoval(g Gomega, ctx context.Context, c client.Client, drainedHostNodeName string) {
+func verifyDPUInNodeEffectRemoval(g Gomega, ctx context.Context, c client.Client, namespace string, drainedHostNodeName string) {
 	dpus := &provisioningv1.DPUList{}
-	g.Expect(c.List(ctx, dpus, client.InNamespace(dpfOperatorSystemNamespace))).To(Succeed())
+	g.Expect(c.List(ctx, dpus, client.InNamespace(namespace))).To(Succeed())
 
 	for _, dpu := range dpus.Items {
 		if dpu.Spec.DPUNodeName == drainedHostNodeName {
@@ -2564,9 +2589,9 @@ func verifyDPUInNodeEffectRemoval(g Gomega, ctx context.Context, c client.Client
 
 // verifyDPUNodeMaintenanceHasRequestor verifies that a DPUNodeMaintenance exists for the given node, that it
 // contains the expected requestor, and that it is currently active (ConditionNodeEffectApplied is True).
-func verifyDPUNodeMaintenanceHasRequestor(g Gomega, ctx context.Context, c client.Client, drainedHostNodeName, expectedRequestor string) {
+func verifyDPUNodeMaintenanceHasRequestor(g Gomega, ctx context.Context, c client.Client, namespace string, drainedHostNodeName, expectedRequestor string) {
 	dpuNodeMaintenanceList := &provisioningv1.DPUNodeMaintenanceList{}
-	g.Expect(c.List(ctx, dpuNodeMaintenanceList, client.InNamespace(dpfOperatorSystemNamespace))).To(Succeed())
+	g.Expect(c.List(ctx, dpuNodeMaintenanceList, client.InNamespace(namespace))).To(Succeed())
 	foundDPUNodeMaintenance := false
 	for i := range dpuNodeMaintenanceList.Items {
 		dpuNodeMaintenance := &dpuNodeMaintenanceList.Items[i]
@@ -2803,10 +2828,10 @@ func captureOldPodUIDs(ctx context.Context, c client.Client, namespace string, s
 }
 
 // captureInitialNodeEffectStates captures initial NodeEffect condition states from DPUs
-func captureInitialNodeEffectStates(ctx context.Context, c client.Client, dpuNodeNames []string) map[string]dpuNodeEffectState {
+func captureInitialNodeEffectStates(ctx context.Context, c client.Client, namespace string, dpuNodeNames []string) map[string]dpuNodeEffectState {
 	initialNodeEffectStates := make(map[string]dpuNodeEffectState)
 	dpuList := &provisioningv1.DPUList{}
-	Expect(c.List(ctx, dpuList, client.InNamespace(dpfOperatorSystemNamespace))).To(Succeed())
+	Expect(c.List(ctx, dpuList, client.InNamespace(namespace))).To(Succeed())
 
 	for _, dpu := range dpuList.Items {
 		// Only track DPUs that belong to our target DPUNodes
@@ -2879,12 +2904,12 @@ func dpuMaintenanceCompleted(dpu provisioningv1.DPU, initialStates map[string]dp
 }
 
 // verifyDPUsCompletedMaintenance verifies that all target DPUs completed their dpuNodeMaintenance cycle
-func verifyDPUsCompletedMaintenance(ctx context.Context, c client.Client, dpuNodeNames []string, initialStates map[string]dpuNodeEffectState) {
+func verifyDPUsCompletedMaintenance(ctx context.Context, c client.Client, namespace string, dpuNodeNames []string, initialStates map[string]dpuNodeEffectState) {
 	Eventually(func(g Gomega) {
 		dpusCompletedMaintenance := make(map[string]struct{})
 
 		dpuList := &provisioningv1.DPUList{}
-		g.Expect(c.List(ctx, dpuList, client.InNamespace(dpfOperatorSystemNamespace))).To(Succeed())
+		g.Expect(c.List(ctx, dpuList, client.InNamespace(namespace))).To(Succeed())
 
 		for _, dpu := range dpuList.Items {
 			// Only check DPUs that belong to our target DPUNodes

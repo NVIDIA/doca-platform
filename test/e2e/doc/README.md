@@ -26,6 +26,14 @@ General information about the E2E testing framework structure, patterns, and bes
 > For high-level testing structure overview (Suite, Describe, Context, It), see [End-to-End Testing Architecture](../../../docs/public/developer-guides/system/testing/end-to-end-testing.md).
 
 
+## Reusing E2E helpers
+
+Ginkgo suites can import `github.com/nvidia/doca-platform/test/e2e` without
+running DOCA Platform's suite setup. Callers provide clients and manage fixture
+setup and cleanup. Run disruptive validators serially on a dedicated deployment
+with two DPU-enabled hosts and sequential node effects. On OpenShift, supply a
+`restricted-v2`-compatible in-cluster service fixture or skip that scenario.
+
 ## Configuration
 Configures test environment setup: which DPF infrastructure/application resources to deploy, how many DPU nodes to provision, and test behavior settings.
 

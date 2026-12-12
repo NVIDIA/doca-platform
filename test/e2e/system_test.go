@@ -43,6 +43,48 @@ import (
 var input *systemTestInput
 var vpcOvnInput = &vpcOvnTestInput{}
 
+func disruptiveUpgradeInput(input *systemTestInput) DisruptiveUpgradeInput {
+	target := DisruptiveUpgradeInput{
+		ManagementClient:     input.client,
+		Deployment:           client.ObjectKey{Namespace: dpfOperatorSystemNamespace, Name: "dpf-dpudeployment"},
+		ServiceName:          "example",
+		ServiceConfiguration: "dpudeployment-example-serviceconfiguration",
+		NumberOfDPUNodes:     input.numberOfDPUNodes,
+		NumberOfDPUsPerNode:  input.numberOfDPUsPerNode,
+	}
+	if len(dpuClusterClient) != 0 {
+		target.HostedClient = dpuClusterClient[0]
+	}
+	return target
+}
+
+func serviceLifecycleInput(input *systemTestInput, namespace string) ServiceLifecycleInput {
+	target := ServiceLifecycleInput{
+		ManagementClient:   input.client,
+		HostedClient:       dpuClusterClient[0],
+		Namespace:          namespace,
+		ServiceTemplate:    input.dpuService,
+		InterfaceTemplate:  input.dpuServiceInterface,
+		ChainTemplate:      input.dpuServiceChain,
+		DeploymentSelector: client.MatchingLabels{"app.kubernetes.io/name": "hello-world"},
+		SkipCleanup:        input.cleanupFlags.SkipCleanup,
+	}
+	if len(input.pullSecretNames) != 0 {
+		target.PullSecretName = input.pullSecretNames[0]
+	}
+	return target
+}
+
+func ipamInput(input *systemTestInput) IPAMInput {
+	Expect(input.dpuClusters).ToNot(BeEmpty())
+	return IPAMInput{
+		ManagementClient: input.client,
+		HostedClient:     dpuClusterClient[0],
+		Namespace:        dpuServiceIPAMNamespace,
+		DPUClusterName:   input.dpuClusters[0].Name,
+	}
+}
+
 func SetInput() {
 	By("Validating the input")
 	validateFlags()
@@ -528,10 +570,10 @@ var _ = Describe("DPF System tests - Core", SpecPriority(CoreTestPriority), Labe
 	// OCP reuse runs a pinned release that does not support the generic IPAM fields.
 	Context("DPU Service generic IPAM fields", Labels{Domain.ZeroTrust}, func() {
 		It("render IPv4 and IPv6 IPPools from subnet configurations", func() {
-			ValidateDPUServiceIPAMCreationSubnetForIPv4AndIPv6(ctx, input)
+			ValidateDPUServiceIPAMCreationSubnetForIPv4AndIPv6(ctx, ipamInput(input))
 		})
 		It("render IPv4 and IPv6 CIDRPools from network configurations", func() {
-			ValidateDPUServiceIPAMCreationNetworkForIPv4AndIPv6(ctx, input)
+			ValidateDPUServiceIPAMCreationNetworkForIPv4AndIPv6(ctx, ipamInput(input))
 		})
 		Context("DPUService workload address allocation", Labels{Domain.RequiresNodes}, func() {
 			It("assigns an IPv6 address", func() {
@@ -550,7 +592,7 @@ var _ = Describe("DPF System tests - Core", SpecPriority(CoreTestPriority), Labe
 
 	Context("DPU Service IPAM", Labels{Domain.ZeroTrust, Domain.OCP}, func() {
 		It("create an invalid DPUServiceIPAM and ensure that the webhook rejects the request", func() {
-			ValidateDPUServiceIPAMCreationInvalid(ctx, input)
+			ValidateDPUServiceIPAMCreationInvalid(ctx, IPAMInput{ManagementClient: input.client, Namespace: dpfOperatorSystemNamespace})
 		})
 		It("reconcile the legacy ipv4Subnet field as an NVIPAM IPPool", func() {
 			ValidateLegacyDPUServiceIPAMCreationSubnetSplit(ctx, input)
@@ -571,16 +613,16 @@ var _ = Describe("DPF System tests - Core", SpecPriority(CoreTestPriority), Labe
 
 	Context("DPU Service Chain", Labels{Domain.ZeroTrust, Domain.OCP}, func() {
 		It("create DPUServiceInterface and check that it is mirrored to each cluster", func() {
-			ValidateDPUServiceInterfaceCreation(ctx, input)
+			ValidateDPUServiceInterfaceCreation(ctx, serviceLifecycleInput(input, "test-service-interface"))
 		})
 		It("create DPUServiceChain and check that it is mirrored to each cluster", func() {
-			ValidateDPUServiceChainCreation(ctx, input)
+			ValidateDPUServiceChainCreation(ctx, serviceLifecycleInput(input, "test-2"))
 		})
 		It("verify DPUServiceChain metrics", func() {
 			ValidateDPUServiceChainMetrics(ctx, input)
 		})
 		It("delete the DPUServiceChain & DPUServiceInterface and check that the Sets are cleaned up", func() {
-			ValidateDPUServiceChainDeletion(ctx, input)
+			ValidateDPUServiceChainDeletion(ctx, serviceLifecycleInput(input, "test-delete"))
 		})
 	})
 
@@ -601,7 +643,7 @@ var _ = Describe("DPF System tests - Core", SpecPriority(CoreTestPriority), Labe
 			ValidateDPUServiceMetrics(ctx, input)
 		})
 		It("delete the DPUServices and check that the applications are cleaned up", Labels{Domain.ZeroTrust}, func() {
-			ValidateDPUServiceDeletion(ctx, input)
+			ValidateDPUServiceDeletion(ctx, serviceLifecycleInput(input, dpuServiceNamespace))
 		})
 		It("verify that the ImagePullSecrets have been synced correctly and cleaned up", Labels{Domain.ZeroTrust, Domain.ImagePullSecretsSync}, func() {
 			ValidateImagePullSecretsSync(ctx, input)
@@ -783,7 +825,7 @@ var _ = Describe("DPF System tests - Core", SpecPriority(CoreTestPriority), Labe
 					if provisioningTracingDisabled(input) {
 						Skip("Skip test as the provisioning controller opted out of tracing")
 					}
-					ValidateDPUProvisioningTraceFlow(ctx)
+					ValidateDPUProvisioningTraceFlow(ctx, testClient)
 				})
 			})
 		})
@@ -976,27 +1018,31 @@ var _ = Describe("DPF System tests - Core", SpecPriority(CoreTestPriority), Labe
 			ValidateDPUFlavorTemplatePerDeviceNodeLabels(ctx, input)
 		})
 		It("should validate DPUDeployment becomes ready", Labels{Domain.ZeroTrust, Domain.RequiresNodes, Domain.OCP}, func() {
-			VerifyDPUDeploymentIsReady(ctx, input)
+			VerifyDPUDeploymentIsReady(ctx, disruptiveUpgradeInput(input))
 			VerifyAirgapDPUImages(ctx)
 		})
 		It("should validate DPUDeployment disruptive upgrade of standard DPUServices", Labels{Domain.ZeroTrust, Domain.RequiresNodes, Domain.OCP}, func() {
 			if isGinkgoLabelApplied(Domain.ZeroTrust) {
-				ValidateDPUDeploymentDPUServiceDisruptiveUpgradeHold(ctx, input)
+				ValidateDPUDeploymentDPUServiceDisruptiveUpgradeHold(ctx, disruptiveUpgradeInput(input))
 			} else {
-				ValidateDPUDeploymentDPUServiceDisruptiveUpgradeDrain(ctx, input)
+				ValidateDPUDeploymentDPUServiceDisruptiveUpgradeDrain(ctx, disruptiveUpgradeInput(input))
 			}
 		})
 		It("should validate DPUDeployment disruptive upgrade of standard DPUServices with bad configuration", Labels{Domain.RequiresNodes, Domain.OCP}, func() {
-			ValidateDPUDeploymentDPUServiceDisruptiveUpgradeBadConfigurationAndBack(ctx, input)
+			ValidateDPUDeploymentDPUServiceDisruptiveUpgradeBadConfigurationAndBack(ctx, disruptiveUpgradeInput(input))
 		})
 		It("should validate DPUDeployment disruptive upgrade of in-cluster DPUServices", func() {
-			ValidateDPUDeploymentInClusterDPUServiceDisruptiveUpgrade(ctx, input)
+			skipInOCPReuse("example-in-cluster is not created; hello-world nginx cannot run under restricted-v2")
+			target := disruptiveUpgradeInput(input)
+			target.ServiceName = "example-in-cluster"
+			target.ServiceConfiguration = "dpudeployment-example-in-cluster-serviceconfiguration"
+			ValidateDPUDeploymentInClusterDPUServiceDisruptiveUpgrade(ctx, target)
 		})
 		It("should validate DPUDeployment disruptive upgrade of DPUServiceChain", Labels{Domain.ZeroTrust, Domain.RequiresNodes, Domain.OCP}, func() {
 			if isGinkgoLabelApplied(Domain.ZeroTrust) {
 				ValidateDPUDeploymentDPUServiceChainDisruptiveUpgradeHold(ctx, input)
 			} else {
-				ValidateDPUDeploymentDPUServiceChainDisruptiveUpgradeDrain(ctx, input)
+				ValidateDPUDeploymentDPUServiceChainDisruptiveUpgradeDrain(ctx, disruptiveUpgradeInput(input))
 			}
 		})
 		// OCP rewrites the DPUDeployment chain to a single serviceInterface
