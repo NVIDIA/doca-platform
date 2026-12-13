@@ -65,6 +65,27 @@ func TestErrorResumesTimedOutNodeEffectRemovalWhenUnblocked(t *testing.T) {
 	}
 }
 
+func TestErrorResumesTimedOutNodeEffectRemovalWhenMaintenanceIsGone(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := provisioningv1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+
+	dpu := timedOutNodeEffectRemovalDPU()
+	ctrlCtx := &dutil.ControllerContext{
+		Client:               fake.NewClientBuilder().WithScheme(scheme).Build(),
+		DPUInProvisioningMap: dutil.NewDPUInProvisioningMap(1),
+	}
+
+	status, err := Error(context.Background(), dpu, ctrlCtx)
+	if err != nil {
+		t.Fatalf("Error returned an unexpected error: %v", err)
+	}
+	if status.Phase != provisioningv1.DPUNodeEffectRemoval {
+		t.Fatalf("expected phase %q after maintenance is gone, got %q", provisioningv1.DPUNodeEffectRemoval, status.Phase)
+	}
+}
+
 func TestErrorKeepsDPUInErrorWhileOtherMaintenanceRequestorsRemain(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := provisioningv1.AddToScheme(scheme); err != nil {
@@ -85,6 +106,59 @@ func TestErrorKeepsDPUInErrorWhileOtherMaintenanceRequestorsRemain(t *testing.T)
 	}
 	if status.Phase != provisioningv1.DPUError {
 		t.Fatalf("expected phase %q while another requestor remains, got %q", provisioningv1.DPUError, status.Phase)
+	}
+}
+
+func TestErrorDoesNotResumeWhileUnexpectedMaintenanceStillReferencesDPU(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := provisioningv1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+
+	dpu := timedOutNodeEffectRemovalDPU()
+	staleMaintenance := &provisioningv1.DPUNodeMaintenance{
+		ObjectMeta: metav1.ObjectMeta{Namespace: dpu.Namespace, Name: "stale-host-maintenance"},
+		Spec: provisioningv1.DPUNodeMaintenanceSpec{
+			DPUNodeName: "nvd-srv-06",
+			Requestor:   []string{dpu.Name},
+		},
+	}
+	client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(staleMaintenance).Build()
+	ctrlCtx := &dutil.ControllerContext{
+		Client:               client,
+		DPUInProvisioningMap: dutil.NewDPUInProvisioningMap(1),
+	}
+
+	status, err := Error(context.Background(), dpu, ctrlCtx)
+	if err == nil {
+		t.Fatal("expected recovery to remain blocked by the stale maintenance requestor")
+	}
+	if status.Phase != provisioningv1.DPUError {
+		t.Fatalf("expected phase %q while a stale maintenance object still references the DPU, got %q", provisioningv1.DPUError, status.Phase)
+	}
+}
+
+func TestErrorDoesNotResumeWhenExpectedMaintenanceTargetsAnotherNode(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := provisioningv1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+
+	dpu := timedOutNodeEffectRemovalDPU()
+	maintenance := maintenanceForDPU(t, dpu, nil)
+	maintenance.Spec.DPUNodeName = "nvd-srv-06"
+	client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(maintenance).Build()
+	ctrlCtx := &dutil.ControllerContext{
+		Client:               client,
+		DPUInProvisioningMap: dutil.NewDPUInProvisioningMap(1),
+	}
+
+	status, err := Error(context.Background(), dpu, ctrlCtx)
+	if err == nil {
+		t.Fatal("expected recovery to remain blocked by a maintenance target mismatch")
+	}
+	if status.Phase != provisioningv1.DPUError {
+		t.Fatalf("expected phase %q while maintenance targets another node, got %q", provisioningv1.DPUError, status.Phase)
 	}
 }
 

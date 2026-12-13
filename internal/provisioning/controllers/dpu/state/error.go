@@ -23,10 +23,9 @@ import (
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	dutil "github.com/nvidia/doca-platform/internal/provisioning/controllers/dpu/util"
 	cutil "github.com/nvidia/doca-platform/internal/provisioning/controllers/util"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 const nodeEffectRemovalTimeoutReason = "NodeEffectRemovalTimeout"
@@ -72,17 +71,35 @@ func canResumeNodeEffectRemoval(ctx context.Context, dpu *provisioningv1.DPU, ct
 	if err != nil {
 		return false, err
 	}
-	maintenance := &provisioningv1.DPUNodeMaintenance{}
-	if err := ctrlCtx.Client.Get(ctx, types.NamespacedName{Namespace: dpu.Namespace, Name: maintenanceName}, maintenance); err != nil {
-		if apierrors.IsNotFound(err) {
-			return true, nil
-		}
+	maintenanceList := &provisioningv1.DPUNodeMaintenanceList{}
+	if err := ctrlCtx.Client.List(ctx, maintenanceList, client.InNamespace(dpu.Namespace)); err != nil {
 		return false, err
 	}
-	if !maintenance.DeletionTimestamp.IsZero() {
+
+	var expectedMaintenance *provisioningv1.DPUNodeMaintenance
+	for i := range maintenanceList.Items {
+		maintenance := &maintenanceList.Items[i]
+		if maintenance.Name == maintenanceName {
+			expectedMaintenance = maintenance
+		}
+		for _, requestor := range maintenance.Spec.Requestor {
+			if requestor == dpu.Name && (maintenance.Name != maintenanceName || maintenance.Spec.DPUNodeName != dpu.Spec.DPUNodeName) {
+				return false, fmt.Errorf("DPU %s remains a requestor on unexpected DPUNodeMaintenance %s/%s for DPUNode %s; expected %s for DPUNode %s",
+					dpu.Name, maintenance.Namespace, maintenance.Name, maintenance.Spec.DPUNodeName, maintenanceName, dpu.Spec.DPUNodeName)
+			}
+		}
+	}
+	if expectedMaintenance == nil {
+		return true, nil
+	}
+	if expectedMaintenance.Spec.DPUNodeName != dpu.Spec.DPUNodeName {
+		return false, fmt.Errorf("DPUNodeMaintenance %s/%s targets DPUNode %s; DPU %s expects %s",
+			expectedMaintenance.Namespace, expectedMaintenance.Name, expectedMaintenance.Spec.DPUNodeName, dpu.Name, dpu.Spec.DPUNodeName)
+	}
+	if !expectedMaintenance.DeletionTimestamp.IsZero() {
 		return true, nil
 	}
 
 	// Resume only after the other maintenance requestors have released the node.
-	return len(maintenance.Spec.Requestor) == 0, nil
+	return len(expectedMaintenance.Spec.Requestor) == 0, nil
 }
