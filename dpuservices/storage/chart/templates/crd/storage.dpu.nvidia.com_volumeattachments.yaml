@@ -67,6 +67,21 @@ spec:
                 description: Opaque static publish properties of the volume returned
                   by the plugin
                 type: object
+              pciControllers:
+                description: |-
+                  PCIControllers lists the host PCI controllers (links) the volume should
+                  be attached through, counting from 1. Only one controller is supported:
+                  the volume is attached through a single function on that link. Omitting
+                  the field, or an empty list, requests no specific link: the volume is
+                  attached through a single function on whichever link SNAP picks.
+                items:
+                  format: int32
+                  maximum: 2
+                  minimum: 1
+                  type: integer
+                maxItems: 1
+                type: array
+                x-kubernetes-list-type: set
               source:
                 description: Reference to the NV-Volume object
                 properties:
@@ -99,6 +114,12 @@ spec:
             - functionType
             - hotplugFunction
             type: object
+            x-kubernetes-validations:
+            - message: pciControllers field is immutable
+              rule: '(has(self.pciControllers) ? size(self.pciControllers) : 0) ==
+                (has(oldSelf.pciControllers) ? size(oldSelf.pciControllers) : 0) &&
+                (!has(self.pciControllers) || !has(oldSelf.pciControllers) || self.pciControllers
+                == oldSelf.pciControllers)'
           status:
             description: VolumeAttachmentStatus defines the observed state of VolumeAttachment
             properties:
@@ -110,7 +131,13 @@ spec:
                       the DPU node
                     type: boolean
                   bdevAttrs:
-                    description: The attributes of the underlying block device
+                    description: |-
+                      The attributes of the underlying block device
+
+                      Deprecated: This field is deprecated and will be removed with v32.0.0.
+                      Use pciDevices instead. The node driver still writes it from the primary
+                      pciDevices entry, so components that read only this field keep working
+                      during a rolling upgrade or a rollback.
                     properties:
                       nvmeNsID:
                         description: The namespace ID within the NVME controller
@@ -121,11 +148,22 @@ spec:
                         type: string
                     type: object
                   deviceName:
-                    description: The name of the device that was created by the storage
-                      vendor plugin
+                    description: |-
+                      The name of the device that was created by the storage vendor plugin
+
+                      Deprecated: This field is deprecated and will be removed with v32.0.0.
+                      Use pciDevices instead. The node driver still writes it from the primary
+                      pciDevices entry, so components that read only this field keep working
+                      during a rolling upgrade or a rollback.
                     type: string
                   fsdevAttrs:
-                    description: The attributes of the underlying filesystem device
+                    description: |-
+                      The attributes of the underlying filesystem device
+
+                      Deprecated: This field is deprecated and will be removed with v32.0.0.
+                      Use pciDevices instead. The node driver still writes it from the primary
+                      pciDevices entry, so components that read only this field keep working
+                      during a rolling upgrade or a rollback.
                     properties:
                       filesystemTag:
                         description: |-
@@ -134,13 +172,111 @@ spec:
                         type: string
                     type: object
                   funcVUID:
-                    description: The VUID of the emulated function. For a VF, this
-                      is the parent PF VUID.
+                    description: |-
+                      The VUID of the emulated function. For a VF, this is the parent PF VUID.
+
+                      Deprecated: This field is deprecated and will be removed with v32.0.0.
+                      Use pciDevices instead. The node driver still writes it from the primary
+                      pciDevices entry, so components that read only this field keep working
+                      during a rolling upgrade or a rollback.
                     type: string
                   pciDeviceAddress:
-                    description: 'PCI device address in the following format: (bus:device.function)'
+                    description: |-
+                      PCI device address in the following format: (bus:device.function)
+
+                      Deprecated: This field is deprecated and will be removed with v32.0.0.
+                      Use pciDevices instead. The node driver still writes it from the primary
+                      pciDevices entry, so components that read only this field keep working
+                      during a rolling upgrade or a rollback.
                     type: string
+                  pciDevices:
+                    description: |-
+                      PCIDevices lists the emulated functions the volume is exposed on, one per
+                      host PCI controller (link). An entry of a volume that is not attached yet
+                      can be partial: it records what a failed attempt created, so it can be
+                      cleaned up.
+                    items:
+                      description: |-
+                        PCIDevice describes the emulated function a volume is exposed on through one
+                        host PCI controller (link)
+                      properties:
+                        bdevAttrs:
+                          description: The attributes of the underlying block device
+                          properties:
+                            nvmeNsID:
+                              description: The namespace ID within the NVME controller
+                              format: int64
+                              type: integer
+                            nvmeUUID:
+                              description: The nvme namespace UUID
+                              type: string
+                          type: object
+                        deviceName:
+                          description: The name of the device that was created by
+                            the storage vendor plugin
+                          type: string
+                        fsdevAttrs:
+                          description: The attributes of the underlying filesystem
+                            device
+                          properties:
+                            filesystemTag:
+                              description: |-
+                                Filesystem tag identified by SNAP on the host (used for the mount).
+                                Relevant for volume of type filesystem
+                              type: string
+                          type: object
+                        funcType:
+                          description: FuncType is the type of the emulated function
+                          enum:
+                          - pf
+                          - vf
+                          type: string
+                        funcVUID:
+                          description: The VUID of the emulated function. For a VF,
+                            this is the parent PF VUID.
+                          type: string
+                        hotplugFunc:
+                          description: HotplugFunc indicates the emulated function
+                            was hotplugged
+                          type: boolean
+                        parameters:
+                          additionalProperties:
+                            type: string
+                          description: |-
+                            Parameters are the publish parameters of the VolumeAttachment the
+                            function was exposed with
+                          type: object
+                        pciController:
+                          description: |-
+                            PCIController is the host PCI controller (link) the function is on, or 0
+                            when the link is not known: a function other than an NVMe block function,
+                            whose link is not read, or one recorded by an older node driver
+                          format: int32
+                          maximum: 2
+                          minimum: 0
+                          type: integer
+                        pciDeviceAddress:
+                          description: 'PCI device address in the following format:
+                            (bus:device.function)'
+                          type: string
+                      required:
+                      - funcType
+                      - hotplugFunc
+                      - pciController
+                      type: object
+                      x-kubernetes-validations:
+                      - message: bdevAttrs and fsdevAttrs are mutually exclusive
+                        rule: '!has(self.bdevAttrs) || !has(self.fsdevAttrs)'
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - pciController
+                    x-kubernetes-list-type: map
                 type: object
+                x-kubernetes-validations:
+                - message: every pciDevices entry of an attached volume must set exactly
+                    one of bdevAttrs and fsdevAttrs
+                  rule: '!has(self.attached) || !self.attached || !has(self.pciDevices)
+                    || self.pciDevices.all(d, has(d.bdevAttrs) != has(d.fsdevAttrs))'
               message:
                 description: The last error encountered during the attach operation,
                   if any

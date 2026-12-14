@@ -211,24 +211,25 @@ func (a *dpuAttacher) ensureVolumeAttachmentStatus(ctx context.Context, dpuClust
 // VolumeAttachment status from the DPU cluster.
 func (a *dpuAttacher) getDPUAttachData(volumeAttachment *storagev1.VolumeAttachment) *DPUAttachData {
 	data := DPUAttachData{}
-	if volumeAttachment.Status.DPU.PCIDeviceAddress != "" {
-		data.PCIAddress = volumeAttachment.Status.DPU.PCIDeviceAddress
+	device := volumeAttachment.Status.DPU.PrimaryPCIDevice()
+	if device.PCIDeviceAddress != "" {
+		data.PCIAddress = device.PCIDeviceAddress
 	}
-	if volumeAttachment.Status.DPU.FuncVUID != "" {
-		data.FuncVUID = volumeAttachment.Status.DPU.FuncVUID
+	if device.FuncVUID != "" {
+		data.FuncVUID = device.FuncVUID
 	}
-	if volumeAttachment.Status.DPU.DeviceName != "" {
-		data.DeviceName = volumeAttachment.Status.DPU.DeviceName
+	if device.DeviceName != "" {
+		data.DeviceName = device.DeviceName
 	}
-	if volumeAttachment.Status.DPU.BdevAttrs.NVMeNsID > 0 || volumeAttachment.Status.DPU.BdevAttrs.NVMeUUID != "" {
+	if device.BdevAttrs.NVMeNsID > 0 || device.BdevAttrs.NVMeUUID != "" {
 		data.NVMEAttrs = &storagev1.NVMEAttrs{
-			NamespaceID:   &volumeAttachment.Status.DPU.BdevAttrs.NVMeNsID,
-			NamespaceUUID: &volumeAttachment.Status.DPU.BdevAttrs.NVMeUUID,
+			NamespaceID:   &device.BdevAttrs.NVMeNsID,
+			NamespaceUUID: &device.BdevAttrs.NVMeUUID,
 		}
 	}
-	if volumeAttachment.Status.DPU.FSdevAttrs.FilesystemTag != "" {
+	if device.FSdevAttrs.FilesystemTag != "" {
 		data.VirtioFSAttrs = &storagev1.VirtioFSAttrs{
-			FilesystemTag: &volumeAttachment.Status.DPU.FSdevAttrs.FilesystemTag,
+			FilesystemTag: &device.FSdevAttrs.FilesystemTag,
 		}
 	}
 	return &data

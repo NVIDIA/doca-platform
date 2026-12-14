@@ -838,15 +838,23 @@ spec:
     parameter1: value1
   functionType: vf  # pf or vf
   hotplugFunction: false
+  pciControllers: [1]  # optional: host PCI controller (link) 1 or 2, omit for any link
 status:
   storageAttached: true
   dpu:
     attached: true
-    pciDeviceAddress: "0000:03:00.0"
-    deviceName: nvme0n1
-    bdevAttrs:
-      nvmeNsID: 1
-      nvmeUUID: "12345678-1234-1234-1234-123456789012"
+    pciDevices:
+      - pciController: 1  # 0 for a function other than an NVMe block function
+        funcType: vf
+        hotplugFunc: false
+        pciDeviceAddress: "03:00.2"  # bus:device.function
+        deviceName: nvme0n1
+        funcVUID: "MT2328XZ17DFNVMES0D0F2"  # for a VF, the VUID of its parent PF
+        bdevAttrs:
+          nvmeNsID: 1
+          nvmeUUID: "12345678-1234-1234-1234-123456789012"
+        parameters:
+          parameter1: value1
 ```
 
 #### Volume CRD

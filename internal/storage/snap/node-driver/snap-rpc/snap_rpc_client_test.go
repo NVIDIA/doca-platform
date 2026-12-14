@@ -17,8 +17,11 @@ limitations under the License.
 package rpcclient
 
 import (
+	"errors"
 	"fmt"
+	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -87,6 +90,10 @@ type MockClientForClientFunctions struct {
 	// was left alone.
 	destroyedControllers []string
 	destroyedFunctions   []string
+	// functionCreateParams records the parameters of each nvme_function_create.
+	functionCreateParams []map[string]interface{}
+	// extraEmulationFunctions are listed after mockEmulationFunctionList.
+	extraEmulationFunctions EmulationFunctionListResponse
 }
 
 func NewMockClientForClientFunctions() *MockClientForClientFunctions {
@@ -94,6 +101,23 @@ func NewMockClientForClientFunctions() *MockClientForClientFunctions {
 		requestID: 0,
 		timeout:   60 * time.Second,
 	}
+}
+
+// emulationFunctions returns mockEmulationFunctionList and extraEmulationFunctions,
+// with the function that nvme_function_create returns listed on the PCI link
+// the last create asked for.
+func (m *MockClientForClientFunctions) emulationFunctions() EmulationFunctionListResponse {
+	functions := append(append(EmulationFunctionListResponse{}, mockEmulationFunctionList...), m.extraEmulationFunctions...)
+	if n := len(m.functionCreateParams); n > 0 {
+		if pciLink, ok := m.functionCreateParams[n-1]["host_number"].(int); ok {
+			for i := range functions {
+				if functions[i].VUID == "MT2323XZ09G2NVMES1D0F0" {
+					functions[i].PCILink = pciLink
+				}
+			}
+		}
+	}
+	return functions
 }
 
 func (m *MockClientForClientFunctions) Send(method string, params map[string]interface{}) (int, error) {
@@ -120,9 +144,10 @@ func (m *MockClientForClientFunctions) Call(method string, params map[string]int
 		if m.shouldFailEmulationList {
 			return nil, fmt.Errorf("failed to get emulation functions")
 		}
-		return mockEmulationFunctionList, nil
+		return m.emulationFunctions(), nil
 
 	case "nvme_function_create":
+		m.functionCreateParams = append(m.functionCreateParams, params)
 		if m.shouldFailNvmeFunctionCreate {
 			return nil, fmt.Errorf("failed to create NVMe function")
 		}
@@ -185,7 +210,7 @@ func (m *MockClientForClientFunctions) Call(method string, params map[string]int
 		}
 		return map[string]interface{}{
 			"status":  "success",
-			"ctrl_id": fmt.Sprintf("NVMeCtrl_%s", params["pci_bdf"]),
+			"ctrl_id": mockControllerID(params, m.emulationFunctions()),
 		}, nil
 
 	case "nvme_controller_attach_ns":
@@ -473,6 +498,7 @@ func TestExposeBlockDevice(t *testing.T) {
 		shouldFailControllerResume   bool
 		shouldFailNvmeFunctionCreate bool
 		expectError                  bool
+		expectErrorContains          string
 		expectedNSID                 int
 		expectedPCIBDF               string
 		expectedUUID                 string
@@ -484,7 +510,7 @@ func TestExposeBlockDevice(t *testing.T) {
 		{
 			name:         "Create new namespace and controller successfully",
 			snapProvider: "test-provider",
-			dpuStatus:    snapstoragev1.VolumeAttachmentStatusDPU{DeviceName: "new-device"},
+			dpuStatus:    snapstoragev1.VolumeAttachmentStatusDPU{PCIDevices: []snapstoragev1.PCIDevice{{DeviceName: "new-device"}}},
 			spec: snapstoragev1.VolumeAttachmentSpec{
 				Parameters: map[string]string{},
 				FunctionTypeConfig: snapstoragev1.FunctionTypeConfig{
@@ -502,7 +528,7 @@ func TestExposeBlockDevice(t *testing.T) {
 			// attachment made before this change looks like, is reused where it is.
 			name:         "Use existing namespace",
 			snapProvider: "test-provider",
-			dpuStatus:    snapstoragev1.VolumeAttachmentStatusDPU{DeviceName: "null1"},
+			dpuStatus:    snapstoragev1.VolumeAttachmentStatusDPU{PCIDevices: []snapstoragev1.PCIDevice{{DeviceName: "null1"}}},
 			spec: snapstoragev1.VolumeAttachmentSpec{
 				Parameters: map[string]string{},
 				FunctionTypeConfig: snapstoragev1.FunctionTypeConfig{
@@ -516,14 +542,65 @@ func TestExposeBlockDevice(t *testing.T) {
 			expectedFuncVUID: "MT2328XZ17DFNVMES0D0F2",
 		},
 		{
+			name:         "Reuse existing controller on the requested PCI link",
+			snapProvider: "test-provider",
+			dpuStatus:    snapstoragev1.VolumeAttachmentStatusDPU{PCIDevices: []snapstoragev1.PCIDevice{{DeviceName: "null1"}}},
+			spec: snapstoragev1.VolumeAttachmentSpec{
+				PCIControllers: []int32{1},
+				FunctionTypeConfig: snapstoragev1.FunctionTypeConfig{
+					FunctionType: "vf",
+				},
+			},
+			expectedNSID:     1,
+			expectedPCIBDF:   "26:0c.0",
+			expectedUUID:     "263826ad-19a3-4feb-bc25-4bc81ee7748e",
+			expectedFuncVUID: "MT2328XZ17DFNVMES0D0F2",
+		},
+		{
+			name:      "Reject existing VF controller for a PF spec",
+			dpuStatus: snapstoragev1.VolumeAttachmentStatusDPU{PCIDevices: []snapstoragev1.PCIDevice{{DeviceName: "null1"}}},
+			spec: snapstoragev1.VolumeAttachmentSpec{
+				FunctionTypeConfig: snapstoragev1.FunctionTypeConfig{
+					FunctionType: "pf",
+				},
+			},
+			expectError:         true,
+			expectErrorContains: "existing controller",
+		},
+		{
+			name:      "Reject existing controller on another PCI link",
+			dpuStatus: snapstoragev1.VolumeAttachmentStatusDPU{PCIDevices: []snapstoragev1.PCIDevice{{DeviceName: "null1"}}},
+			spec: snapstoragev1.VolumeAttachmentSpec{
+				PCIControllers: []int32{2},
+				FunctionTypeConfig: snapstoragev1.FunctionTypeConfig{
+					FunctionType: "vf",
+				},
+			},
+			expectError:         true,
+			expectErrorContains: "existing controller",
+		},
+		{
+			name:      "Reject existing hotplug controller for a static spec",
+			dpuStatus: snapstoragev1.VolumeAttachmentStatusDPU{PCIDevices: []snapstoragev1.PCIDevice{{DeviceName: "hotplug-device"}}},
+			spec: snapstoragev1.VolumeAttachmentSpec{
+				FunctionTypeConfig: snapstoragev1.FunctionTypeConfig{
+					FunctionType: "pf",
+				},
+			},
+			expectError:         true,
+			expectErrorContains: "existing controller",
+		},
+		{
 			name: "Use DPU status values",
 			dpuStatus: snapstoragev1.VolumeAttachmentStatusDPU{
-				DeviceName:       "test-device",
-				PCIDeviceAddress: "26:0c.2",
-				BdevAttrs: snapstoragev1.BdevAttrs{
-					NVMeNsID: 5,
-					NVMeUUID: "550e8400-e29b-41d4-a716-446655440000",
-				},
+				PCIDevices: []snapstoragev1.PCIDevice{{
+					DeviceName:       "test-device",
+					PCIDeviceAddress: "26:0c.2",
+					BdevAttrs: snapstoragev1.BdevAttrs{
+						NVMeNsID: 5,
+						NVMeUUID: "550e8400-e29b-41d4-a716-446655440000",
+					},
+				}},
 			},
 			spec: snapstoragev1.VolumeAttachmentSpec{
 				Parameters: map[string]string{},
@@ -542,35 +619,35 @@ func TestExposeBlockDevice(t *testing.T) {
 		},
 		{
 			name:                    "Emulation function list failure",
-			dpuStatus:               snapstoragev1.VolumeAttachmentStatusDPU{DeviceName: "test-device"},
+			dpuStatus:               snapstoragev1.VolumeAttachmentStatusDPU{PCIDevices: []snapstoragev1.PCIDevice{{DeviceName: "test-device"}}},
 			spec:                    snapstoragev1.VolumeAttachmentSpec{},
 			shouldFailEmulationList: true,
 			expectError:             true,
 		},
 		{
 			name:                    "Subsystem list failure",
-			dpuStatus:               snapstoragev1.VolumeAttachmentStatusDPU{DeviceName: "test-device"},
+			dpuStatus:               snapstoragev1.VolumeAttachmentStatusDPU{PCIDevices: []snapstoragev1.PCIDevice{{DeviceName: "test-device"}}},
 			spec:                    snapstoragev1.VolumeAttachmentSpec{},
 			shouldFailSubsystemList: true,
 			expectError:             true,
 		},
 		{
 			name:                      "Namespace create failure",
-			dpuStatus:                 snapstoragev1.VolumeAttachmentStatusDPU{DeviceName: "new-device"},
+			dpuStatus:                 snapstoragev1.VolumeAttachmentStatusDPU{PCIDevices: []snapstoragev1.PCIDevice{{DeviceName: "new-device"}}},
 			spec:                      snapstoragev1.VolumeAttachmentSpec{},
 			shouldFailNamespaceCreate: true,
 			expectError:               true,
 		},
 		{
 			name:                      "Subsystem create failure",
-			dpuStatus:                 snapstoragev1.VolumeAttachmentStatusDPU{DeviceName: "new-device"},
+			dpuStatus:                 snapstoragev1.VolumeAttachmentStatusDPU{PCIDevices: []snapstoragev1.PCIDevice{{DeviceName: "new-device"}}},
 			spec:                      snapstoragev1.VolumeAttachmentSpec{},
 			shouldFailSubsystemCreate: true,
 			expectError:               true,
 		},
 		{
 			name:                       "Controller create failure",
-			dpuStatus:                  snapstoragev1.VolumeAttachmentStatusDPU{DeviceName: "new-device"},
+			dpuStatus:                  snapstoragev1.VolumeAttachmentStatusDPU{PCIDevices: []snapstoragev1.PCIDevice{{DeviceName: "new-device"}}},
 			spec:                       snapstoragev1.VolumeAttachmentSpec{},
 			shouldFailControllerCreate: true,
 			expectError:                true,
@@ -578,7 +655,7 @@ func TestExposeBlockDevice(t *testing.T) {
 		{
 			name: "Use DPU status values with hotplug",
 			dpuStatus: snapstoragev1.VolumeAttachmentStatusDPU{
-				DeviceName: "test-device",
+				PCIDevices: []snapstoragev1.PCIDevice{{DeviceName: "test-device"}},
 			},
 			spec: snapstoragev1.VolumeAttachmentSpec{
 				Parameters: map[string]string{},
@@ -596,8 +673,7 @@ func TestExposeBlockDevice(t *testing.T) {
 		{
 			name: "Hotplug reuses persisted FuncVUID without creating function",
 			dpuStatus: snapstoragev1.VolumeAttachmentStatusDPU{
-				DeviceName: "test-device",
-				FuncVUID:   "MT2323XZ09G2NVMES1D0F0",
+				PCIDevices: []snapstoragev1.PCIDevice{{DeviceName: "test-device", FuncVUID: "MT2323XZ09G2NVMES1D0F0"}},
 			},
 			spec: snapstoragev1.VolumeAttachmentSpec{
 				Parameters: map[string]string{},
@@ -616,7 +692,7 @@ func TestExposeBlockDevice(t *testing.T) {
 		{
 			name: "Hotplug discovers existing controller VUID without creating function",
 			dpuStatus: snapstoragev1.VolumeAttachmentStatusDPU{
-				DeviceName: "hotplug-device",
+				PCIDevices: []snapstoragev1.PCIDevice{{DeviceName: "hotplug-device"}},
 			},
 			spec: snapstoragev1.VolumeAttachmentSpec{
 				Parameters: map[string]string{},
@@ -635,8 +711,7 @@ func TestExposeBlockDevice(t *testing.T) {
 		{
 			name: "Hotplug rejects mismatched persisted FuncVUID and existing controller",
 			dpuStatus: snapstoragev1.VolumeAttachmentStatusDPU{
-				DeviceName: "hotplug-device",
-				FuncVUID:   "WRONG-VUID",
+				PCIDevices: []snapstoragev1.PCIDevice{{DeviceName: "hotplug-device", FuncVUID: "WRONG-VUID"}},
 			},
 			spec: snapstoragev1.VolumeAttachmentSpec{
 				FunctionTypeConfig: snapstoragev1.FunctionTypeConfig{
@@ -648,7 +723,7 @@ func TestExposeBlockDevice(t *testing.T) {
 		},
 		{
 			name:      "NVMe function create failure with hotplug",
-			dpuStatus: snapstoragev1.VolumeAttachmentStatusDPU{DeviceName: "test-device"},
+			dpuStatus: snapstoragev1.VolumeAttachmentStatusDPU{PCIDevices: []snapstoragev1.PCIDevice{{DeviceName: "test-device"}}},
 			spec: snapstoragev1.VolumeAttachmentSpec{
 				FunctionTypeConfig: snapstoragev1.FunctionTypeConfig{
 					FunctionType:    "vf",
@@ -674,11 +749,13 @@ func TestExposeBlockDevice(t *testing.T) {
 
 			client := NewClient(rpcClient)
 
-			nsid, pciBDF, uuid, funcVUID, err := client.ExposeBlockDevice(tt.dpuStatus, tt.spec, tt.parameters)
+			nsid, pciBDF, uuid, funcVUID, _, err := client.ExposeBlockDevice(tt.dpuStatus, tt.spec, tt.parameters)
 
 			if tt.expectError {
 				if err == nil {
 					t.Error("Expected error but got nil")
+				} else if !strings.Contains(err.Error(), tt.expectErrorContains) {
+					t.Errorf("Expected error containing %q, got %v", tt.expectErrorContains, err)
 				}
 				return
 			}
@@ -713,6 +790,153 @@ func TestExposeBlockDevice(t *testing.T) {
 	}
 }
 
+// TestExposeBlockDeviceReportsFunctionOfFailedController checks that when the
+// namespace attach or the controller resume fails, the BDF and the PF VUID of
+// the function the controller was created on are still returned.
+func TestExposeBlockDeviceReportsFunctionOfFailedController(t *testing.T) {
+	tests := []struct {
+		name               string
+		failAttach         bool
+		failResume         bool
+		expectErrorContain string
+	}{
+		{name: "attach failure", failAttach: true, expectErrorContain: "failed to attach namespace"},
+		{name: "resume failure", failResume: true, expectErrorContain: "failed to resume controller"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rpcClient := NewMockClientForClientFunctions()
+			rpcClient.shouldFailControllerAttach = tt.failAttach
+			rpcClient.shouldFailControllerResume = tt.failResume
+			client := NewClient(rpcClient)
+
+			spec := snapstoragev1.VolumeAttachmentSpec{
+				FunctionTypeConfig: snapstoragev1.FunctionTypeConfig{FunctionType: "vf"},
+			}
+			_, pciBDF, _, funcVUID, _, err := client.ExposeBlockDevice(
+				snapstoragev1.VolumeAttachmentStatusDPU{PCIDevices: []snapstoragev1.PCIDevice{{DeviceName: "new-device"}}}, spec, nil)
+			if err == nil || !strings.Contains(err.Error(), tt.expectErrorContain) {
+				t.Fatalf("Expected error containing %q, got %v", tt.expectErrorContain, err)
+			}
+			if pciBDF != "26:0c.1" {
+				t.Errorf("Expected PCI BDF 26:0c.1, got %s", pciBDF)
+			}
+			if funcVUID != "MT2328XZ17DFNVMES0D0F2" {
+				t.Errorf("Expected the PF VUID MT2328XZ17DFNVMES0D0F2, got %s", funcVUID)
+			}
+		})
+	}
+}
+
+// TestExposeBlockDeviceCreatesHotplugFunctionOnRequestedPCILink checks that a
+// hotplug function is created with the host_number of the requested PCI
+// controller, without one when any controller is allowed, and that the
+// controller the function lands on is returned.
+func TestExposeBlockDeviceCreatesHotplugFunctionOnRequestedPCILink(t *testing.T) {
+	tests := []struct {
+		pciControllers []int32
+		want           map[string]interface{}
+		// wantController is the link the created function is reported on, the
+		// mock listing it on link 0 (controller 1) when no link is requested.
+		wantController int32
+	}{
+		{pciControllers: nil, want: nil, wantController: 1},
+		{pciControllers: []int32{1}, want: map[string]interface{}{"host_number": 0}, wantController: 1},
+		{pciControllers: []int32{2}, want: map[string]interface{}{"host_number": 1}, wantController: 2},
+	}
+
+	for _, tt := range tests {
+		t.Run(fmt.Sprintf("pciControllers=%v", tt.pciControllers), func(t *testing.T) {
+			rpcClient := NewMockClientForClientFunctions()
+			rpcClient.extraEmulationFunctions = EmulationFunctionListResponse{
+				{EmulationType: NVMeProtocol, PCIBDF: "a1:00.2", PCILink: 1},
+			}
+			client := NewClient(rpcClient)
+
+			spec := snapstoragev1.VolumeAttachmentSpec{
+				PCIControllers: tt.pciControllers,
+				FunctionTypeConfig: snapstoragev1.FunctionTypeConfig{
+					FunctionType:    "pf",
+					HotplugFunction: true,
+				},
+			}
+			_, _, _, _, pciController, err := client.ExposeBlockDevice(
+				snapstoragev1.VolumeAttachmentStatusDPU{PCIDevices: []snapstoragev1.PCIDevice{{DeviceName: "test-device"}}}, spec, nil)
+			if err != nil {
+				t.Fatalf("Unexpected error: %v", err)
+			}
+			if pciController != tt.wantController {
+				t.Errorf("Expected PCI controller %d, got %d", tt.wantController, pciController)
+			}
+
+			if len(rpcClient.functionCreateParams) != 1 {
+				t.Fatalf("Expected one nvme_function_create, got %d", len(rpcClient.functionCreateParams))
+			}
+			if got := rpcClient.functionCreateParams[0]; !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("Expected nvme_function_create params %v, got %v", tt.want, got)
+			}
+		})
+	}
+}
+
+// TestGetBlockFuncVUIDResolvesSocketDirectBDFByController checks that a BDF
+// listed on both PCI links is resolved through the controller of the device,
+// and is rejected as ambiguous when the device has no controller.
+func TestGetBlockFuncVUIDResolvesSocketDirectBDFByController(t *testing.T) {
+	rpcClient := NewMockClientForClientFunctions()
+	// The other link lists the BDF of the VF null1 is exposed through, 26:0c.0.
+	rpcClient.extraEmulationFunctions = EmulationFunctionListResponse{
+		{EmulationType: NVMeProtocol, PCIBDF: "26:00.2", VUID: "OTHERLINKNVMES0D0F2", PCILink: 1,
+			VFs: []VF{{EmulationType: NVMeProtocol, PCIBDF: "26:0c.0", VUID: "OTHERLINKNVMES0D0F2VF1"}}},
+	}
+	client := NewClient(rpcClient)
+
+	funcVUID, err := client.GetBlockFuncVUID("null1", "26:0c.0")
+	if err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+	if funcVUID != "MT2328XZ17DFNVMES0D0F2" {
+		t.Errorf("Expected the PF VUID of the controller of null1, MT2328XZ17DFNVMES0D0F2, got %s", funcVUID)
+	}
+
+	// A device without a controller leaves only the BDF, which both links list.
+	if _, err := client.GetBlockFuncVUID("missing-device", "26:0c.0"); err == nil {
+		t.Errorf("Expected an error for a BDF listed on both PCI links")
+	}
+}
+
+// TestExposeBlockDeviceRejectsMissingPCILink checks that requesting a PCI
+// controller with no NVMe function fails with ErrPCILinkMismatch before any
+// subsystem or hotplug function is created.
+func TestExposeBlockDeviceRejectsMissingPCILink(t *testing.T) {
+	for _, hotplug := range []bool{true, false} {
+		t.Run(fmt.Sprintf("hotplug=%v", hotplug), func(t *testing.T) {
+			rpcClient := NewMockClientForClientFunctions()
+			client := NewClient(rpcClient)
+
+			spec := snapstoragev1.VolumeAttachmentSpec{
+				PCIControllers: []int32{2},
+				FunctionTypeConfig: snapstoragev1.FunctionTypeConfig{
+					FunctionType:    "pf",
+					HotplugFunction: hotplug,
+				},
+			}
+			_, _, _, _, _, err := client.ExposeBlockDevice(
+				snapstoragev1.VolumeAttachmentStatusDPU{PCIDevices: []snapstoragev1.PCIDevice{{DeviceName: "test-device"}}}, spec, nil)
+			if !errors.Is(err, ErrPCILinkMismatch) {
+				t.Fatalf("Expected ErrPCILinkMismatch, got %v", err)
+			}
+			if len(rpcClient.createdSubsystems) != 0 {
+				t.Errorf("Expected no subsystem to be created, got %v", rpcClient.createdSubsystems)
+			}
+			if len(rpcClient.functionCreateParams) != 0 {
+				t.Errorf("Expected no nvme_function_create, got %v", rpcClient.functionCreateParams)
+			}
+		})
+	}
+}
+
 func TestExposeFSDevice(t *testing.T) {
 	tests := []struct {
 		name                          string
@@ -739,7 +963,7 @@ func TestExposeFSDevice(t *testing.T) {
 			snapProvider: "test-provider",
 			deviceName:   "test-fs-device",
 			dpuStatus: snapstoragev1.VolumeAttachmentStatusDPU{
-				PCIDeviceAddress: "26:0c.1",
+				PCIDevices: []snapstoragev1.PCIDevice{{PCIDeviceAddress: "26:0c.1"}},
 			},
 			parameters:       map[string]string{},
 			expectError:      false,
@@ -752,7 +976,7 @@ func TestExposeFSDevice(t *testing.T) {
 			snapProvider: "test-provider",
 			deviceName:   "test-fs-device",
 			dpuStatus: snapstoragev1.VolumeAttachmentStatusDPU{
-				FuncVUID: "test-vuid-2",
+				PCIDevices: []snapstoragev1.PCIDevice{{FuncVUID: "test-vuid-2"}},
 			},
 			parameters:       map[string]string{},
 			expectError:      false,
@@ -765,7 +989,7 @@ func TestExposeFSDevice(t *testing.T) {
 			snapProvider: "test-provider",
 			deviceName:   "new-test-fs-device",
 			dpuStatus: snapstoragev1.VolumeAttachmentStatusDPU{
-				FuncVUID: "test-vuid-1",
+				PCIDevices: []snapstoragev1.PCIDevice{{FuncVUID: "test-vuid-1"}},
 			},
 			parameters:       map[string]string{},
 			expectError:      false,
@@ -948,7 +1172,9 @@ func TestDestroyBlockDevice(t *testing.T) {
 		deviceName                    string
 		nsid                          int
 		pciAddr                       string
+		funcVUID                      string
 		extraSubsystems               NvmeSubsystemListResponse
+		extraEmulationFunctions       EmulationFunctionListResponse
 		shouldFailEmulationList       bool
 		shouldFailSubsystemList       bool
 		shouldFailControllerDetach    bool
@@ -1033,6 +1259,27 @@ func TestDestroyBlockDevice(t *testing.T) {
 			expectDestroyedFunctions:   []string{},
 		},
 		{
+			// An attach that failed after creating the function left it without
+			// a controller, so only the recorded VUID can reach it.
+			name:         "Hotplug function without a controller is destroyed by its recorded VUID",
+			snapProvider: "test-provider",
+			deviceName:   "missing-device",
+			funcVUID:     "ORPHANNVMES2D0F0",
+			extraEmulationFunctions: EmulationFunctionListResponse{
+				{Hotplugged: true, EmulationType: NVMeProtocol, PCIBDF: "00:00.0", VUID: "ORPHANNVMES2D0F0"},
+			},
+			hotplug:                  true,
+			expectDestroyedFunctions: []string{"ORPHANNVMES2D0F0"},
+		},
+		{
+			name:                     "Recorded hotplug function that has a controller is left alone",
+			snapProvider:             "test-provider",
+			deviceName:               "missing-device",
+			funcVUID:                 "MT2323XZ09G2NVMES1D0F0",
+			hotplug:                  true,
+			expectDestroyedFunctions: []string{},
+		},
+		{
 			name:         "Destroy non-existent device",
 			snapProvider: "test-provider",
 			deviceName:   "missing-device",
@@ -1040,6 +1287,14 @@ func TestDestroyBlockDevice(t *testing.T) {
 			pciAddr:      "26:0c.9",
 			expectError:  false,
 			hotplug:      false,
+		},
+		{
+			name:         "Empty device name is rejected",
+			snapProvider: "test-provider",
+			deviceName:   "",
+			nsid:         1,
+			pciAddr:      "26:0c.0",
+			expectError:  true,
 		},
 		{
 			name:                    "Emulation list failure",
@@ -1137,6 +1392,7 @@ func TestDestroyBlockDevice(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			rpcClient := NewMockClientForClientFunctions()
 			rpcClient.extraSubsystems = tt.extraSubsystems
+			rpcClient.extraEmulationFunctions = tt.extraEmulationFunctions
 			rpcClient.shouldFailEmulationList = tt.shouldFailEmulationList
 			rpcClient.shouldFailSubsystemList = tt.shouldFailSubsystemList
 			rpcClient.shouldFailControllerDetach = tt.shouldFailControllerDetach
@@ -1147,7 +1403,7 @@ func TestDestroyBlockDevice(t *testing.T) {
 
 			client := NewClient(rpcClient)
 
-			err := client.DestroyBlockDevice(tt.deviceName, tt.nsid, tt.pciAddr, tt.hotplug)
+			err := client.DestroyBlockDevice(tt.deviceName, tt.nsid, tt.pciAddr, tt.funcVUID, tt.hotplug)
 
 			if tt.expectError {
 				if err == nil {
@@ -1327,7 +1583,7 @@ func TestDestroyFSDevice(t *testing.T) {
  *
  * ExposeMemosDevice and DestroyMemosDevice build and tear down the NVMe front
  * end of a MEMOS volume. The volume itself is the nvcache plugin's, and arrives
- * here as dpuStatus.DeviceName, so none of these tests create one.
+ * here as the device name of the status entry, so none of these tests create one.
  */
 
 // testMemosParameters is the NVMe front-end configuration for one CMX attachment.
@@ -1365,7 +1621,7 @@ func testMemosStaticMock() *MockMemosClient {
 
 // testMemosDPUStatus is an attachment whose plugin has already created the volume.
 func testMemosDPUStatus() snapstoragev1.VolumeAttachmentStatusDPU {
-	return snapstoragev1.VolumeAttachmentStatusDPU{DeviceName: "memos_vol_1"}
+	return snapstoragev1.VolumeAttachmentStatusDPU{PCIDevices: []snapstoragev1.PCIDevice{{DeviceName: "memos_vol_1"}}}
 }
 
 // testMemosHotplugSpec requests a hotplug function rather than a static one.
@@ -1491,10 +1747,9 @@ func TestExposeMemosDeviceIsIdempotent(t *testing.T) {
 
 	// A retry sees what the first call recorded on the CR.
 	status := testMemosDPUStatus()
-	status.FuncVUID = funcVUID
-	status.PCIDeviceAddress = pciBDF
-	status.BdevAttrs.NVMeNsID = int64(nsid)
-	status.BdevAttrs.NVMeUUID = nguid
+	status.PCIDevices[0].PCIDeviceAddress = pciBDF
+	status.PCIDevices[0].FuncVUID = funcVUID
+	status.PCIDevices[0].BdevAttrs = snapstoragev1.BdevAttrs{NVMeNsID: int64(nsid), NVMeUUID: nguid}
 
 	nsid2, pciBDF2, nguid2, funcVUID2, err := c.ExposeMemosDevice(
 		status, testMemosHotplugSpec(), testMemosParameters())
@@ -1878,7 +2133,7 @@ func TestExposeMemosDeviceIsolatesVolumesInDistinctSubsystems(t *testing.T) {
 	}
 
 	second := testMemosDPUStatus()
-	second.DeviceName = "memos_vol_2"
+	second.PCIDevices[0].DeviceName = "memos_vol_2"
 	if _, _, _, _, err := c.ExposeMemosDevice(second, testMemosHotplugSpec(), testMemosParameters()); err != nil {
 		t.Fatalf("unexpected error attaching the second volume: %v", err)
 	}
@@ -1925,7 +2180,7 @@ func TestDestroyMemosDeviceLeavesOtherVolumesIntact(t *testing.T) {
 	}
 
 	second := testMemosDPUStatus()
-	second.DeviceName = "memos_vol_2"
+	second.PCIDevices[0].DeviceName = "memos_vol_2"
 	if _, _, _, _, err := c.ExposeMemosDevice(second, testMemosHotplugSpec(), testMemosParameters()); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

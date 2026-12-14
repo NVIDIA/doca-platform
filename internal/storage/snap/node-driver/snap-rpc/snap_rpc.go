@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -57,6 +58,11 @@ const maxNQNLength = 223
 // reached without an NQN. Every one of them addresses a single volume's
 // subsystem, so there is nothing sensible to fall back to.
 var errSubsystemNQNRequired = errors.New("subsystem NQN is required")
+
+// ErrPCILinkMismatch reports that the function recorded for a volume is on a
+// different PCI link than the attachment asks for. pciControllers is immutable,
+// so retrying the attachment cannot succeed.
+var ErrPCILinkMismatch = errors.New("PCI controller mismatch")
 
 // SubsystemNQNForDevice returns the NQN of the subsystem that holds deviceName's
 // namespace.
@@ -169,6 +175,7 @@ type EmulationFunction struct {
 	PCIBDF        string `json:"pci_bdf"`
 	VHCAID        int    `json:"vhca_id"`
 	VUID          string `json:"vuid"`
+	PCILink       int    `json:"PCI link"`
 	CtrlID        string `json:"ctrl_id"`
 	VFs           []VF   `json:"vfs"`
 }
@@ -421,9 +428,9 @@ func NvmeNamespaceCreate(client JSONRPCClient, crdDeviceName string, nqn string,
 
 	nsid := volumeNSID
 	var uuidStr string
-	if dpuStatus.BdevAttrs.NVMeNsID > 0 && dpuStatus.BdevAttrs.NVMeUUID != "" {
-		nsid = int(dpuStatus.BdevAttrs.NVMeNsID)
-		uuidStr = dpuStatus.BdevAttrs.NVMeUUID
+	if recorded := dpuStatus.PrimaryPCIDevice().BdevAttrs; recorded.NVMeNsID > 0 && recorded.NVMeUUID != "" {
+		nsid = int(recorded.NVMeNsID)
+		uuidStr = recorded.NVMeUUID
 	} else {
 		uuidStr = uuid.Must(uuid.NewRandom()).String()
 	}
@@ -449,36 +456,39 @@ func NvmeNamespaceCreate(client JSONRPCClient, crdDeviceName string, nqn string,
 }
 
 // NvmeControllerCreate creates a new NVMe controller in the subsystem identified
-// by nqn, on the PCIe function selected from pf_id and vf_id.
+// by nqn, on the function selectNVMeFunction picks, and returns the controller
+// ID and that function. A new static function is picked on pciLink, or on any
+// link when pciLink is anyPCILink.
 func NvmeControllerCreate(client JSONRPCClient, nqn string, emulationFunctions EmulationFunctionListResponse,
-	dpuStatus snapstoragev1.VolumeAttachmentStatusDPU, parameters map[string]string, functionType string) (string, string, error) {
+	dpuStatus snapstoragev1.VolumeAttachmentStatusDPU, parameters map[string]string, functionType string,
+	pciLink int) (string, nvmeFunction, error) {
 	if nqn == "" {
-		return "", "", errSubsystemNQNRequired
+		return "", nvmeFunction{}, errSubsystemNQNRequired
 	}
 
-	pciBDF, err := getPCI(emulationFunctions, dpuStatus, parameters, functionType)
+	function, err := selectNVMeFunction(emulationFunctions, dpuStatus, parameters, functionType, pciLink)
 	if err != nil {
-		return "", "", err
+		return "", nvmeFunction{}, err
 	}
 
-	params := getControllerParams(nqn, pciBDF, parameters)
+	params := getControllerParams(nqn, function, parameters)
 	klog.Infof("Creating controller with params: %v", params)
 
 	result, err := client.Call("nvme_controller_create", params)
 	if err != nil {
-		return "", "", fmt.Errorf("failed to create controller: %v", err)
+		return "", nvmeFunction{}, fmt.Errorf("failed to create controller: %v", err)
 	}
 
 	ctrlID, ok := result.(map[string]interface{})["ctrl_id"].(string)
 	if !ok {
 		klog.Errorf("ctrl_id not found or not a string in response")
-		return "", "", fmt.Errorf("ctrl_id not found or not a string in response")
+		return "", nvmeFunction{}, fmt.Errorf("ctrl_id not found or not a string in response")
 	}
 
 	resultBytes, _ := json.MarshalIndent(result, "", "  ")
 	klog.Infof("Controller created successfully: %s", string(resultBytes))
 
-	return ctrlID, pciBDF, nil
+	return ctrlID, function, nil
 }
 
 // NvmeControllerAttachNs attaches a namespace to a controller
@@ -518,8 +528,14 @@ func NvmeControllerResume(client JSONRPCClient, ctrlID string) error {
 }
 
 // NvmeFunctionCreate creates (attaches/plugs) an NVMe device in POWER_OFF state (not visible to host yet)
-func NvmeFunctionCreate(client JSONRPCClient) (string, error) {
-	result, err := client.Call("nvme_function_create", nil)
+// on pciLink, or on the link SNAP picks when pciLink is anyPCILink.
+func NvmeFunctionCreate(client JSONRPCClient, pciLink int) (string, error) {
+	var params map[string]interface{}
+	if pciLink != anyPCILink {
+		params = map[string]interface{}{"host_number": pciLink}
+	}
+
+	result, err := client.Call("nvme_function_create", params)
 	if err != nil {
 		return "", fmt.Errorf("failed to create NVMe function: %v", err)
 	}
@@ -657,49 +673,206 @@ func NvmeControllerDetachNs(client JSONRPCClient, ctrlID string, nsid int) error
 	return nil
 }
 
-// getNvmeControllerByPciAddr returns the controller ID for a given PCI BDF.
-// It first checks Physical Functions, then scans all Virtual Functions belonging
-// to each PF. Returns empty string if no match is found.
-func getNvmeControllerByPciAddr(pciAddr string, emulationFunctions EmulationFunctionListResponse) string {
-	for _, emFunc := range emulationFunctions {
-		if emFunc.EmulationType != NVMeProtocol {
-			continue
-		}
-		if emFunc.PCIBDF == pciAddr {
-			return emFunc.CtrlID
-		}
-		for _, vf := range emFunc.VFs {
-			if vf.PCIBDF == pciAddr {
-				return vf.CtrlID
-			}
-		}
-	}
-
-	return ""
+// nvmeFunction is an NVMe emulation function in the listing: a PF, or one of
+// its VFs when vf is set. With socket direct the same PCI BDF can be listed
+// once per host PCI link, so a function is identified by its VUID or by its
+// controller, and its BDF is only the address the host sees it at.
+type nvmeFunction struct {
+	pf EmulationFunction
+	vf *VF
 }
 
-// getPciAddrByCtrlID retrieves the PCI address associated with a given NVMe controller ID
-// If hotplug is true, only hotplugged PFs are considered valid; VFs are never treated as hotplugged.
-func getPciAddrByCtrlID(ctrlID string, emulationFunctions EmulationFunctionListResponse, hotplug bool) (string, error) {
-	for _, emFunc := range emulationFunctions {
-		if emFunc.EmulationType != NVMeProtocol {
+// bdf returns the PCI address the host sees the function at.
+func (f nvmeFunction) bdf() string {
+	if f.vf != nil {
+		return f.vf.PCIBDF
+	}
+	return f.pf.PCIBDF
+}
+
+// vuid returns the VUID SNAP identifies the function itself by.
+func (f nvmeFunction) vuid() string {
+	if f.vf != nil {
+		return f.vf.VUID
+	}
+	return f.pf.VUID
+}
+
+// funcVUID returns the VUID recorded for the function. The host matches it
+// against the VPD of the PF, so for a VF it is the VUID of its PF.
+func (f nvmeFunction) funcVUID() string {
+	return f.pf.VUID
+}
+
+// ctrlID returns the controller on the function, or "" when it has none.
+func (f nvmeFunction) ctrlID() string {
+	if f.vf != nil {
+		return f.vf.CtrlID
+	}
+	return f.pf.CtrlID
+}
+
+// pciController returns the host PCI controller (link) of the function,
+// counting from 1 where SNAP counts from 0. A VF is on the link of its PF.
+func (f nvmeFunction) pciController() int32 {
+	return pciControllerOfLink(f.pf.PCILink)
+}
+
+// findNVMeFunctionByCtrlID finds the function carrying ctrlID.
+func findNVMeFunctionByCtrlID(emulationFunctions EmulationFunctionListResponse, ctrlID string) (nvmeFunction, bool) {
+	if ctrlID == "" {
+		return nvmeFunction{}, false
+	}
+	for _, pf := range emulationFunctions {
+		if pf.EmulationType != NVMeProtocol {
 			continue
 		}
-		if emFunc.CtrlID == ctrlID {
-			if hotplug && !emFunc.Hotplugged {
-				return "", fmt.Errorf("found non-hotplugged function with ctrl ID %s while searching for hotplugged device", ctrlID)
-			}
-			return emFunc.PCIBDF, nil
+		if pf.CtrlID == ctrlID {
+			return nvmeFunction{pf: pf}, true
 		}
-		for _, vf := range emFunc.VFs {
-			if vf.CtrlID != ctrlID {
-				continue
+		for i := range pf.VFs {
+			if pf.VFs[i].CtrlID == ctrlID {
+				return nvmeFunction{pf: pf, vf: &pf.VFs[i]}, true
 			}
-			return vf.PCIBDF, nil
 		}
 	}
+	return nvmeFunction{}, false
+}
 
-	return "", fmt.Errorf("no PCI address found for NVMe controller ID %s", ctrlID)
+// getNVMeFunctionByCtrlID finds the function carrying ctrlID. With hotplug, a
+// controller on a static PF is an error; VFs are never hotplugged and are
+// returned either way.
+func getNVMeFunctionByCtrlID(emulationFunctions EmulationFunctionListResponse, ctrlID string, hotplug bool) (nvmeFunction, error) {
+	function, found := findNVMeFunctionByCtrlID(emulationFunctions, ctrlID)
+	if !found {
+		return nvmeFunction{}, fmt.Errorf("no NVMe function found for controller ID %s", ctrlID)
+	}
+	if hotplug && function.vf == nil && !function.pf.Hotplugged {
+		return nvmeFunction{}, fmt.Errorf("found non-hotplugged function with ctrl ID %s while searching for hotplugged device", ctrlID)
+	}
+	return function, nil
+}
+
+// findRecordedNVMeFunction finds the function a status entry records: the PF
+// with funcVUID, or the VF at bdf under it. An entry without a funcVUID,
+// written before the field existed, is matched by bdf alone, which fails when
+// more than one PCI link lists that address.
+func findRecordedNVMeFunction(emulationFunctions EmulationFunctionListResponse, funcVUID, bdf string) (nvmeFunction, bool, error) {
+	var matches []nvmeFunction
+	for _, pf := range emulationFunctions {
+		if pf.EmulationType != NVMeProtocol || (funcVUID != "" && pf.VUID != funcVUID) {
+			continue
+		}
+		if pf.PCIBDF == bdf || (funcVUID != "" && bdf == "") {
+			matches = append(matches, nvmeFunction{pf: pf})
+		}
+		for i := range pf.VFs {
+			if pf.VFs[i].PCIBDF == bdf {
+				matches = append(matches, nvmeFunction{pf: pf, vf: &pf.VFs[i]})
+			}
+		}
+	}
+	switch len(matches) {
+	case 0:
+		return nvmeFunction{}, false, nil
+	case 1:
+		return matches[0], true, nil
+	default:
+		return nvmeFunction{}, false, fmt.Errorf("NVMe function at PCI address %s (VUID %q) is listed %d times, on more than one PCI link",
+			bdf, funcVUID, len(matches))
+	}
+}
+
+// checkControllerMatchesSpec fails when the function holding ctrlID is not the
+// one the attachment asks for, so a controller left behind under another spec is
+// never adopted. A hotplug attachment always sits on a hotplugged PF; a static
+// one sits on a static PF for "pf" and on a VF otherwise, as getPCI picks them.
+func checkControllerMatchesSpec(ctrlID string, emulationFunctions EmulationFunctionListResponse,
+	functionType string, hotplug bool, pciLink int) error {
+	for _, pf := range emulationFunctions {
+		if pf.EmulationType != NVMeProtocol {
+			continue
+		}
+
+		onVF := false
+		if pf.CtrlID != ctrlID {
+			for _, vf := range pf.VFs {
+				if vf.CtrlID == ctrlID {
+					onVF = true
+					break
+				}
+			}
+			if !onVF {
+				continue
+			}
+		}
+
+		wantVF := !hotplug && functionType != "pf"
+		if onVF != wantVF || pf.Hotplugged != hotplug || (pciLink != anyPCILink && pf.PCILink != pciLink) {
+			return fmt.Errorf("existing controller %s is on %s (hotplugged=%t, PCI controller %d) but the attachment asks for %s (hotplugged=%t, PCI controller %s); detach the attachment that created it first",
+				ctrlID, functionKind(onVF), pf.Hotplugged, pciControllerOfLink(pf.PCILink), functionKind(wantVF), hotplug, pciControllerString(pciLink))
+		}
+		return nil
+	}
+	return fmt.Errorf("no NVMe function found for controller %s", ctrlID)
+}
+
+// checkFunctionOnPCILink fails when a function selectNVMeFunction took from the
+// status or from a persisted VUID is not on pciLink, since neither goes through
+// the link filter of the selectors.
+func checkFunctionOnPCILink(function nvmeFunction, pciLink int) error {
+	if pciLink == anyPCILink || function.pf.PCILink == pciLink {
+		return nil
+	}
+	return fmt.Errorf("%w: NVMe function %s (VUID %q) is on PCI controller %d but the attachment asks for PCI controller %d",
+		ErrPCILinkMismatch, function.bdf(), function.vuid(), function.pciController(), pciControllerOfLink(pciLink))
+}
+
+// checkPCILinkExists fails when no NVMe PF, static or hotplugged, is listed on
+// pciLink, so the selectors could never find a function there. VFs are listed
+// under their PF and share its link.
+func checkPCILinkExists(emulationFunctions EmulationFunctionListResponse, pciLink int) error {
+	if pciLink == anyPCILink {
+		return nil
+	}
+	links := []int32{}
+	for _, pf := range emulationFunctions {
+		if pf.EmulationType != NVMeProtocol {
+			continue
+		}
+		if pf.PCILink == pciLink {
+			return nil
+		}
+		if link := pciControllerOfLink(pf.PCILink); !slices.Contains(links, link) {
+			links = append(links, link)
+		}
+	}
+	slices.Sort(links)
+	return fmt.Errorf("%w: PCI link %d is not available, the DPU has NVMe functions only on PCI links %v",
+		ErrPCILinkMismatch, pciControllerOfLink(pciLink), links)
+}
+
+// functionKind returns "a VF" or "a PF" for use in error messages.
+func functionKind(vf bool) string {
+	if vf {
+		return "a VF"
+	}
+	return "a PF"
+}
+
+// pciControllerOfLink returns the host PCI controller of a SNAP PCI link,
+// counting from 1 as pciControllers does where SNAP counts from 0.
+func pciControllerOfLink(pciLink int) int32 {
+	return int32(pciLink) + 1
+}
+
+// pciControllerString returns the PCI controller of pciLink as text for error
+// messages, or "any" when the attachment does not pin a link.
+func pciControllerString(pciLink int) string {
+	if pciLink == anyPCILink {
+		return "any"
+	}
+	return strconv.Itoa(int(pciControllerOfLink(pciLink)))
 }
 
 // getNamespaceByDeviceName retrieves the namespace ID (NSID) and UUID associated with a given block device name.
@@ -851,139 +1024,163 @@ func controllerSubsystemNQN(ctrlID string, subsystems NvmeSubsystemListResponse)
 }
 
 // resolveOwnedController returns the controller to tear down for deviceName,
-// along with the PCI address it actually sits on.
-func resolveOwnedController(deviceName string, nqn string, pciAddr string, subsystems NvmeSubsystemListResponse,
-	emulationFunctions EmulationFunctionListResponse) (ctrlID string, ctrlPCIAddr string) {
-	ctrlID = getNvmeControllerByPciAddr(pciAddr, emulationFunctions)
-
-	// Only proven foreign ownership makes the recorded controller untouchable. An
-	// empty ctrlID means the function carries no controller and so belongs to
-	// nobody, and an owner the listing does not report leaves the address as
-	// trustworthy as it was before.
-	owner := controllerSubsystemNQN(ctrlID, subsystems)
-	if ctrlID == "" || owner == "" || owner == nqn {
-		return ctrlID, pciAddr
+// along with the function it actually sits on. The function is the one the
+// status records by funcVUID and pciAddr, unless its controller belongs to
+// another subsystem. Otherwise the controller of the device's namespace is
+// used, so an attachment that failed before its PCI address was recorded can
+// still be torn down; found is false when no function could be resolved.
+func resolveOwnedController(deviceName string, nqn string, pciAddr string, funcVUID string,
+	subsystems NvmeSubsystemListResponse, emulationFunctions EmulationFunctionListResponse,
+) (ctrlID string, function nvmeFunction, found bool) {
+	if pciAddr != "" {
+		function, found, err := findRecordedNVMeFunction(emulationFunctions, funcVUID, pciAddr)
+		switch {
+		case err != nil:
+			klog.Errorf("Cannot tell the recorded function of device %s apart, using the controller of the device: %v",
+				deviceName, err)
+		case !found:
+			klog.Infof("No NVMe function is listed at recorded PCI address %s, using the controller of device %s",
+				pciAddr, deviceName)
+		default:
+			// Only proven foreign ownership makes the recorded controller untouchable.
+			// An empty ctrlID means the function carries no controller and so belongs
+			// to nobody, and an owner the listing does not report leaves the function
+			// as trustworthy as it was before.
+			ctrlID = function.ctrlID()
+			owner := controllerSubsystemNQN(ctrlID, subsystems)
+			if ctrlID == "" || owner == "" || owner == nqn {
+				return ctrlID, function, true
+			}
+			klog.Infof("Controller %s at recorded PCI address %s belongs to subsystem %s, not %s, leaving it to its owner",
+				ctrlID, pciAddr, owner, nqn)
+		}
 	}
-
-	klog.Infof("Controller %s at recorded PCI address %s belongs to subsystem %s, not %s, leaving it to its owner",
-		ctrlID, pciAddr, owner, nqn)
 
 	ctrlID = getCtrlByDeviceName(deviceName, subsystems)
 	if ctrlID == "" {
-		return "", ""
+		return "", nvmeFunction{}, false
 	}
 
-	ownedPCIAddr, err := getPciAddrByCtrlID(ctrlID, emulationFunctions, false)
-	if err != nil {
-		klog.Errorf("No PCI address for controller %s of device %s: %v", ctrlID, deviceName, err)
-		return ctrlID, ""
+	function, found = findNVMeFunctionByCtrlID(emulationFunctions, ctrlID)
+	if !found {
+		klog.Errorf("No NVMe function for controller %s of device %s", ctrlID, deviceName)
 	}
-
-	return ctrlID, ownedPCIAddr
+	return ctrlID, function, found
 }
 
 // getVUIDByCtrlID retrieves the emulated function VUID for a controller ID.
 // For VFs this returns the parent PF VUID.
 func getVUIDByCtrlID(ctrlID string, emulationFunctions EmulationFunctionListResponse, hotplug bool) (string, error) {
-	pciBDF, err := getPciAddrByCtrlID(ctrlID, emulationFunctions, hotplug)
+	function, err := getNVMeFunctionByCtrlID(emulationFunctions, ctrlID, hotplug)
 	if err != nil {
 		return "", err
 	}
-	return getFunctionVUIDByPCIAddress(pciBDF, emulationFunctions)
-}
-
-// getFunctionVUIDByPCIAddress retrieves the function VUID for a PCI address.
-// PFs (including hotplugged PFs) return their own VUID. VFs return their parent PF VUID.
-func getFunctionVUIDByPCIAddress(pciAddress string, emulationFunctions EmulationFunctionListResponse) (string, error) {
-	for _, emFunc := range emulationFunctions {
-		if emFunc.EmulationType != NVMeProtocol {
-			continue
-		}
-		if emFunc.PCIBDF == pciAddress {
-			if emFunc.VUID == "" {
-				return "", fmt.Errorf("VUID is empty for NVMe PF at PCI address %s", pciAddress)
-			}
-			return emFunc.VUID, nil
-		}
-		for _, vf := range emFunc.VFs {
-			if vf.PCIBDF == pciAddress {
-				if emFunc.VUID == "" {
-					return "", fmt.Errorf("parent PF VUID is empty for NVMe VF at PCI address %s", pciAddress)
-				}
-				return emFunc.VUID, nil
-			}
-		}
+	if function.funcVUID() == "" {
+		return "", fmt.Errorf("VUID is empty for the NVMe PF of controller %s", ctrlID)
 	}
-	return "", fmt.Errorf("no NVMe function found for PCI address %s", pciAddress)
+	return function.funcVUID(), nil
 }
 
-// getHotplugVUIDByPCIAddress retrieves the VUID of a hotplugged NVMe device by PCI address
-func getHotplugVUIDByPCIAddress(pciAddress string, emulationFunctions EmulationFunctionListResponse) string {
-	for _, emFunc := range emulationFunctions {
-		if emFunc.EmulationType == NVMeProtocol && emFunc.Hotplugged && emFunc.PCIBDF == pciAddress {
-			return emFunc.VUID
-		}
-	}
-	return ""
-}
-
-// getPCIByVUID finds PCI BDF for a hotplugged NVMe device by its VUID
-func getPCIByVUID(emulationFunctions EmulationFunctionListResponse, vuid string) (string, error) {
+// isFreeHotplugFunction reports whether vuid names a hotplugged NVMe function
+// that has no controller.
+func isFreeHotplugFunction(vuid string, emulationFunctions EmulationFunctionListResponse) bool {
 	for _, emFunc := range emulationFunctions {
 		if emFunc.EmulationType == NVMeProtocol && emFunc.Hotplugged && emFunc.VUID == vuid {
-			return emFunc.PCIBDF, nil
+			return emFunc.CtrlID == ""
 		}
 	}
-	return "", fmt.Errorf("no device found with VUID %s", vuid)
+	return false
 }
 
-// getPCIForStaticPF finds first available NVMe Physical Function without a controller
-func getPCIForStaticPF(emulationFunctions EmulationFunctionListResponse) (string, error) {
+// findHotplugNVMeFunction finds the hotplugged NVMe PF with vuid.
+func findHotplugNVMeFunction(emulationFunctions EmulationFunctionListResponse, vuid string) (nvmeFunction, error) {
 	for _, emFunc := range emulationFunctions {
-		if emFunc.EmulationType == NVMeProtocol && !emFunc.Hotplugged && emFunc.CtrlID == "" {
-			return emFunc.PCIBDF, nil
+		if emFunc.EmulationType == NVMeProtocol && emFunc.Hotplugged && emFunc.VUID == vuid {
+			return nvmeFunction{pf: emFunc}, nil
 		}
 	}
-	return "", fmt.Errorf("no available pci bdf found for pf")
+	return nvmeFunction{}, fmt.Errorf("no device found with VUID %s", vuid)
 }
 
-// getPCIForVF finds first available NVMe Virtual Function without a controller
-func getPCIForVF(emulationFunctions EmulationFunctionListResponse) (string, error) {
+// anyPCILink disables PCI link filtering in the function selectors.
+const anyPCILink = -1
+
+// selectStaticPF finds first available NVMe Physical Function without a controller
+// on pciLink, or on any link when pciLink is anyPCILink.
+func selectStaticPF(emulationFunctions EmulationFunctionListResponse, pciLink int) (nvmeFunction, error) {
 	for _, emFunc := range emulationFunctions {
-		if emFunc.EmulationType != NVMeProtocol {
+		if emFunc.EmulationType == NVMeProtocol && !emFunc.Hotplugged && emFunc.CtrlID == "" &&
+			(pciLink == anyPCILink || emFunc.PCILink == pciLink) {
+			return nvmeFunction{pf: emFunc}, nil
+		}
+	}
+	return nvmeFunction{}, fmt.Errorf("no available pci bdf found for pf")
+}
+
+// selectVF finds first available NVMe Virtual Function without a controller
+// whose parent PF is static and on pciLink, or on any link when pciLink is
+// anyPCILink.
+func selectVF(emulationFunctions EmulationFunctionListResponse, pciLink int) (nvmeFunction, error) {
+	for _, emFunc := range emulationFunctions {
+		if emFunc.EmulationType != NVMeProtocol || emFunc.Hotplugged ||
+			(pciLink != anyPCILink && emFunc.PCILink != pciLink) {
 			continue
 		}
-		for _, vf := range emFunc.VFs {
-			if vf.CtrlID == "" {
-				return vf.PCIBDF, nil
+		for i := range emFunc.VFs {
+			if emFunc.VFs[i].CtrlID == "" {
+				return nvmeFunction{pf: emFunc, vf: &emFunc.VFs[i]}, nil
 			}
 		}
 	}
-	return "", fmt.Errorf("no available pci bdf found for vf")
+	return nvmeFunction{}, fmt.Errorf("no available pci bdf found for vf")
 }
 
-// getPCI selects the PCI BDF based on the following priority:
-// 1. Use existing PCI address from DPU status if available
-// 2. Find PCI address by VUID for hotplugged devices (fails if VUID provided but not found)
-// 3. For PF: find first available NVMe PF without a controller
-// 4. For VF: find first available NVMe VF without a controller
-func getPCI(emulationFunctions EmulationFunctionListResponse, dpuStatus snapstoragev1.VolumeAttachmentStatusDPU,
-	parameters map[string]string, functionType string) (string, error) {
-	if dpuStatus.PCIDeviceAddress != "" {
-		return dpuStatus.PCIDeviceAddress, nil
+// selectNVMeFunction selects the function to create a controller on, based on
+// the following priority:
+// 1. The function the DPU status records, found by its funcVUID and PCI address
+// 2. The hotplugged function with the VUID parameter (fails if not found)
+// 3. For PF: the first available NVMe PF without a controller
+// 4. For VF: the first available NVMe VF without a controller
+// Steps 1 and 2 fail when the function is not on pciLink; steps 3 and 4 only
+// consider functions on pciLink and fail when the DPU has none on it.
+func selectNVMeFunction(emulationFunctions EmulationFunctionListResponse, dpuStatus snapstoragev1.VolumeAttachmentStatusDPU,
+	parameters map[string]string, functionType string, pciLink int) (nvmeFunction, error) {
+	if recorded := dpuStatus.PrimaryPCIDevice(); recorded.PCIDeviceAddress != "" {
+		function, found, err := findRecordedNVMeFunction(emulationFunctions, recorded.FuncVUID, recorded.PCIDeviceAddress)
+		if err != nil {
+			return nvmeFunction{}, err
+		}
+		if !found {
+			return nvmeFunction{}, fmt.Errorf("recorded NVMe function at PCI address %s (VUID %q) is not listed",
+				recorded.PCIDeviceAddress, recorded.FuncVUID)
+		}
+		if err := checkFunctionOnPCILink(function, pciLink); err != nil {
+			return nvmeFunction{}, err
+		}
+		return function, nil
 	}
 
 	if vuid := parameters["vuid"]; vuid != "" {
-		pciBDF, err := getPCIByVUID(emulationFunctions, vuid)
-		return pciBDF, err
+		function, err := findHotplugNVMeFunction(emulationFunctions, vuid)
+		if err != nil {
+			return nvmeFunction{}, err
+		}
+		if err := checkFunctionOnPCILink(function, pciLink); err != nil {
+			return nvmeFunction{}, err
+		}
+		return function, nil
+	}
+
+	if err := checkPCILinkExists(emulationFunctions, pciLink); err != nil {
+		return nvmeFunction{}, err
 	}
 
 	if functionType == "pf" {
-		return getPCIForStaticPF(emulationFunctions)
+		return selectStaticPF(emulationFunctions, pciLink)
 	}
 
 	// Handle VF case
-	return getPCIForVF(emulationFunctions)
+	return selectVF(emulationFunctions, pciLink)
 }
 
 // convertStringMapToInterfaceMap converts a map[string]string to map[string]interface{}
@@ -1004,16 +1201,21 @@ func convertStringMapToInterfaceMap(input map[string]string) map[string]interfac
 }
 
 // getControllerParams builds the parameters for a controller creation request
-func getControllerParams(nqn string, pciBDF string, parameters map[string]string) map[string]interface{} {
+// on function. The function is named by its own VUID, since with socket direct
+// its PCI BDF can be listed on both links; the BDF is only sent for a function
+// SNAP lists without a VUID.
+func getControllerParams(nqn string, function nvmeFunction, parameters map[string]string) map[string]interface{} {
 	params := convertStringMapToInterfaceMap(parameters)
 
 	params["nqn"] = nqn
 	params["suspended"] = true
 
-	if pciBDF != "00:00.0" {
-		params["pci_bdf"] = pciBDF
-	} else if parameters["vuid"] != "" {
-		params["vuid"] = parameters["vuid"]
+	delete(params, "vuid")
+	delete(params, "pci_bdf")
+	if vuid := function.vuid(); vuid != "" {
+		params["vuid"] = vuid
+	} else {
+		params["pci_bdf"] = function.bdf()
 	}
 
 	return params

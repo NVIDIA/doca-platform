@@ -4630,6 +4630,7 @@ BdevAttrs represents the attributes of the underlying block device
 
 
 _Appears in:_
+- [PCIDevice](#pcidevice)
 - [VolumeAttachmentStatusDPU](#volumeattachmentstatusdpu)
 
 | Field | Description | Default | Validation |
@@ -5024,6 +5025,7 @@ FSdevAttrs represents the attributes of the underlying filesystem device
 
 
 _Appears in:_
+- [PCIDevice](#pcidevice)
 - [VolumeAttachmentStatusDPU](#volumeattachmentstatusdpu)
 
 | Field | Description | Default | Validation |
@@ -5042,6 +5044,7 @@ _Underlying type:_ _string_
 _Appears in:_
 - [DPUVolumeAttachmentSpec](#dpuvolumeattachmentspec)
 - [FunctionTypeConfig](#functiontypeconfig)
+- [PCIDevice](#pcidevice)
 - [VolumeAttachmentSpec](#volumeattachmentspec)
 
 | Field | Description |
@@ -5124,6 +5127,31 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `name` _string_ | Name specifies the name of the referenced object |  | MinLength: 1 <br />Required: \{\} <br /> |
 | `namespace` _string_ | Namespace specifies the namespace where the referenced object exists |  | MinLength: 1 <br />Required: \{\} <br /> |
+
+
+#### PCIDevice
+
+
+
+PCIDevice describes the emulated function a volume is exposed on through one
+host PCI controller (link)
+
+
+
+_Appears in:_
+- [VolumeAttachmentStatusDPU](#volumeattachmentstatusdpu)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `pciController` _integer_ | PCIController is the host PCI controller (link) the function is on, or 0<br />when the link is not known: a function other than an NVMe block function,<br />whose link is not read, or one recorded by an older node driver |  | Maximum: 2 <br />Minimum: 0 <br />Required: \{\} <br /> |
+| `funcType` _[FunctionType](#functiontype)_ | FuncType is the type of the emulated function |  | Enum: [pf vf] <br />Required: \{\} <br /> |
+| `hotplugFunc` _boolean_ | HotplugFunc indicates the emulated function was hotplugged |  | Required: \{\} <br /> |
+| `pciDeviceAddress` _string_ | PCI device address in the following format: (bus:device.function) |  | Optional: \{\} <br /> |
+| `deviceName` _string_ | The name of the device that was created by the storage vendor plugin |  | Optional: \{\} <br /> |
+| `funcVUID` _string_ | The VUID of the emulated function. For a VF, this is the parent PF VUID. |  | Optional: \{\} <br /> |
+| `bdevAttrs` _[BdevAttrs](#bdevattrs)_ | The attributes of the underlying block device |  | Optional: \{\} <br /> |
+| `fsdevAttrs` _[FSdevAttrs](#fsdevattrs)_ | The attributes of the underlying filesystem device |  | Optional: \{\} <br /> |
+| `parameters` _object (keys:string, values:string)_ | Parameters are the publish parameters of the VolumeAttachment the<br />function was exposed with |  | Optional: \{\} <br /> |
 
 
 #### SVVolumeAttachment
@@ -5280,6 +5308,7 @@ _Appears in:_
 | `parameters` _object (keys:string, values:string)_ | Opaque static publish properties of the volume returned by the plugin |  |  |
 | `functionType` _[FunctionType](#functiontype)_ | FunctionType is the type of the emulated function that should be used to<br />attach the volume |  | Enum: [pf vf] <br />Required: \{\} <br /> |
 | `hotplugFunction` _boolean_ | HotplugFunction is a boolean flag that indicates if the emulated function<br />should be hotplugged |  | Required: \{\} <br /> |
+| `pciControllers` _integer array_ | PCIControllers lists the host PCI controllers (links) the volume should<br />be attached through, counting from 1. Only one controller is supported:<br />the volume is attached through a single function on that link. Omitting<br />the field, or an empty list, requests no specific link: the volume is<br />attached through a single function on whichever link SNAP picks. |  | MaxItems: 1 <br />items:Maximum: 2 <br />items:Minimum: 1 <br />Optional: \{\} <br /> |
 
 
 #### VolumeAttachmentStatus
@@ -5314,11 +5343,12 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `attached` _boolean_ | Indicates the volume is successfully attached to the DPU node |  |  |
-| `pciDeviceAddress` _string_ | PCI device address in the following format: (bus:device.function) |  |  |
-| `deviceName` _string_ | The name of the device that was created by the storage vendor plugin |  |  |
-| `funcVUID` _string_ | The VUID of the emulated function. For a VF, this is the parent PF VUID. |  |  |
-| `bdevAttrs` _[BdevAttrs](#bdevattrs)_ | The attributes of the underlying block device |  | Optional: \{\} <br /> |
-| `fsdevAttrs` _[FSdevAttrs](#fsdevattrs)_ | The attributes of the underlying filesystem device |  | Optional: \{\} <br /> |
+| `pciDevices` _[PCIDevice](#pcidevice) array_ | PCIDevices lists the emulated functions the volume is exposed on, one per<br />host PCI controller (link). An entry of a volume that is not attached yet<br />can be partial: it records what a failed attempt created, so it can be<br />cleaned up. |  | Optional: \{\} <br /> |
+| `pciDeviceAddress` _string_ | PCI device address in the following format: (bus:device.function)<br />Deprecated: This field is deprecated and will be removed with v32.0.0.<br />Use pciDevices instead. The node driver still writes it from the primary<br />pciDevices entry, so components that read only this field keep working<br />during a rolling upgrade or a rollback. |  |  |
+| `deviceName` _string_ | The name of the device that was created by the storage vendor plugin<br />Deprecated: This field is deprecated and will be removed with v32.0.0.<br />Use pciDevices instead. The node driver still writes it from the primary<br />pciDevices entry, so components that read only this field keep working<br />during a rolling upgrade or a rollback. |  |  |
+| `funcVUID` _string_ | The VUID of the emulated function. For a VF, this is the parent PF VUID.<br />Deprecated: This field is deprecated and will be removed with v32.0.0.<br />Use pciDevices instead. The node driver still writes it from the primary<br />pciDevices entry, so components that read only this field keep working<br />during a rolling upgrade or a rollback. |  |  |
+| `bdevAttrs` _[BdevAttrs](#bdevattrs)_ | The attributes of the underlying block device<br />Deprecated: This field is deprecated and will be removed with v32.0.0.<br />Use pciDevices instead. The node driver still writes it from the primary<br />pciDevices entry, so components that read only this field keep working<br />during a rolling upgrade or a rollback. |  | Optional: \{\} <br /> |
+| `fsdevAttrs` _[FSdevAttrs](#fsdevattrs)_ | The attributes of the underlying filesystem device<br />Deprecated: This field is deprecated and will be removed with v32.0.0.<br />Use pciDevices instead. The node driver still writes it from the primary<br />pciDevices entry, so components that read only this field keep working<br />during a rolling upgrade or a rollback. |  | Optional: \{\} <br /> |
 
 
 #### VolumeInfo

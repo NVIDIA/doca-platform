@@ -72,17 +72,17 @@ func (mr *MockClientMockRecorder) Close() *gomock.Call {
 }
 
 // DestroyBlockDevice mocks base method.
-func (m *MockClient) DestroyBlockDevice(deviceName string, nsid int, pciAddr string, hotplug bool) error {
+func (m *MockClient) DestroyBlockDevice(deviceName string, nsid int, pciAddr, funcVUID string, hotplug bool) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "DestroyBlockDevice", deviceName, nsid, pciAddr, hotplug)
+	ret := m.ctrl.Call(m, "DestroyBlockDevice", deviceName, nsid, pciAddr, funcVUID, hotplug)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // DestroyBlockDevice indicates an expected call of DestroyBlockDevice.
-func (mr *MockClientMockRecorder) DestroyBlockDevice(deviceName, nsid, pciAddr, hotplug any) *gomock.Call {
+func (mr *MockClientMockRecorder) DestroyBlockDevice(deviceName, nsid, pciAddr, funcVUID, hotplug any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DestroyBlockDevice", reflect.TypeOf((*MockClient)(nil).DestroyBlockDevice), deviceName, nsid, pciAddr, hotplug)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DestroyBlockDevice", reflect.TypeOf((*MockClient)(nil).DestroyBlockDevice), deviceName, nsid, pciAddr, funcVUID, hotplug)
 }
 
 // DestroyFSDevice mocks base method.
@@ -114,15 +114,16 @@ func (mr *MockClientMockRecorder) DestroyMemosDevice(funcVUID, nsid, pciAddr, ho
 }
 
 // ExposeBlockDevice mocks base method.
-func (m *MockClient) ExposeBlockDevice(dpuStatus v1alpha1.VolumeAttachmentStatusDPU, spec v1alpha1.VolumeAttachmentSpec, parameters map[string]string) (int, string, string, string, error) {
+func (m *MockClient) ExposeBlockDevice(dpuStatus v1alpha1.VolumeAttachmentStatusDPU, spec v1alpha1.VolumeAttachmentSpec, parameters map[string]string) (int, string, string, string, int32, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "ExposeBlockDevice", dpuStatus, spec, parameters)
 	ret0, _ := ret[0].(int)
 	ret1, _ := ret[1].(string)
 	ret2, _ := ret[2].(string)
 	ret3, _ := ret[3].(string)
-	ret4, _ := ret[4].(error)
-	return ret0, ret1, ret2, ret3, ret4
+	ret4, _ := ret[4].(int32)
+	ret5, _ := ret[5].(error)
+	return ret0, ret1, ret2, ret3, ret4, ret5
 }
 
 // ExposeBlockDevice indicates an expected call of ExposeBlockDevice.
@@ -167,18 +168,18 @@ func (mr *MockClientMockRecorder) ExposeMemosDevice(dpuStatus, spec, parameters 
 }
 
 // GetBlockFuncVUID mocks base method.
-func (m *MockClient) GetBlockFuncVUID(pciAddr string) (string, error) {
+func (m *MockClient) GetBlockFuncVUID(deviceName, pciAddr string) (string, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "GetBlockFuncVUID", pciAddr)
+	ret := m.ctrl.Call(m, "GetBlockFuncVUID", deviceName, pciAddr)
 	ret0, _ := ret[0].(string)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // GetBlockFuncVUID indicates an expected call of GetBlockFuncVUID.
-func (mr *MockClientMockRecorder) GetBlockFuncVUID(pciAddr any) *gomock.Call {
+func (mr *MockClientMockRecorder) GetBlockFuncVUID(deviceName, pciAddr any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetBlockFuncVUID", reflect.TypeOf((*MockClient)(nil).GetBlockFuncVUID), pciAddr)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetBlockFuncVUID", reflect.TypeOf((*MockClient)(nil).GetBlockFuncVUID), deviceName, pciAddr)
 }
 
 // GetFSFuncVUID mocks base method.

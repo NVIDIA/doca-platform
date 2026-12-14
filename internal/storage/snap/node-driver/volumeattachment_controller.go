@@ -18,6 +18,7 @@ package controllers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"path/filepath"
@@ -39,6 +40,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/util/retry"
 	"k8s.io/klog/v2"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -107,6 +109,11 @@ func (r *VolumeAttachmentReconciler) Reconcile(ctx context.Context, req ctrl.Req
 		return ctrl.Result{}, nil
 	}
 
+	if err := r.migrateLegacyStatus(ctx, volumeAttachment); err != nil {
+		klog.ErrorS(err, "Failed to sync the deprecated status fields with pciDevices")
+		return ctrl.Result{}, err
+	}
+
 	// Wait until storageAttached is set to true before proceeding
 	if !volumeAttachment.Status.StorageAttached {
 		klog.InfoS("storageAttached is not true yet")
@@ -168,37 +175,8 @@ func (r *VolumeAttachmentReconciler) handleAttachment(ctx context.Context, volum
 	}
 	defer cleanup()
 
-	if volumeAttachment.Status.DPU.Attached && volumeAttachment.Status.DPU.DeviceName != "" {
-		// Check if the device exists in SNAP
-		req := &pb.GetDeviceRequest{
-			VolumeId:   volume.Spec.VolumeSpecDPU.CSIReference.PVCRef.Name,
-			DeviceName: volumeAttachment.Status.DPU.DeviceName,
-		}
-
-		_, err = client.GetDevice(ctx, req)
-		if err != nil {
-			klog.InfoS("Device does not exist in SNAP",
-				"DeviceName", volumeAttachment.Status.DPU.DeviceName,
-				"Error", err)
-
-			// Update the status to reflect that the device is no longer attached
-			klog.InfoS("Updating VolumeAttachment status to detached",
-				"DeviceName", volumeAttachment.Status.DPU.DeviceName)
-			volumeAttachment.Status.DPU.Attached = false
-			if updateErr := r.updateVolumeAttachment(ctx, volumeAttachment); updateErr != nil {
-				klog.ErrorS(updateErr, "Failed to update VolumeAttachment status")
-				return ctrl.Result{}, fmt.Errorf("failed to update status: %w", updateErr)
-			}
-			return ctrl.Result{RequeueAfter: time.Second * 1}, nil
-		}
-
-		if err := r.backfillFuncVUID(ctx, client, volumeAttachment, volume); err != nil {
-			klog.ErrorS(err, "Failed to backfill FuncVUID",
-				"Name", volumeAttachment.Name,
-				"PCIDeviceAddress", volumeAttachment.Status.DPU.PCIDeviceAddress)
-		}
-
-		return ctrl.Result{RequeueAfter: time.Second * 10}, nil
+	if recordedDeviceName := volumeAttachment.Status.DPU.PrimaryPCIDevice().DeviceName; volumeAttachment.Status.DPU.Attached && recordedDeviceName != "" {
+		return r.verifyRecordedDevice(ctx, client, volumeAttachment, volume, recordedDeviceName)
 	}
 
 	if err := validateVolumePlugin(ctx, volume.Spec.Request.VolumeMode, client, identityClient); err != nil {
@@ -217,6 +195,18 @@ func (r *VolumeAttachmentReconciler) handleAttachment(ctx context.Context, volum
 	// values in Volume CR Spec.StorageParameters already contain the merged values from DPUVolume and DPUStoragePolicy.
 	storageParameters := maps.Clone(volume.Spec.StorageParameters)
 
+	// pciControllers is immutable, so an attachment it rejects cannot recover by
+	// retrying; the message is reported once and nothing is created.
+	if err := validatePCIControllers(volumeAttachment.Spec.PCIControllers, volume.Spec.Request.VolumeMode, storageParameters); err != nil {
+		klog.ErrorS(err, "Invalid pciControllers", "VolumeAttachment", volumeAttachment.Name)
+		volumeAttachment.Status.Message = err.Error()
+		if updateErr := r.updateVolumeAttachment(ctx, volumeAttachment); updateErr != nil {
+			klog.ErrorS(updateErr, "Failed to update VolumeAttachment status with error message")
+			return ctrl.Result{}, updateErr
+		}
+		return ctrl.Result{}, nil
+	}
+
 	deviceName, err := r.callCreateDeviceAPI(ctx, client, volumeAttachment, volume, storageParameters)
 	if err != nil {
 		klog.ErrorS(err, "Failed to create device via gRPC API")
@@ -228,7 +218,18 @@ func (r *VolumeAttachmentReconciler) handleAttachment(ctx context.Context, volum
 		return ctrl.Result{}, err
 	}
 
-	volumeAttachment.Status.DPU.DeviceName = deviceName
+	shared, err := r.rejectSharedDevice(ctx, volumeAttachment, deviceName)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if shared {
+		return ctrl.Result{RequeueAfter: time.Second * 10}, nil
+	}
+
+	// The expose calls read the device name from the status entry.
+	device := volumeAttachment.Status.DPU.PrimaryPCIDevice()
+	device.DeviceName = deviceName
+	volumeAttachment.Status.DPU.PCIDevices = []snapstoragev1.PCIDevice{device}
 	volumeMode := volume.Spec.Request.VolumeMode
 	if volumeMode == nil {
 		return ctrl.Result{}, fmt.Errorf("volume mode is nil")
@@ -238,7 +239,10 @@ func (r *VolumeAttachmentReconciler) handleAttachment(ctx context.Context, volum
 	var nsID int
 	var uuid string
 	var funcVUID string
+	var pciController int32
 	var fsTag string
+
+	bdevAttrs, fsdevAttrs := device.BdevAttrs, device.FSdevAttrs
 
 	// Update status with error message even on failure to provide visibility
 	// into what went wrong during the expose process so we can know what needs
@@ -248,48 +252,50 @@ func (r *VolumeAttachmentReconciler) handleAttachment(ctx context.Context, volum
 		if isKVBlockType(storageParameters) {
 			nsID, pciAddr, uuid, funcVUID, err = r.exposeMemosDeviceOnSNAP(snapProvResp.GetProviderName(), volumeAttachment, storageParameters)
 		} else {
-			nsID, pciAddr, uuid, funcVUID, err = r.exposeBlockDeviceOnSNAP(snapProvResp.GetProviderName(), volumeAttachment, storageParameters)
+			nsID, pciAddr, uuid, funcVUID, pciController, err = r.exposeBlockDeviceOnSNAP(snapProvResp.GetProviderName(), volumeAttachment, storageParameters)
 		}
 		if nsID > 0 {
-			volumeAttachment.Status.DPU.BdevAttrs.NVMeNsID = int64(nsID)
+			bdevAttrs.NVMeNsID = int64(nsID)
 		}
 		if uuid != "" {
-			volumeAttachment.Status.DPU.BdevAttrs.NVMeUUID = uuid
+			bdevAttrs.NVMeUUID = uuid
 		}
 	case corev1.PersistentVolumeFilesystem:
 		fsTag, pciAddr, funcVUID, err = r.exposeFSDeviceOnSNAP(snapProvResp.GetProviderName(), volumeAttachment, storageParameters)
 		if fsTag != "" {
-			volumeAttachment.Status.DPU.FSdevAttrs = snapstoragev1.FSdevAttrs{FilesystemTag: fsTag}
+			fsdevAttrs = snapstoragev1.FSdevAttrs{FilesystemTag: fsTag}
 		}
 	default:
 		return ctrl.Result{}, fmt.Errorf("unsupported volume mode: %v", *volumeMode)
 	}
 
+	// The volume is exposed on a single function. A failed attempt may report
+	// only part of it, so what it leaves empty keeps the recorded value.
+	if pciAddr != "" {
+		device.PCIDeviceAddress = pciAddr
+	}
 	if funcVUID != "" {
-		volumeAttachment.Status.DPU.FuncVUID = funcVUID
+		device.FuncVUID = funcVUID
+	}
+	if pciController > 0 {
+		device.PCIController = ptr.To(pciController)
+	}
+	volumeAttachment.Status.DPU.PCIDevices = []snapstoragev1.PCIDevice{
+		withVolumeFields(device, volumeAttachment.Spec, bdevAttrs, fsdevAttrs),
 	}
 
-	if pciAddr != "" {
-		volumeAttachment.Status.DPU.PCIDeviceAddress = pciAddr
-	} else if err == nil {
+	if pciAddr == "" && err == nil {
 		err = fmt.Errorf("failed to get PCI device address")
 	}
 
 	if err != nil {
-		klog.ErrorS(err, "Failed to expose device on SNAP")
-		volumeAttachment.Status.Message = err.Error()
-		if updateErr := r.updateVolumeAttachment(ctx, volumeAttachment); updateErr != nil {
-			klog.ErrorS(updateErr, "Failed to update VolumeAttachment status with error message")
-			return ctrl.Result{}, updateErr
-		}
-		return ctrl.Result{}, err
+		return r.reportExposeError(ctx, volumeAttachment, err)
 	}
 
 	volumeAttachment.Status.DPU.Attached = true
 	volumeAttachment.Status.Message = "" // Clear any error message when attachment is successful
 
-	switch *volumeMode {
-	case corev1.PersistentVolumeBlock:
+	if *volumeMode == corev1.PersistentVolumeBlock {
 		klog.InfoS("VolumeAttachment DPU attributes updated",
 			"DeviceName", deviceName,
 			"PCIDeviceAddress", pciAddr,
@@ -298,7 +304,7 @@ func (r *VolumeAttachmentReconciler) handleAttachment(ctx context.Context, volum
 			"BdevAttrs.UUID", uuid,
 			"BlockType", blockType(storageParameters),
 		)
-	case corev1.PersistentVolumeFilesystem:
+	} else {
 		klog.InfoS("VolumeAttachment DPU attributes updated",
 			"DeviceName", deviceName,
 			"PCIDeviceAddress", pciAddr,
@@ -317,6 +323,63 @@ func (r *VolumeAttachmentReconciler) handleAttachment(ctx context.Context, volum
 		"Name", volumeAttachment.Name,
 		"PCIDeviceAddress", pciAddr,
 		"DeviceName", deviceName)
+
+	return ctrl.Result{RequeueAfter: time.Second * 10}, nil
+}
+
+// reportExposeError records a failed expose in the status message.
+func (r *VolumeAttachmentReconciler) reportExposeError(ctx context.Context,
+	volumeAttachment *snapstoragev1.VolumeAttachment, err error) (ctrl.Result, error) {
+	klog.ErrorS(err, "Failed to expose device on SNAP")
+	volumeAttachment.Status.Message = err.Error()
+	if updateErr := r.updateVolumeAttachment(ctx, volumeAttachment); updateErr != nil {
+		klog.ErrorS(updateErr, "Failed to update VolumeAttachment status with error message")
+		return ctrl.Result{}, updateErr
+	}
+	// A link mismatch is not retried: pciControllers is immutable, so a function
+	// recorded on another link, or a link the DPU does not have, cannot be fixed
+	// by retrying. The error stays in status.message until the attachment is
+	// recreated with a pciControllers value the DPU can serve.
+	if errors.Is(err, rpcClient.ErrPCILinkMismatch) {
+		return ctrl.Result{}, nil
+	}
+	return ctrl.Result{}, err
+}
+
+// verifyRecordedDevice checks that the device recorded in the status still
+// exists in SNAP and marks the attachment detached when it does not. Only
+// NotFound means the device is gone; other errors leave the status unchanged.
+func (r *VolumeAttachmentReconciler) verifyRecordedDevice(ctx context.Context, client pb.StoragePluginServiceClient,
+	volumeAttachment *snapstoragev1.VolumeAttachment, volume *snapstoragev1.Volume, recordedDeviceName string) (ctrl.Result, error) {
+	req := &pb.GetDeviceRequest{
+		VolumeId:   volume.Spec.VolumeSpecDPU.CSIReference.PVCRef.Name,
+		DeviceName: recordedDeviceName,
+	}
+
+	if _, err := client.GetDevice(ctx, req); err != nil {
+		if status.Code(err) != codes.NotFound {
+			return ctrl.Result{}, fmt.Errorf("failed to get device %s: %w", recordedDeviceName, err)
+		}
+		klog.InfoS("Device does not exist in SNAP",
+			"DeviceName", recordedDeviceName,
+			"Error", err)
+
+		// Update the status to reflect that the device is no longer attached
+		klog.InfoS("Updating VolumeAttachment status to detached",
+			"DeviceName", recordedDeviceName)
+		volumeAttachment.Status.DPU.Attached = false
+		if updateErr := r.updateVolumeAttachment(ctx, volumeAttachment); updateErr != nil {
+			klog.ErrorS(updateErr, "Failed to update VolumeAttachment status")
+			return ctrl.Result{}, fmt.Errorf("failed to update status: %w", updateErr)
+		}
+		return ctrl.Result{RequeueAfter: time.Second * 1}, nil
+	}
+
+	if err := r.backfillFuncVUID(ctx, client, volumeAttachment, volume); err != nil {
+		klog.ErrorS(err, "Failed to backfill FuncVUID",
+			"Name", volumeAttachment.Name,
+			"PCIDeviceAddress", volumeAttachment.Status.DPU.PrimaryPCIDevice().PCIDeviceAddress)
+	}
 
 	return ctrl.Result{RequeueAfter: time.Second * 10}, nil
 }
@@ -340,9 +403,29 @@ func (r *VolumeAttachmentReconciler) handleDetachment(ctx context.Context, volum
 	// Use the fresh object
 	volumeAttachment = existing
 
+	// The cache can still serve the object after our finalizer was removed and
+	// the object deleted; detachment for it has already completed.
+	if !controllerutil.ContainsFinalizer(volumeAttachment, dpuFinalizer) {
+		klog.InfoS("Finalizer already removed, skipping detachment process",
+			"Name", volumeAttachment.Name)
+		return nil
+	}
+
 	if volumeAttachment.Spec.Source.VolumeRef.Name == "" {
 		// No VolumeRef specified, just proceed with finalizer removal
 		klog.InfoS("No VolumeRef specified in VolumeAttachment, nothing to detach")
+		return nil
+	}
+
+	// The device name is persisted with the rest of the device, so an entry
+	// without one never reached SNAP. A PCI address or VUID without a name means
+	// the status is damaged, and only an operator can tell what to tear down.
+	if primary := volumeAttachment.Status.DPU.PrimaryPCIDevice(); primary.DeviceName == "" {
+		if primary.PCIDeviceAddress != "" || primary.FuncVUID != "" {
+			return fmt.Errorf("VolumeAttachment %s records PCI device %q (funcVUID %q) without a device name, refusing to detach",
+				volumeAttachment.Name, primary.PCIDeviceAddress, primary.FuncVUID)
+		}
+		klog.InfoS("No device recorded in VolumeAttachment status, nothing to detach", "Name", volumeAttachment.Name)
 		return nil
 	}
 
@@ -394,18 +477,28 @@ func (r *VolumeAttachmentReconciler) handleDetachment(ctx context.Context, volum
 		}
 		klog.InfoS("Successfully detached from SNAP",
 			"SNAPProvider", snapProvResp.GetProviderName(),
-			"PCIDeviceAddress", volumeAttachment.Status.DPU.PCIDeviceAddress)
+			"PCIDeviceAddress", volumeAttachment.Status.DPU.PrimaryPCIDevice().PCIDeviceAddress)
 	}
 
-	if err := r.callDeleteDeviceAPI(ctx, client, volume.Spec.VolumeSpecDPU.CSIReference.PVCRef.Name, volumeAttachment.Status.DPU.DeviceName); err != nil {
-		klog.ErrorS(err, "Failed to delete device via gRPC API", "DeviceName", volumeAttachment.Status.DPU.DeviceName)
+	deviceName := volumeAttachment.Status.DPU.PrimaryPCIDevice().DeviceName
+	if err := r.callDeleteDeviceAPI(ctx, client, volume.Spec.VolumeSpecDPU.CSIReference.PVCRef.Name, deviceName); err != nil {
+		klog.ErrorS(err, "Failed to delete device via gRPC API", "DeviceName", deviceName)
 		return err
 	}
-	klog.InfoS("Successfully deleted device via gRPC API", "DeviceName", volumeAttachment.Status.DPU.DeviceName)
+	klog.InfoS("Successfully deleted device via gRPC API", "DeviceName", deviceName)
 
-	// Update status to reflect detachment
+	// The device is gone, so its record goes in the same write. A reconcile that
+	// reads this version from a stale cache, before the finalizer removal
+	// reaches it, then finds nothing to detach instead of tearing down again.
 	volumeAttachment.Status.DPU.Attached = false
+	volumeAttachment.Status.DPU.PCIDevices = nil
+	volumeAttachment.Status.DPU.ClearLegacyPCIDevice()
 	if err := r.updateVolumeAttachment(ctx, volumeAttachment); err != nil {
+		if apierrors.IsNotFound(err) {
+			klog.InfoS("VolumeAttachment deleted during detachment, skipping status update",
+				"Name", volumeAttachment.Name)
+			return nil
+		}
 		klog.ErrorS(err, "Failed to update VolumeAttachment status during detachment")
 		return err
 	}
@@ -598,16 +691,16 @@ func (r *VolumeAttachmentReconciler) callCreateDeviceAPI(
 	volumeID := volume.Spec.VolumeSpecDPU.CSIReference.PVCRef.Name
 
 	// If the device exists, get the device name and exit
-	if volumeAttachment.Status.DPU.DeviceName != "" {
+	if recordedDeviceName := volumeAttachment.Status.DPU.PrimaryPCIDevice().DeviceName; recordedDeviceName != "" {
 		req := &pb.GetDeviceRequest{
 			VolumeId:   volumeID,
-			DeviceName: volumeAttachment.Status.DPU.DeviceName,
+			DeviceName: recordedDeviceName,
 		}
 		_, err := client.GetDevice(ctx, req)
 		if err != nil && status.Code(err) != codes.NotFound {
 			return "", fmt.Errorf("failed to get device: %w", err)
 		} else if err == nil {
-			return volumeAttachment.Status.DPU.DeviceName, nil
+			return recordedDeviceName, nil
 		}
 	}
 
@@ -700,10 +793,10 @@ func (r *VolumeAttachmentReconciler) callDeleteDeviceAPI(
 	return nil
 }
 
-func (r *VolumeAttachmentReconciler) exposeBlockDeviceOnSNAP(snapProvider string, volumeAttachment *snapstoragev1.VolumeAttachment, storageParameters map[string]string) (int, string, string, string, error) {
+func (r *VolumeAttachmentReconciler) exposeBlockDeviceOnSNAP(snapProvider string, volumeAttachment *snapstoragev1.VolumeAttachment, storageParameters map[string]string) (int, string, string, string, int32, error) {
 	client, err := r.createSNAPClient(snapProvider)
 	if err != nil {
-		return 0, "", "", "", err
+		return 0, "", "", "", 0, err
 	}
 	defer func() {
 		if err := client.Close(); err != nil {
@@ -726,7 +819,7 @@ func (r *VolumeAttachmentReconciler) exposeMemosDeviceOnSNAP(snapProvider string
 	}()
 
 	klog.InfoS("Exposing MEMOS KV device on SNAP",
-		"DeviceName", volumeAttachment.Status.DPU.DeviceName,
+		"DeviceName", volumeAttachment.Status.DPU.PrimaryPCIDevice().DeviceName,
 		"BlockType", blockType(storageParameters))
 	return client.ExposeMemosDevice(volumeAttachment.Status.DPU, volumeAttachment.Spec, storageParameters)
 }
@@ -743,19 +836,20 @@ func (r *VolumeAttachmentReconciler) exposeFSDeviceOnSNAP(snapProvider string,
 		}
 	}()
 
-	return client.ExposeFSDevice(volumeAttachment.Status.DPU.DeviceName, volumeAttachment.Status.DPU, storageParameters)
+	return client.ExposeFSDevice(volumeAttachment.Status.DPU.PrimaryPCIDevice().DeviceName, volumeAttachment.Status.DPU, storageParameters)
 }
 
-// backfillFuncVUID populates status.dpu.funcVUID for attachments that were exposed
-// before the field existed. It is a no-op once the field is set, and it is skipped
+// backfillFuncVUID populates the funcVUID of the first status.dpu.pciDevices entry
+// when it is missing. It is a no-op once the field is set, and it is skipped
 // when the PCI address is unknown because the VUID is looked up through it.
 func (r *VolumeAttachmentReconciler) backfillFuncVUID(ctx context.Context, pluginClient pb.StoragePluginServiceClient,
 	volumeAttachment *snapstoragev1.VolumeAttachment, volume *snapstoragev1.Volume) error {
-	if volumeAttachment.Status.DPU.FuncVUID != "" {
+	device := volumeAttachment.Status.DPU.PrimaryPCIDevice()
+	if device.FuncVUID != "" {
 		return nil
 	}
 
-	pciAddr := volumeAttachment.Status.DPU.PCIDeviceAddress
+	pciAddr := device.PCIDeviceAddress
 	if pciAddr == "" {
 		klog.InfoS("Skipping FuncVUID backfill, PCI device address is unknown", "Name", volumeAttachment.Name)
 		return nil
@@ -775,12 +869,13 @@ func (r *VolumeAttachmentReconciler) backfillFuncVUID(ctx context.Context, plugi
 		return fmt.Errorf("SNAP provider name is empty")
 	}
 
-	funcVUID, err := r.getFuncVUIDFromSNAP(snapProvResp.GetProviderName(), pciAddr, *volumeMode, volume.Spec.StorageParameters)
+	funcVUID, err := r.getFuncVUIDFromSNAP(snapProvResp.GetProviderName(), device.DeviceName, pciAddr, *volumeMode,
+		volume.Spec.StorageParameters)
 	if err != nil {
 		return err
 	}
 
-	volumeAttachment.Status.DPU.FuncVUID = funcVUID
+	volumeAttachment.Status.DPU.PCIDevices[0].FuncVUID = funcVUID
 	if err := r.updateVolumeAttachment(ctx, volumeAttachment); err != nil {
 		return fmt.Errorf("failed to update status: %w", err)
 	}
@@ -792,9 +887,10 @@ func (r *VolumeAttachmentReconciler) backfillFuncVUID(ctx context.Context, plugi
 	return nil
 }
 
-// getFuncVUIDFromSNAP queries SNAP for the emulated function VUID exposed at pciAddr.
-// Block NVMe uses the SNAP4 listing; MEMOS uses doca_nvme_get_emulation_functions.
-func (r *VolumeAttachmentReconciler) getFuncVUIDFromSNAP(snapProvider, pciAddr string, volumeMode corev1.PersistentVolumeMode, storageParameters map[string]string) (string, error) {
+// getFuncVUIDFromSNAP queries SNAP for the emulated function VUID deviceName is
+// exposed through at pciAddr.
+func (r *VolumeAttachmentReconciler) getFuncVUIDFromSNAP(snapProvider, deviceName, pciAddr string,
+	volumeMode corev1.PersistentVolumeMode, storageParameters map[string]string) (string, error) {
 	client, err := r.createSNAPClient(snapProvider)
 	if err != nil {
 		return "", err
@@ -810,7 +906,7 @@ func (r *VolumeAttachmentReconciler) getFuncVUIDFromSNAP(snapProvider, pciAddr s
 		if isKVBlockType(storageParameters) {
 			return client.GetMemosFuncVUID(pciAddr)
 		}
-		return client.GetBlockFuncVUID(pciAddr)
+		return client.GetBlockFuncVUID(deviceName, pciAddr)
 	case corev1.PersistentVolumeFilesystem:
 		return client.GetFSFuncVUID(pciAddr)
 	default:
@@ -833,21 +929,22 @@ func (r *VolumeAttachmentReconciler) detachFromSNAP(snapProvider string, volumeA
 		return fmt.Errorf("volumeMode is nil - cannot determine detach routine")
 	}
 
+	primary := volumeAttachment.Status.DPU.PrimaryPCIDevice()
 	switch *volumeMode {
 	case corev1.PersistentVolumeBlock:
 		if isKVBlockType(storageParameters) {
 			return client.DestroyMemosDevice(
-				volumeAttachment.Status.DPU.FuncVUID,
-				int(volumeAttachment.Status.DPU.BdevAttrs.NVMeNsID),
-				volumeAttachment.Status.DPU.PCIDeviceAddress,
+				primary.FuncVUID,
+				int(primary.BdevAttrs.NVMeNsID),
+				primary.PCIDeviceAddress,
 				volumeAttachment.Spec.FunctionTypeConfig.HotplugFunction,
-				volumeAttachment.Status.DPU.DeviceName)
+				primary.DeviceName)
 		}
-		return client.DestroyBlockDevice(volumeAttachment.Status.DPU.DeviceName,
-			int(volumeAttachment.Status.DPU.BdevAttrs.NVMeNsID), volumeAttachment.Status.DPU.PCIDeviceAddress,
+		return client.DestroyBlockDevice(primary.DeviceName,
+			int(primary.BdevAttrs.NVMeNsID), primary.PCIDeviceAddress, primary.FuncVUID,
 			volumeAttachment.Spec.FunctionTypeConfig.HotplugFunction)
 	case corev1.PersistentVolumeFilesystem:
-		return client.DestroyFSDevice(volumeAttachment.Status.DPU.DeviceName, volumeAttachment.Status.DPU.PCIDeviceAddress)
+		return client.DestroyFSDevice(primary.DeviceName, primary.PCIDeviceAddress)
 	default:
 		return fmt.Errorf("unsupported volume mode: %s", *volumeMode)
 	}
@@ -871,6 +968,120 @@ func isKVBlockType(storageParameters map[string]string) bool {
 	return blockType(storageParameters) == snapstoragev1.BlockTypeKV
 }
 
+// validatePCIControllers rejects a malformed pciControllers value, and any value
+// on a volume that is not exposed as an NVMe block device, the only emulation
+// that supports choosing PCI controllers.
+func validatePCIControllers(pciControllers []int32, volumeMode *corev1.PersistentVolumeMode, storageParameters map[string]string) error {
+	pciController, err := snapstoragev1.ParsePCIControllers(pciControllers)
+	if err != nil {
+		return err
+	}
+	if pciController == 0 {
+		return nil
+	}
+	if volumeMode == nil || *volumeMode != corev1.PersistentVolumeBlock || blockType(storageParameters) != snapstoragev1.BlockTypeNVMe {
+		return fmt.Errorf("pciControllers %v is only supported for NVMe block volumes", pciControllers)
+	}
+	return nil
+}
+
+// withVolumeFields sets on device the function type, hotplug flag and publish
+// parameters the volume is attached with, and its block or filesystem
+// attributes. A device without a PCI controller gets 0, since only the NVMe
+// block path reads the link of its function from SNAP.
+func withVolumeFields(device snapstoragev1.PCIDevice, spec snapstoragev1.VolumeAttachmentSpec,
+	bdevAttrs snapstoragev1.BdevAttrs, fsdevAttrs snapstoragev1.FSdevAttrs) snapstoragev1.PCIDevice {
+	if device.PCIController == nil {
+		device.PCIController = ptr.To[int32](0)
+	}
+	device.FuncType = spec.FunctionTypeConfig.FunctionType
+	device.HotplugFunc = ptr.To(spec.FunctionTypeConfig.HotplugFunction)
+	device.BdevAttrs = bdevAttrs
+	device.FSdevAttrs = fsdevAttrs
+	device.Parameters = nil
+	if len(spec.Parameters) > 0 {
+		device.Parameters = maps.Clone(spec.Parameters)
+	}
+	return device
+}
+
+// migrateLegacyStatus copies the device recorded in the deprecated status.dpu
+// fields into pciDevices, and rewrites those fields when they do not match the
+// primary pciDevices entry. A VolumeAttachment attached by an older node driver
+// records its device only in those fields.
+func (r *VolumeAttachmentReconciler) migrateLegacyStatus(ctx context.Context,
+	volumeAttachment *snapstoragev1.VolumeAttachment) error {
+	dpuStatus := &volumeAttachment.Status.DPU
+	if len(dpuStatus.PCIDevices) == 0 {
+		if !dpuStatus.HasLegacyPCIDevice() {
+			return nil
+		}
+		legacy := dpuStatus.LegacyPCIDevice()
+		dpuStatus.PCIDevices = []snapstoragev1.PCIDevice{
+			withVolumeFields(legacy, volumeAttachment.Spec, legacy.BdevAttrs, legacy.FSdevAttrs),
+		}
+		klog.InfoS("Copying the deprecated status fields into pciDevices",
+			"VolumeAttachment", volumeAttachment.Name,
+			"DeviceName", legacy.DeviceName,
+			"PCIDeviceAddress", legacy.PCIDeviceAddress)
+	} else if !dpuStatus.SyncLegacyPCIDevice() {
+		return nil
+	}
+	return r.updateVolumeAttachment(ctx, volumeAttachment)
+}
+
+// rejectSharedDevice reports whether deviceName is already recorded by another
+// VolumeAttachment on this node, recording the conflict in the status message.
+// SNAP objects are found through the device name alone, so a second attachment
+// would reuse the first one's controller and destroy it on detach.
+func (r *VolumeAttachmentReconciler) rejectSharedDevice(ctx context.Context,
+	volumeAttachment *snapstoragev1.VolumeAttachment, deviceName string) (bool, error) {
+	owner, err := r.deviceOwner(ctx, volumeAttachment, deviceName)
+	if err != nil {
+		return false, err
+	}
+	if owner == "" {
+		return false, nil
+	}
+
+	conflict := fmt.Errorf("device %s is already attached by VolumeAttachment %s", deviceName, owner)
+	klog.ErrorS(conflict, "Refusing to attach", "VolumeAttachment", volumeAttachment.Name)
+	volumeAttachment.Status.Message = conflict.Error()
+	if err := r.updateVolumeAttachment(ctx, volumeAttachment); err != nil {
+		klog.ErrorS(err, "Failed to update VolumeAttachment status with error message")
+		return true, err
+	}
+	return true, nil
+}
+
+// deviceOwner returns another VolumeAttachment on this node whose status
+// already records deviceName, or an empty string when there is none.
+func (r *VolumeAttachmentReconciler) deviceOwner(ctx context.Context,
+	self *snapstoragev1.VolumeAttachment, deviceName string) (string, error) {
+	volumeAttachments := &snapstoragev1.VolumeAttachmentList{}
+	if err := r.List(ctx, volumeAttachments); err != nil {
+		return "", fmt.Errorf("failed to list VolumeAttachments: %w", err)
+	}
+	for i := range volumeAttachments.Items {
+		other := &volumeAttachments.Items[i]
+		if other.UID == self.UID || other.Spec.NodeName != r.NodeName {
+			continue
+		}
+		for _, device := range other.Status.DPU.PCIDevices {
+			if device.DeviceName == deviceName {
+				return client.ObjectKeyFromObject(other).String(), nil
+			}
+		}
+		// An attachment not yet copied into pciDevices records its device only in
+		// the deprecated field. Once pciDevices is set, it is the record and the
+		// deprecated field only mirrors its primary entry.
+		if len(other.Status.DPU.PCIDevices) == 0 && other.Status.DPU.DeviceName == deviceName { //nolint:staticcheck
+			return client.ObjectKeyFromObject(other).String(), nil
+		}
+	}
+	return "", nil
+}
+
 // SetupWithManager sets up the controller with the Manager.
 func (r *VolumeAttachmentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 
@@ -880,6 +1091,11 @@ func (r *VolumeAttachmentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 }
 
 func (r *VolumeAttachmentReconciler) updateVolumeAttachment(ctx context.Context, volumeAttachment *snapstoragev1.VolumeAttachment) error {
+	// A host controller or node driver older than pciDevices reads only the
+	// deprecated fields, and the compatibility policy requires both to keep
+	// working until v32.0.0 removes them.
+	volumeAttachment.Status.DPU.SyncLegacyPCIDevice()
+
 	// Get desired state values that we'll check for after update
 	desiredDPU := volumeAttachment.Status.DPU
 	desiredMessage := volumeAttachment.Status.Message

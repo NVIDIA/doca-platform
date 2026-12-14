@@ -174,8 +174,14 @@ var _ = Describe("DPUVolumeAttachment Controller", Ordered, func() {
 			Eventually(func(g Gomega) {
 				g.Expect(testClientDPU.Get(ctx, volumeAttachmentKey, volumeAttachment)).NotTo(HaveOccurred())
 				volumeAttachment.Status.DPU.Attached = true
-				volumeAttachment.Status.DPU.PCIDeviceAddress = "0000:03:00.0"
-				volumeAttachment.Status.DPU.DeviceName = "/dev/nvme0n1"
+				volumeAttachment.Status.DPU.PCIDevices = []storagev1.PCIDevice{{
+					PCIController:    ptr.To[int32](0),
+					FuncType:         storagev1.FunctionTypeVF,
+					HotplugFunc:      ptr.To(false),
+					PCIDeviceAddress: "0000:03:00.0",
+					DeviceName:       "/dev/nvme0n1",
+					BdevAttrs:        storagev1.BdevAttrs{NVMeNsID: 1},
+				}}
 				g.Expect(testClientDPU.Status().Update(ctx, volumeAttachment)).NotTo(HaveOccurred())
 			}, timeout, interval).Should(Succeed())
 
@@ -198,7 +204,8 @@ var _ = Describe("DPUVolumeAttachment Controller", Ordered, func() {
 			By("Backfill function VUID on the existing VolumeAttachment")
 			Eventually(func(g Gomega) {
 				g.Expect(testClientDPU.Get(ctx, volumeAttachmentKey, volumeAttachment)).NotTo(HaveOccurred())
-				volumeAttachment.Status.DPU.FuncVUID = "test-function-vuid"
+				g.Expect(volumeAttachment.Status.DPU.PCIDevices).To(HaveLen(1))
+				volumeAttachment.Status.DPU.PCIDevices[0].FuncVUID = "test-function-vuid"
 				g.Expect(testClientDPU.Status().Update(ctx, volumeAttachment)).NotTo(HaveOccurred())
 			}, timeout, interval).Should(Succeed())
 

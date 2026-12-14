@@ -361,7 +361,7 @@ func (s *StoragePluginServer) DeleteDevice(ctx context.Context, req *pb.DeleteDe
 	}
 
 	resp := &pb.DeleteDeviceResponse{}
-	klog.Infof("Successfully deleted device: %+v", controllerName)
+	klog.Infof("Successfully deleted device %s (NVMe controller %s)", req.DeviceName, controllerName)
 	return resp, nil
 }
 

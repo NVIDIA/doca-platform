@@ -550,7 +550,7 @@ linters:
         linters:
           - kubeapilinter
       - path: api/storage/v1alpha1/volumeattachment_types.go
-        text: "optionalfields: field (VolumeAttachmentStatusDPU.BdevAttrs|VolumeAttachmentStatusDPU.FSdevAttrs|VolumeAttachmentStatus.StorageAttached|VolumeAttachmentStatus.Message|VolumeAttachmentStatus.DPU)"
+        text: "optionalfields: field (VolumeAttachmentStatusDPU.BdevAttrs|VolumeAttachmentStatusDPU.FSdevAttrs|VolumeAttachmentStatus.StorageAttached|VolumeAttachmentStatus.Message|VolumeAttachmentStatus.DPU|PCIDevice.PCIDeviceAddress|PCIDevice.DeviceName|PCIDevice.FuncVUID|PCIDevice.BdevAttrs|PCIDevice.FSdevAttrs|VolumeAttachmentSpec.PCIControllers)"
         linters:
           - kubeapilinter
       - path: api/vpc/v1alpha1/dpuvirtualnetwork_types.go

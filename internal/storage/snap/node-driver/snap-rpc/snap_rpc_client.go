@@ -30,8 +30,9 @@ import (
 
 // Client defines the interface for managing device operations
 type Client interface {
-	// ExposeBlockDevice exposes a block device on the SNAP controller
-	ExposeBlockDevice(dpuStatus snapstoragev1.VolumeAttachmentStatusDPU, spec snapstoragev1.VolumeAttachmentSpec, parameters map[string]string) (int, string, string, string, error)
+	// ExposeBlockDevice exposes a block device on the SNAP controller and returns
+	// the host PCI controller (link) of the function, counting from 1
+	ExposeBlockDevice(dpuStatus snapstoragev1.VolumeAttachmentStatusDPU, spec snapstoragev1.VolumeAttachmentSpec, parameters map[string]string) (int, string, string, string, int32, error)
 	// ExposeFSDevice exposes a filesystem device on the SNAP controller
 	ExposeFSDevice(deviceName string, dpuStatus snapstoragev1.VolumeAttachmentStatusDPU,
 		parameters map[string]string) (string, string, string, error)
@@ -40,15 +41,16 @@ type Client interface {
 	ExposeMemosDevice(dpuStatus snapstoragev1.VolumeAttachmentStatusDPU, spec snapstoragev1.VolumeAttachmentSpec,
 		parameters map[string]string) (int, string, string, string, error)
 	// DestroyBlockDevice destroys a block device on the SNAP controller.
-	DestroyBlockDevice(deviceName string, nsid int, pciAddr string, hotplug bool) error
+	DestroyBlockDevice(deviceName string, nsid int, pciAddr string, funcVUID string, hotplug bool) error
 	// DestroyMemosDevice destroys the NVMe front end of a CMX key/value volume on
 	// the SNAP controller. deviceName is the MEMOS volume, whose name is also the
 	// handle of the dedicated subsystem holding the volume's namespace.
 	DestroyMemosDevice(funcVUID string, nsid int, pciAddr string, hotplug bool, deviceName string) error
 	// DestroyFSDevice destroys a filesystem device on the SNAP controller
 	DestroyFSDevice(deviceName string, pciAddr string) error
-	// GetBlockFuncVUID returns the emulated NVMe function VUID exposed at pciAddr
-	GetBlockFuncVUID(pciAddr string) (string, error)
+	// GetBlockFuncVUID returns the emulated NVMe function VUID deviceName is
+	// exposed through at pciAddr
+	GetBlockFuncVUID(deviceName string, pciAddr string) (string, error)
 	// GetMemosFuncVUID returns the emulated NVMe function VUID exposed at pciAddr
 	// on the SNAP5 MEMOS path (doca_nvme_get_emulation_functions).
 	GetMemosFuncVUID(pciAddr string) (string, error)
@@ -78,27 +80,55 @@ func (c *client) memosRPC() MemosJSONRPCClient {
 	return NewMemosJSONRPCClient(c.rpcClient)
 }
 
-// ExposeBlockDevice exposes a block device on the SNAP controller
-func (c *client) ExposeBlockDevice(dpuStatus snapstoragev1.VolumeAttachmentStatusDPU, spec snapstoragev1.VolumeAttachmentSpec, parameters map[string]string) (int, string, string, string, error) {
-	deviceName := dpuStatus.DeviceName
+// ExposeBlockDevice exposes a block device on the SNAP controller. Besides the
+// namespace and the function, it returns the host PCI controller (link) the
+// function is on, counting from 1.
+func (c *client) ExposeBlockDevice(dpuStatus snapstoragev1.VolumeAttachmentStatusDPU, spec snapstoragev1.VolumeAttachmentSpec, parameters map[string]string) (int, string, string, string, int32, error) {
 	hotplug := spec.FunctionTypeConfig.HotplugFunction
 	functionType := string(spec.FunctionTypeConfig.FunctionType)
-	funcVUID := dpuStatus.FuncVUID // emulated function VUID (for VF: parent PF VUID)
+	recorded := dpuStatus.PrimaryPCIDevice()
+	deviceName := recorded.DeviceName
+	funcVUID := recorded.FuncVUID // emulated function VUID (for VF: parent PF VUID)
 	var err error
 
 	if parameters == nil {
 		parameters = make(map[string]string)
 	}
 
+	pciController, err := snapstoragev1.ParsePCIControllers(spec.PCIControllers)
+	if err != nil {
+		return 0, "", "", funcVUID, 0, err
+	}
+	// pciControllers counts links from 1, SNAP from 0.
+	pciLink := anyPCILink
+	if pciController > 0 {
+		pciLink = int(pciController) - 1
+	}
+
+	emulationFunctions, err := EmulationFunctionList(c.rpcClient)
+	if err != nil {
+		klog.Errorf("Failed to retrieve emulation functions: %v", err)
+		return 0, "", "", funcVUID, 0, fmt.Errorf("failed to retrieve emulation functions: %v", err)
+	}
+
 	subsystems, err := NvmeSubsystemList(c.rpcClient)
 	if err != nil {
-		return 0, "", "", funcVUID, fmt.Errorf("failed to retrieve NVMe subsystems: %v", err)
+		return 0, "", "", funcVUID, 0, fmt.Errorf("failed to retrieve NVMe subsystems: %v", err)
 	}
 
 	// An existing namespace keeps whichever subsystem it is already in, which is
 	// what makes a volume attached before this driver moved to a subsystem per
 	// volume keep working: its namespace is still in the shared init subsystem.
 	nqn, nsid, currUUID := getNamespaceByDeviceName(deviceName, subsystems)
+	ctrlID := getCtrlByDeviceName(deviceName, subsystems)
+
+	// Checked before any SNAP object is created, so a misconfigured attachment
+	// leaves no subsystem or namespace behind.
+	if ctrlID == "" {
+		if err := checkPCILinkExists(emulationFunctions, pciLink); err != nil {
+			return 0, "", "", funcVUID, 0, err
+		}
+	}
 
 	// namespaceCreated records that the subsystem listing above predates this
 	// namespace, so the namespace must not be looked up in it further down.
@@ -106,12 +136,12 @@ func (c *client) ExposeBlockDevice(dpuStatus snapstoragev1.VolumeAttachmentStatu
 	if nsid == -1 {
 		nqn = SubsystemNQNForDevice(deviceName)
 		if err := NvmeSubsystemCreate(c.rpcClient, nqn, subsystems); err != nil {
-			return 0, "", "", funcVUID, fmt.Errorf("failed to create subsystem: %v", err)
+			return 0, "", "", funcVUID, 0, fmt.Errorf("failed to create subsystem: %v", err)
 		}
 
 		nsid, currUUID, err = NvmeNamespaceCreate(c.rpcClient, deviceName, nqn, dpuStatus)
 		if err != nil {
-			return 0, "", "", funcVUID, fmt.Errorf("failed to create namespace: %v", err)
+			return 0, "", "", funcVUID, 0, fmt.Errorf("failed to create namespace: %v", err)
 		}
 		namespaceCreated = true
 		klog.Infof("Created new namespace: NQN=%s, NSID=%d, UUID=%s", nqn, nsid, currUUID)
@@ -119,21 +149,13 @@ func (c *client) ExposeBlockDevice(dpuStatus snapstoragev1.VolumeAttachmentStatu
 		klog.Infof("Namespace already exists: NQN=%s, NSID=%d, UUID=%s", nqn, nsid, currUUID)
 	}
 
-	ctrlID := getCtrlByDeviceName(deviceName, subsystems)
-
-	emulationFunctions, err := EmulationFunctionList(c.rpcClient)
-	if err != nil {
-		klog.Errorf("Failed to retrieve emulation functions: %v", err)
-		return 0, "", currUUID, funcVUID, fmt.Errorf("failed to retrieve emulation functions: %v", err)
-	}
-
 	// For hotplug with unknown PCI, discover existing SNAP state or reuse a
 	// persisted FuncVUID before creating a new emulated function.
-	if hotplug && dpuStatus.PCIDeviceAddress == "" {
+	if hotplug && recorded.PCIDeviceAddress == "" {
 		var created bool
-		funcVUID, created, err = resolveHotplugNVMeFuncVUID(c.rpcClient, ctrlID, funcVUID, emulationFunctions)
+		funcVUID, created, err = resolveHotplugNVMeFuncVUID(c.rpcClient, ctrlID, funcVUID, emulationFunctions, pciLink)
 		if err != nil {
-			return nsid, "", currUUID, funcVUID, err
+			return nsid, "", currUUID, funcVUID, 0, err
 		}
 		parameters["vuid"] = funcVUID
 
@@ -142,74 +164,90 @@ func (c *client) ExposeBlockDevice(dpuStatus snapstoragev1.VolumeAttachmentStatu
 		if created {
 			emulationFunctions, err = EmulationFunctionList(c.rpcClient)
 			if err != nil {
-				return nsid, "", currUUID, funcVUID, fmt.Errorf("failed to retrieve emulation functions: %v", err)
+				return nsid, "", currUUID, funcVUID, 0, fmt.Errorf("failed to retrieve emulation functions: %v", err)
 			}
 		}
 	}
 
-	var pciBDF string
+	var function nvmeFunction
 	if ctrlID != "" {
 		klog.Infof("Controller already exists: ID=%s", ctrlID)
-		pciBDF, err = getPciAddrByCtrlID(ctrlID, emulationFunctions, hotplug)
+		if err := checkControllerMatchesSpec(ctrlID, emulationFunctions, functionType, hotplug, pciLink); err != nil {
+			return nsid, "", currUUID, funcVUID, 0, err
+		}
+		function, err = getNVMeFunctionByCtrlID(emulationFunctions, ctrlID, hotplug)
 		if err != nil {
-			return nsid, "", currUUID, funcVUID, fmt.Errorf("failed to get PCI BDF for controller: %v", err)
+			return nsid, "", currUUID, funcVUID, 0, fmt.Errorf("failed to get PCI BDF for controller: %v", err)
 		}
 	} else {
-		ctrlID, pciBDF, err = NvmeControllerCreate(c.rpcClient, nqn, emulationFunctions, dpuStatus, parameters, functionType)
+		ctrlID, function, err = NvmeControllerCreate(c.rpcClient, nqn, emulationFunctions, dpuStatus, parameters, functionType, pciLink)
 		if err != nil {
-			return nsid, "", currUUID, funcVUID, fmt.Errorf("failed to create controller: %v", err)
+			return nsid, "", currUUID, funcVUID, 0, fmt.Errorf("failed to create controller: %w", err)
+		}
+
+		if funcVUID == "" {
+			funcVUID = function.funcVUID()
 		}
 
 		isAttached := !namespaceCreated && isControllerAttachedToNamespace(ctrlID, nqn, nsid, subsystems)
-		if isAttached {
-			klog.Infof("Controller %s is already attached to namespace %d, skipping attachment", ctrlID, nsid)
-		} else {
-			err = NvmeControllerAttachNs(c.rpcClient, ctrlID, nsid)
-			if err != nil {
-				return nsid, pciBDF, currUUID, funcVUID, fmt.Errorf("failed to attach namespace to controller: %v", err)
-			}
-		}
-
-		err = NvmeControllerResume(c.rpcClient, ctrlID)
-		if err != nil {
-			return nsid, pciBDF, currUUID, funcVUID, fmt.Errorf("failed to resume controller: %v", err)
+		if err := attachAndResumeController(c.rpcClient, ctrlID, nsid, isAttached); err != nil {
+			return nsid, function.bdf(), currUUID, funcVUID, 0, err
 		}
 	}
 
 	if hotplug {
 		err = NvmeControllerHotplug(c.rpcClient, ctrlID)
 		if err != nil {
-			return nsid, pciBDF, currUUID, funcVUID, fmt.Errorf("failed to hotplug controller: %v", err)
+			return nsid, function.bdf(), currUUID, funcVUID, 0, fmt.Errorf("failed to hotplug controller: %v", err)
 		}
 
+		// The host enumerates the function on hotplug, so only a fresh listing
+		// has its PCI address.
 		emulationFunctions, err = EmulationFunctionList(c.rpcClient)
 		if err != nil {
 			klog.Errorf("Failed to retrieve emulation functions: %v", err)
-			return nsid, pciBDF, currUUID, funcVUID, fmt.Errorf("failed to retrieve emulation functions: %v", err)
+			return nsid, function.bdf(), currUUID, funcVUID, 0, fmt.Errorf("failed to retrieve emulation functions: %v", err)
 		}
 
-		pciBDF, err = getPciAddrByCtrlID(ctrlID, emulationFunctions, hotplug)
+		function, err = getNVMeFunctionByCtrlID(emulationFunctions, ctrlID, hotplug)
 		if err != nil {
-			return nsid, "", currUUID, funcVUID, fmt.Errorf("failed to get PCI BDF for controller: %v", err)
+			return nsid, "", currUUID, funcVUID, 0, fmt.Errorf("failed to get PCI BDF for controller: %v", err)
 		}
 	}
 
+	pciBDF := function.bdf()
 	if funcVUID == "" {
-		funcVUID, err = getFunctionVUIDByPCIAddress(pciBDF, emulationFunctions)
-		if err != nil {
-			return nsid, pciBDF, currUUID, funcVUID, fmt.Errorf("failed to get function VUID: %v", err)
+		funcVUID = function.funcVUID()
+		if funcVUID == "" {
+			return nsid, pciBDF, currUUID, funcVUID, 0, fmt.Errorf("failed to get function VUID: VUID is empty for the NVMe PF of controller %s", ctrlID)
 		}
 	}
 
-	klog.Infof("Final Device State -> CTRL ID=%s, NSID=%d, PCI BDF=%s, Function UUID (vuid)=%s", ctrlID, nsid, pciBDF, funcVUID)
-	return nsid, pciBDF, currUUID, funcVUID, nil
+	klog.Infof("Final Device State -> CTRL ID=%s, NSID=%d, PCI BDF=%s, Function UUID (vuid)=%s, PCI controller=%d",
+		ctrlID, nsid, pciBDF, funcVUID, function.pciController())
+	return nsid, pciBDF, currUUID, funcVUID, function.pciController(), nil
+}
+
+// attachAndResumeController attaches the namespace to a newly created, still
+// suspended controller unless it is already attached, then resumes it.
+func attachAndResumeController(rpcClient JSONRPCClient, ctrlID string, nsid int, isAttached bool) error {
+	if isAttached {
+		klog.Infof("Controller %s is already attached to namespace %d, skipping attachment", ctrlID, nsid)
+	} else if err := NvmeControllerAttachNs(rpcClient, ctrlID, nsid); err != nil {
+		return fmt.Errorf("failed to attach namespace to controller: %v", err)
+	}
+
+	if err := NvmeControllerResume(rpcClient, ctrlID); err != nil {
+		return fmt.Errorf("failed to resume controller: %v", err)
+	}
+	return nil
 }
 
 // resolveHotplugNVMeFuncVUID picks the hotplug function VUID without creating a
 // duplicate when SNAP already has a controller or the CR already persisted one.
-// The boolean reports whether a new emulated function was created.
+// The boolean reports whether a new emulated function was created, on pciLink.
 func resolveHotplugNVMeFuncVUID(rpcClient JSONRPCClient, ctrlID, persistedFuncVUID string,
-	emulationFunctions EmulationFunctionListResponse) (string, bool, error) {
+	emulationFunctions EmulationFunctionListResponse, pciLink int) (string, bool, error) {
 	if ctrlID != "" {
 		discoveredVUID, err := getVUIDByCtrlID(ctrlID, emulationFunctions, true)
 		if err != nil {
@@ -228,7 +266,7 @@ func resolveHotplugNVMeFuncVUID(rpcClient JSONRPCClient, ctrlID, persistedFuncVU
 		return persistedFuncVUID, false, nil
 	}
 
-	funcVUID, err := NvmeFunctionCreate(rpcClient)
+	funcVUID, err := NvmeFunctionCreate(rpcClient, pciLink)
 	if err != nil {
 		return "", false, fmt.Errorf("failed to create hotplug NVMe function: %v", err)
 	}
@@ -323,7 +361,7 @@ func (c *client) ExposeFSDevice(deviceName string, dpuStatus snapstoragev1.Volum
 		return deviceName + "tag", pciAddr, vuid, fmt.Errorf("failed to start virtio-fs device: %w", err)
 	}
 
-	if dpuStatus.PCIDeviceAddress == "" {
+	if dpuStatus.PrimaryPCIDevice().PCIDeviceAddress == "" {
 		if err := VirtioFSDOCADeviceHotplug(c.rpcClient, deviceName); err != nil {
 			return deviceName + "tag", pciAddr, vuid, fmt.Errorf("failed to hotplug virtio-fs device: %w", err)
 		}
@@ -347,8 +385,9 @@ func (c *client) ExposeFSDevice(deviceName string, dpuStatus snapstoragev1.Volum
 // duplicate when SNAP already has the device or the CR already persisted one.
 func resolveVirtioFSFuncVUID(rpcClient JSONRPCClient, managerName, deviceName string,
 	dpuStatus snapstoragev1.VolumeAttachmentStatusDPU, functionLists []DOCAFunctionList, devices []FSDevice) (string, string, error) {
-	if dpuStatus.PCIDeviceAddress != "" {
-		pciAddr := dpuStatus.PCIDeviceAddress
+	recorded := dpuStatus.PrimaryPCIDevice()
+	if recorded.PCIDeviceAddress != "" {
+		pciAddr := recorded.PCIDeviceAddress
 		vuid, err := GetVUIDByPCIAddress(functionLists, pciAddr)
 		if err != nil {
 			return "", "", fmt.Errorf("failed to get VUID for PCI address: %w", err)
@@ -356,8 +395,8 @@ func resolveVirtioFSFuncVUID(rpcClient JSONRPCClient, managerName, deviceName st
 		return vuid, pciAddr, nil
 	}
 
-	if dpuStatus.FuncVUID != "" {
-		vuid := dpuStatus.FuncVUID
+	if recorded.FuncVUID != "" {
+		vuid := recorded.FuncVUID
 		klog.Infof("Reusing persisted VirtioFS function VUID %s", vuid)
 		pciAddr, err := GetPCIAddressByVUID(functionLists, vuid)
 		if err != nil {
@@ -403,9 +442,11 @@ func ensureVirtioFSDevicePCI(rpcClient JSONRPCClient, deviceName, vuid, pciAddr 
 	return pciAddr, nil
 }
 
-// GetBlockFuncVUID returns the emulated NVMe function VUID exposed at pciAddr.
-// For a VF this is the parent PF VUID.
-func (c *client) GetBlockFuncVUID(pciAddr string) (string, error) {
+// GetBlockFuncVUID returns the emulated NVMe function VUID of the function
+// deviceName is exposed through at pciAddr. For a VF this is the parent PF
+// VUID. The function is found through the controller of deviceName, since
+// with socket direct pciAddr can be listed on both PCI links.
+func (c *client) GetBlockFuncVUID(deviceName string, pciAddr string) (string, error) {
 	if pciAddr == "" {
 		return "", fmt.Errorf("PCI address is empty")
 	}
@@ -415,7 +456,25 @@ func (c *client) GetBlockFuncVUID(pciAddr string) (string, error) {
 		return "", fmt.Errorf("failed to retrieve emulation functions: %v", err)
 	}
 
-	return getFunctionVUIDByPCIAddress(pciAddr, emulationFunctions)
+	subsystems, err := NvmeSubsystemList(c.rpcClient)
+	if err != nil {
+		return "", fmt.Errorf("failed to retrieve NVMe subsystems: %v", err)
+	}
+
+	function, found := findNVMeFunctionByCtrlID(emulationFunctions, getCtrlByDeviceName(deviceName, subsystems))
+	if !found || function.bdf() != pciAddr {
+		function, found, err = findRecordedNVMeFunction(emulationFunctions, "", pciAddr)
+		if err != nil {
+			return "", err
+		}
+		if !found {
+			return "", fmt.Errorf("no NVMe function found for PCI address %s", pciAddr)
+		}
+	}
+	if function.funcVUID() == "" {
+		return "", fmt.Errorf("VUID is empty for the NVMe PF of the function at PCI address %s", pciAddr)
+	}
+	return function.funcVUID(), nil
 }
 
 // GetMemosFuncVUID returns the SNAP5 emulated NVMe function VUID at pciAddr.
@@ -460,8 +519,12 @@ func (c *client) GetFSFuncVUID(pciAddr string) (string, error) {
 	return GetVUIDByPCIAddress(functionLists, pciAddr)
 }
 
-// DestroyBlockDevice destroys a block device on the SNAP controller
-func (c *client) DestroyBlockDevice(deviceName string, nsid int, pciAddr string, hotplug bool) error {
+// DestroyBlockDevice destroys a block device on the SNAP controller.
+func (c *client) DestroyBlockDevice(deviceName string, nsid int, pciAddr string, funcVUID string, hotplug bool) error {
+	if deviceName == "" {
+		return fmt.Errorf("cannot destroy block device at PCI address %q: device name is empty", pciAddr)
+	}
+
 	emulationFunctions, err := EmulationFunctionList(c.rpcClient)
 	if err != nil {
 		klog.Errorf("Failed to get emulation functions list: %v", err)
@@ -486,9 +549,14 @@ func (c *client) DestroyBlockDevice(deviceName string, nsid int, pciAddr string,
 		nqn = SubsystemNQNForDevice(deviceName)
 	}
 
-	ctrlID, ctrlPCIAddr := resolveOwnedController(deviceName, nqn, pciAddr, subsystems, emulationFunctions)
+	ctrlID, ctrlFunction, ctrlFunctionFound := resolveOwnedController(deviceName, nqn, pciAddr, funcVUID,
+		subsystems, emulationFunctions)
 	if ctrlID == "" {
-		klog.Errorf("No controller of device %s found at PCI address: %s", deviceName, pciAddr)
+		if pciAddr == "" {
+			klog.Infof("No controller of device %s to destroy, none was recorded", deviceName)
+		} else {
+			klog.Errorf("No controller of device %s found at PCI address: %s", deviceName, pciAddr)
+		}
 	} else if hotplug {
 		err = NvmeControllerHotunplug(c.rpcClient, ctrlID)
 		if err != nil {
@@ -529,14 +597,21 @@ func (c *client) DestroyBlockDevice(deviceName string, nsid int, pciAddr string,
 
 	// The function is addressed through the controller that was proven to be this
 	// volume's, so a stale pciAddr can no longer reach another volume's function.
-	if hotplug && ctrlPCIAddr != "" {
-		vuid := getHotplugVUIDByPCIAddress(ctrlPCIAddr, emulationFunctions)
-		if vuid != "" {
+	if hotplug && ctrlFunctionFound {
+		if vuid := ctrlFunction.pf.VUID; ctrlFunction.vf == nil && ctrlFunction.pf.Hotplugged && vuid != "" {
 			err = NvmeFunctionDestroy(c.rpcClient, vuid)
 			if err != nil {
 				return fmt.Errorf("failed to destroy NVMe function: %v", err)
 			}
 			klog.Infof("Successfully destroyed NVMe function ID %s", vuid)
+		}
+	} else if hotplug && ctrlID == "" && funcVUID != "" {
+		// A recorded function that has a controller is in use
+		if isFreeHotplugFunction(funcVUID, emulationFunctions) {
+			if err := NvmeFunctionDestroy(c.rpcClient, funcVUID); err != nil {
+				return fmt.Errorf("failed to destroy NVMe function %s without a controller: %v", funcVUID, err)
+			}
+			klog.Infof("Successfully destroyed NVMe function ID %s that had no controller", funcVUID)
 		}
 	}
 
@@ -723,7 +798,7 @@ func memosVolumeSubsystem(baseNQN, volumeName string) (name, nqn string) {
 // ExposeMemosDevice exposes a CMX key/value volume as an NVMe KV namespace.
 //
 // The MEMOS side is the plugin's: it connects the target and creates the volume,
-// and dpuStatus.DeviceName is that volume name. This builds the NVMe front end
+// and the device name of the recorded status entry is that volume name. This builds the NVMe front end
 // over it - subsystem, KV namespace bound to the volume, and a controller on an
 // emulated function - mirroring how ExposeBlockDevice wraps a bdev. Every step
 // checks the live state first, so a retried attachment converges instead of
@@ -735,11 +810,12 @@ func (c *client) ExposeMemosDevice(dpuStatus snapstoragev1.VolumeAttachmentStatu
 	spec snapstoragev1.VolumeAttachmentSpec, parameters map[string]string) (int, string, string, string, error) {
 	// volumeName is the MEMOS volume the plugin created, which the KV namespace
 	// takes as its backend.
-	volumeName := dpuStatus.DeviceName
-	funcVUID := dpuStatus.FuncVUID
+	recorded := dpuStatus.PrimaryPCIDevice()
+	volumeName := recorded.DeviceName
+	funcVUID := recorded.FuncVUID
 	// The namespace listing does not report the NGUID, so the value recorded on
 	// the CR is the only source once the namespace exists.
-	hostNGUID := dpuStatus.BdevAttrs.NVMeUUID
+	hostNGUID := recorded.BdevAttrs.NVMeUUID
 
 	// The MEMOS path exposes the KV namespace over a static NVMe function or a
 	// hotplug switch port, neither of which selects a VF. Reject vf rather than
@@ -786,7 +862,7 @@ func (c *client) ExposeMemosDevice(dpuStatus snapstoragev1.VolumeAttachmentStatu
 			return 0, "", hostNGUID, funcVUID, err
 		}
 
-		nsid = int(dpuStatus.BdevAttrs.NVMeNsID)
+		nsid = int(recorded.BdevAttrs.NVMeNsID)
 		if nsid < 1 {
 			nsid = 1
 		}

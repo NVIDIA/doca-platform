@@ -150,17 +150,19 @@ func createFullyAttachedVolumeAttachment(name, namespace string, dpuVolumeAttach
 	va.Status = storagev1.VolumeAttachmentStatus{
 		StorageAttached: true,
 		DPU: storagev1.VolumeAttachmentStatusDPU{
-			Attached:         true,
-			PCIDeviceAddress: testPCIAddress,
-			FuncVUID:         testFuncVUID,
-			DeviceName:       testDeviceName,
-			BdevAttrs: storagev1.BdevAttrs{
-				NVMeNsID: testNVMeNsID,
-				NVMeUUID: testNVMeUUID,
-			},
-			FSdevAttrs: storagev1.FSdevAttrs{
-				FilesystemTag: testFilesystemTag,
-			},
+			Attached: true,
+			PCIDevices: []storagev1.PCIDevice{{
+				PCIDeviceAddress: testPCIAddress,
+				FuncVUID:         testFuncVUID,
+				DeviceName:       testDeviceName,
+				BdevAttrs: storagev1.BdevAttrs{
+					NVMeNsID: testNVMeNsID,
+					NVMeUUID: testNVMeUUID,
+				},
+				FSdevAttrs: storagev1.FSdevAttrs{
+					FilesystemTag: testFilesystemTag,
+				},
+			}},
 		},
 	}
 	return va
@@ -172,8 +174,10 @@ func createPartiallyAttachedVolumeAttachment(name, namespace string, dpuVolumeAt
 	va.Status = storagev1.VolumeAttachmentStatus{
 		StorageAttached: true,
 		DPU: storagev1.VolumeAttachmentStatusDPU{
-			Attached:         true,
-			PCIDeviceAddress: testPCIAddress,
+			Attached: true,
+			PCIDevices: []storagev1.PCIDevice{{
+				PCIDeviceAddress: testPCIAddress,
+			}},
 		},
 	}
 	return va
