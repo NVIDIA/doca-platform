@@ -25,6 +25,7 @@ import (
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	dutil "github.com/nvidia/doca-platform/internal/provisioning/controllers/dpu/util"
 	cutil "github.com/nvidia/doca-platform/internal/provisioning/controllers/util"
+	"github.com/nvidia/doca-platform/pkg/conditions"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -53,9 +54,32 @@ func Ready(ctx context.Context, dpu *provisioningv1.DPU, ctrlCtx *dutil.Controll
 		})
 	}
 
+	health := &statusConditions{
+		status:     state,
+		generation: dpu.Generation,
+	}
+	nodeReady := conditions.ConditionType(provisioningv1.DPUCondNodeReady)
+	ewNICsReady := conditions.ConditionType(provisioningv1.DPUCondEWNICsReady)
+
+	// Post-provisioning E/W NIC runtime config can fail on every device after the DPU
+	// already reached Ready. Stay in Ready phase but report it on EWNICsReady until the
+	// agent reports at least one configured E/W NIC again. It is evaluated before the Node,
+	// from the agent status alone, so a Node failure below does not leave it stale.
+	ewNICsConfigured := true
+	if agentStatus := dpu.Status.AgentStatus; agentStatus != nil {
+		if ready, reason, message := ewnicRuntimeConfigReady(agentStatus.EWNICRuntimeConfig); !ready {
+			logger.Info("E/W NIC runtime configuration is not ready", "dpu", dpu.Name, "namespace", dpu.Namespace, "reason", reason)
+			conditions.AddFalse(health, ewNICsReady, conditions.ConditionReason(reason), conditions.ConditionMessage(message))
+			ewNICsConfigured = false
+		}
+	}
+	if ewNICsConfigured {
+		conditions.AddTrue(health, ewNICsReady)
+	}
+
 	node, err := cutil.GetNodeFromDPUCluster(ctx, ctrlCtx.Client, dpu)
 	if err != nil {
-		updateFalseDPUCondReady(state, "GetNodeFromDPUClusterError", err.Error())
+		conditions.AddFalse(health, nodeReady, "GetNodeFromDPUClusterError", conditions.ConditionMessage(err.Error()))
 		return *state, err
 	}
 
@@ -66,23 +90,14 @@ func Ready(ctx context.Context, dpu *provisioningv1.DPU, ctrlCtx *dutil.Controll
 
 	if !cutil.IsNodeReady(node) {
 		err = fmt.Errorf("DPU's Node %s is not Ready", node.Name)
-		updateFalseDPUCondReady(state, "NodeNotReady", err.Error())
+		conditions.AddFalse(health, nodeReady, "NodeNotReady", conditions.ConditionMessage(err.Error()))
 		return *state, err
 	}
+	conditions.AddTrue(health, nodeReady)
 
-	// Post-provisioning E/W NIC runtime config can fail on every device after the DPU
-	// already reached Ready. Stay in Ready phase but clear DPUCondReady until the
-	// agent reports at least one configured E/W NIC again.
-	if agentStatus := dpu.Status.AgentStatus; agentStatus != nil {
-		if ready, reason, message := ewnicRuntimeConfigReady(agentStatus.EWNICRuntimeConfig); !ready {
-			logger.Info("E/W NIC runtime configuration is not ready", "dpu", dpu.Name, "namespace", dpu.Namespace, "reason", reason)
-			updateFalseDPUCondReady(state, reason, message)
-			return *state, nil
-		}
+	if !ewNICsConfigured {
+		return *state, nil
 	}
-
-	cond := cutil.DPUCondition(provisioningv1.DPUCondReady, "DPUReady", "")
-	cutil.SetDPUCondition(state, cond)
 
 	// An in-place round still has inProgress set. Cluster metadata stays where it
 	// is until DPUSet clears that flag, so this reconcile does not start another
@@ -117,20 +132,12 @@ func reconcileReadyClusterMetadata(ctx context.Context, dpu *provisioningv1.DPU,
 			state.PostProvisioningNodeEffect = ptr.To(true)
 			// Transition to nodeEffect state instead of DPUClusterConfig
 			state.Phase = provisioningv1.DPUNodeEffect
-			updateFalseDPUCondReady(state, "RerunNodeEffect", "rerun node effect")
 			logger.V(3).Info(fmt.Sprintf("node %s needs to update cluster node metadata, triggering node effect", node.Name))
 			return *state, nil
 		}
 		state.Phase = provisioningv1.DPUClusterConfig
-		updateFalseDPUCondReady(state, "RerunClusterConfig", "rerun cluster config")
 		logger.V(3).Info(fmt.Sprintf("node %s needs to update cluster node labels or annotations", node.Name))
 		return *state, nil
 	}
 	return *state, nil
-}
-
-func updateFalseDPUCondReady(status *provisioningv1.DPUStatus, reason string, message string) {
-	cond := cutil.DPUCondition(provisioningv1.DPUCondReady, reason, message)
-	cond.Status = metav1.ConditionFalse
-	cutil.SetDPUCondition(status, cond)
 }

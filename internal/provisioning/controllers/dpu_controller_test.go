@@ -31,6 +31,7 @@ import (
 	"github.com/nvidia/doca-platform/internal/provisioning/controllers/events"
 	cutil "github.com/nvidia/doca-platform/internal/provisioning/controllers/util"
 	"github.com/nvidia/doca-platform/internal/release"
+	"github.com/nvidia/doca-platform/pkg/conditions"
 	testutils "github.com/nvidia/doca-platform/test/utils"
 	"github.com/nvidia/doca-platform/test/utils/informer"
 
@@ -854,6 +855,39 @@ var _ = Describe("DPU", func() {
 			}).WithTimeout(cutil.RequeueInterval + 2*time.Second).WithPolling(500 * time.Millisecond).Should(Succeed())
 		}
 
+		It("DPU: a Ready DPU keeps Ready True when it is first reconciled after an upgrade", func() {
+			By("creating a Ready DPU whose remote Node is Ready")
+			objFetched, _ := startReadyDPUWithRemoteNode("ready-upgrade-"+utilrand.String(5), "10.1.0.1")
+			expectSettledReady(objFetched)
+
+			By("rewriting its conditions to what the previous release stored")
+			readySince := metav1.NewTime(time.Now().Add(-time.Hour).Truncate(time.Second))
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, getObjKey(objFetched), objFetched)).To(Succeed())
+				patch := client.MergeFrom(objFetched.DeepCopy())
+				objFetched.Status.Conditions = []metav1.Condition{{
+					Type:               string(provisioningv1.DPUCondReady),
+					Status:             metav1.ConditionTrue,
+					Reason:             "DPUReady",
+					LastTransitionTime: readySince,
+				}}
+				g.Expect(k8sClient.Status().Patch(ctx, objFetched, patch)).To(Succeed())
+			}).WithTimeout(10 * time.Second).Should(Succeed())
+
+			By("expecting the conditions of this release with Ready still True")
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, getObjKey(objFetched), objFetched)).To(Succeed())
+				for _, conditionType := range provisioningv1.DPUSummaryConditions {
+					g.Expect(conditions.IsTrue(objFetched, conditionType)).To(BeTrue(), string(conditionType))
+				}
+				g.Expect(conditions.IsTrue(objFetched, conditions.TypeReady)).To(BeTrue())
+				ready := meta.FindStatusCondition(objFetched.Status.Conditions, string(provisioningv1.DPUCondReady))
+				g.Expect(ready.Reason).To(Equal(string(conditions.ReasonSuccess)))
+				// The patcher resets the transition time when the reason of a condition changes.
+				g.Expect(ready.LastTransitionTime.Time).To(BeTemporally(">", readySince.Time))
+			}).WithTimeout(20 * time.Second).Should(Succeed())
+		})
+
 		It("DPU: a Ready DPU is reconciled when its DPU-cluster Node changes", func() {
 			By("creating a Ready DPU whose remote Node is Ready")
 			objFetched, node := startReadyDPUWithRemoteNode("ready-node-"+utilrand.String(5), "10.1.0.1")
@@ -868,10 +902,14 @@ var _ = Describe("DPU", func() {
 			Eventually(func(g Gomega) {
 				g.Expect(k8sClient.Get(ctx, getObjKey(objFetched), objFetched)).To(Succeed())
 				g.Expect(objFetched.Status.Phase).To(Equal(provisioningv1.DPUReady))
-				cond := meta.FindStatusCondition(objFetched.Status.Conditions, string(provisioningv1.DPUCondReady))
+				cond := meta.FindStatusCondition(objFetched.Status.Conditions, string(provisioningv1.DPUCondNodeReady))
 				g.Expect(cond).NotTo(BeNil())
 				g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
 				g.Expect(cond.Reason).To(Equal("NodeNotReady"))
+				g.Expect(conditions.IsTrue(objFetched, conditions.ConditionType(provisioningv1.DPUCondProvisioned))).To(BeTrue())
+				ready := meta.FindStatusCondition(objFetched.Status.Conditions, string(provisioningv1.DPUCondReady))
+				g.Expect(ready).NotTo(BeNil())
+				g.Expect(ready.Status).To(Equal(metav1.ConditionFalse))
 			}).WithTimeout(20 * time.Second).Should(Succeed())
 		})
 
@@ -1440,9 +1478,10 @@ func expectClusterConfigFromNode(obj *provisioningv1.DPU) {
 		g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(obj), obj)).To(Succeed())
 		switch obj.Status.Phase {
 		case provisioningv1.DPUClusterConfig:
-			cond := meta.FindStatusCondition(obj.Status.Conditions, string(provisioningv1.DPUCondReady))
+			cond := meta.FindStatusCondition(obj.Status.Conditions, string(provisioningv1.DPUCondProvisioned))
 			g.Expect(cond).NotTo(BeNil())
-			g.Expect(cond.Reason).To(Equal("RerunClusterConfig"))
+			g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(cond.Message).To(Equal(string(provisioningv1.DPUClusterConfig)))
 		case provisioningv1.DPUServiceReadiness:
 			g.Expect(obj.Status.PreviousPhase).To(Equal(provisioningv1.DPUClusterConfig))
 		default:

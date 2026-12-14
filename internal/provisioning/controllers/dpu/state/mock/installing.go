@@ -159,7 +159,6 @@ func NodeEffectRemoval(ctx context.Context, dpu *provisioningv1.DPU, ctrlCtx *du
 		return *state, nil
 	}
 	state.Phase = provisioningv1.DPUReady
-	cutil.SetDPUCondition(state, cutil.DPUCondition(provisioningv1.DPUCondReady, "", ""))
 	return *state, nil
 }
 

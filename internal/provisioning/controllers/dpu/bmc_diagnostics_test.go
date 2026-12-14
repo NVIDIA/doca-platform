@@ -304,6 +304,42 @@ func TestBMCDiagnosticsJob(t *testing.T) {
 	g.Expect(volumes["bmc-ca"].ConfigMap.Name).To(Equal(operatorv1.DefaultCATrustBundleConfigMapName))
 }
 
+// TestBMCDiagnosticsNamesTheFailedStep checks that the header names the step that failed and not
+// Provisioned or Ready, which only report that the DPU failed, also when they turned False last.
+func TestBMCDiagnosticsNamesTheFailedStep(t *testing.T) {
+	g := NewWithT(t)
+	failedAt := time.Date(2026, 11, 22, 10, 29, 0, 0, time.UTC)
+	dpu := &provisioningv1.DPU{
+		Status: provisioningv1.DPUStatus{
+			Conditions: []metav1.Condition{
+				{
+					Type:               provisioningv1.DPUCondOSInstalled.String(),
+					Status:             metav1.ConditionFalse,
+					Reason:             "InstallationTimeout",
+					LastTransitionTime: metav1.NewTime(failedAt),
+				},
+				{
+					Type:               provisioningv1.DPUCondProvisioned.String(),
+					Status:             metav1.ConditionFalse,
+					Reason:             "Failure",
+					LastTransitionTime: metav1.NewTime(failedAt.Add(time.Second)),
+				},
+				{
+					Type:               provisioningv1.DPUCondReady.String(),
+					Status:             metav1.ConditionFalse,
+					Reason:             "Failure",
+					LastTransitionTime: metav1.NewTime(failedAt.Add(time.Second)),
+				},
+			},
+		},
+	}
+
+	failed := newestFailedCondition(dpu)
+
+	g.Expect(failed).NotTo(BeNil())
+	g.Expect(failed.Type).To(Equal(provisioningv1.DPUCondOSInstalled.String()))
+}
+
 func TestBMCDiagnosticsJobResults(t *testing.T) {
 	t.Run("a failed Job", func(t *testing.T) {
 		env := newDiagEnv(t)

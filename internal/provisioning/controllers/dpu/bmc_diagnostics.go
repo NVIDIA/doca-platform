@@ -598,13 +598,15 @@ func (r *DPUReconciler) bmcDiagnosticsJob(ctx context.Context, dpu *provisioning
 }
 
 // newestFailedCondition returns what the DPU last failed on, for the header of the collection: the
-// DPU does not store the phase it failed in. Ready only sums up the others.
+// DPU does not store the phase it failed in. Ready only sums up the others and Provisioned mirrors
+// the phase.
 func newestFailedCondition(dpu *provisioningv1.DPU) *metav1.Condition {
 	var newest *metav1.Condition
 	for i := range dpu.Status.Conditions {
 		c := &dpu.Status.Conditions[i]
 		failed := c.Status == metav1.ConditionFalse &&
-			c.Type != provisioningv1.DPUCondBMCDiagnostics.String() && c.Type != provisioningv1.DPUCondReady.String()
+			c.Type != provisioningv1.DPUCondBMCDiagnostics.String() && c.Type != provisioningv1.DPUCondReady.String() &&
+			c.Type != provisioningv1.DPUCondProvisioned.String()
 		// An unrecoverable failure reported by the DPU agent is the Error condition being True.
 		failed = failed || (c.Type == provisioningv1.DPUCondError.String() && c.Status == metav1.ConditionTrue)
 		if failed && (newest == nil || c.LastTransitionTime.After(newest.LastTransitionTime.Time)) {

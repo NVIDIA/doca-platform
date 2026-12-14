@@ -49,6 +49,7 @@ func TestPatchInPlaceJumpWritesPhaseAndConditionsInOnePatch(t *testing.T) {
 	jumped, ok := state.StartInPlaceReconfig(dpu)
 	g.Expect(ok).To(BeTrue())
 	UpdateDPUStatus(dpu, jumped)
+	setDPUReadySummary(dpu)
 
 	r := &DPUReconciler{ctrlCtx: &util.ControllerContext{Client: c}}
 	g.Expect(r.patchInPlaceJump(ctx, base, dpu)).To(Succeed())
@@ -61,6 +62,9 @@ func TestPatchInPlaceJumpWritesPhaseAndConditionsInOnePatch(t *testing.T) {
 	_, ready := cutil.GetDPUCondition(&stored.Status, provisioningv1.DPUCondReady.String())
 	g.Expect(ready).NotTo(BeNil())
 	g.Expect(ready.Status).To(Equal(metav1.ConditionFalse))
+	_, provisioned := cutil.GetDPUCondition(&stored.Status, provisioningv1.DPUCondProvisioned.String())
+	g.Expect(provisioned).NotTo(BeNil())
+	g.Expect(provisioned.Status).To(Equal(metav1.ConditionFalse))
 	_, reconfiguring := cutil.GetDPUCondition(&stored.Status, provisioningv1.DPUCondReconfiguring.String())
 	g.Expect(reconfiguring).NotTo(BeNil())
 	g.Expect(reconfiguring.Status).To(Equal(metav1.ConditionTrue))

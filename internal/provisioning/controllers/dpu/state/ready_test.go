@@ -149,7 +149,7 @@ var _ = Describe("DPU: Ready", func() {
 			Expect(status.Phase).To(Equal(provisioningv1.DPUReady))
 			Expect(status.Conditions).Should(ContainElement(
 				And(
-					HaveField("Type", provisioningv1.DPUCondReady.String()),
+					HaveField("Type", provisioningv1.DPUCondEWNICsReady.String()),
 					HaveField("Status", metav1.ConditionFalse),
 					HaveField("Reason", "NoEWNICDeviceConfigured"),
 					HaveField("Message", "0/1 E/W NIC devices configured: 0000:03:00 (ApplyFailed)"),
@@ -192,9 +192,8 @@ var _ = Describe("DPU: Ready", func() {
 			Expect(status.Phase).To(Equal(provisioningv1.DPUReady))
 			Expect(status.Conditions).Should(ContainElement(
 				And(
-					HaveField("Type", provisioningv1.DPUCondReady.String()),
+					HaveField("Type", provisioningv1.DPUCondEWNICsReady.String()),
 					HaveField("Status", metav1.ConditionTrue),
-					HaveField("Reason", "DPUReady"),
 				),
 			))
 		})
@@ -215,6 +214,9 @@ var _ = Describe("DPU: Ready", func() {
 				},
 			)
 
+			By("giving the DPU a generation the health conditions have to carry")
+			dpu.Generation = 7
+
 			runForEachInterface(func(installInterface provisioningv1.DPUInstallInterfaceType) {
 				status, err := state.Ready(ctx, dpu,
 					&dutil.ControllerContext{
@@ -228,9 +230,14 @@ var _ = Describe("DPU: Ready", func() {
 				Expect(status.Phase).To(Equal(provisioningv1.DPUReady))
 				Expect(status.Conditions).Should(ContainElements(
 					And(
-						HaveField("Type", provisioningv1.DPUCondReady.String()),
+						HaveField("Type", provisioningv1.DPUCondNodeReady.String()),
 						HaveField("Status", metav1.ConditionTrue),
-						HaveField("Reason", "DPUReady"),
+						HaveField("ObservedGeneration", dpu.Generation),
+					),
+					And(
+						HaveField("Type", provisioningv1.DPUCondEWNICsReady.String()),
+						HaveField("Status", metav1.ConditionTrue),
+						HaveField("ObservedGeneration", dpu.Generation),
 					),
 				))
 			})
@@ -256,14 +263,6 @@ var _ = Describe("DPU: Ready", func() {
 				)
 				Expect(err).To(Succeed())
 				Expect(status.Phase).To(Equal(provisioningv1.DPUClusterConfig))
-				Expect(status.Conditions).Should(ContainElement(
-					And(
-						HaveField("Type", provisioningv1.DPUCondReady.String()),
-						HaveField("Status", metav1.ConditionFalse),
-						HaveField("Reason", "RerunClusterConfig"),
-						HaveField("Message", "rerun cluster config"),
-					),
-				))
 			})
 		})
 
@@ -291,14 +290,6 @@ var _ = Describe("DPU: Ready", func() {
 				Expect(err).To(Succeed())
 				Expect(status.Phase).To(Equal(provisioningv1.DPUNodeEffect))
 				Expect(status.PostProvisioningNodeEffect).To(Equal(ptr.To(true)))
-				Expect(status.Conditions).Should(ContainElement(
-					And(
-						HaveField("Type", provisioningv1.DPUCondReady.String()),
-						HaveField("Status", metav1.ConditionFalse),
-						HaveField("Reason", "RerunNodeEffect"),
-						HaveField("Message", "rerun node effect"),
-					),
-				))
 			})
 		})
 	})
@@ -485,7 +476,7 @@ var _ = Describe("DPU: Ready", func() {
 				Expect(status.Phase).To(Equal(provisioningv1.DPUReady))
 				Expect(status.Conditions).Should(ContainElements(
 					And(
-						HaveField("Type", provisioningv1.DPUCondReady.String()),
+						HaveField("Type", provisioningv1.DPUCondNodeReady.String()),
 						HaveField("Status", metav1.ConditionFalse),
 						HaveField("Reason", "GetNodeFromDPUClusterError"),
 						HaveField("Message", "dpuclusters.provisioning.dpu.nvidia.com \"non-existent-cluster\" not found"),
@@ -515,7 +506,7 @@ var _ = Describe("DPU: Ready", func() {
 				Expect(status.Phase).To(Equal(provisioningv1.DPUReady))
 				Expect(status.Conditions).Should(ContainElements(
 					And(
-						HaveField("Type", provisioningv1.DPUCondReady.String()),
+						HaveField("Type", provisioningv1.DPUCondNodeReady.String()),
 						HaveField("Status", metav1.ConditionFalse),
 						HaveField("Reason", "GetNodeFromDPUClusterError"),
 						HaveField("Message", "nodes \"dpu-ready-test\" not found"),
@@ -560,12 +551,75 @@ var _ = Describe("DPU: Ready", func() {
 				Expect(status.Phase).To(Equal(provisioningv1.DPUReady))
 				Expect(status.Conditions).Should(ContainElements(
 					And(
-						HaveField("Type", provisioningv1.DPUCondReady.String()),
+						HaveField("Type", provisioningv1.DPUCondNodeReady.String()),
 						HaveField("Status", metav1.ConditionFalse),
 						HaveField("Reason", "NodeNotReady"),
 					),
 				))
 			})
+		})
+
+		It("DPU: Ready: should report failed E/W NICs when the node is not ready", func() {
+			dpu := createBasicDPU(
+				map[string]string{},
+				provisioningv1.NodeEffect{Action: provisioningv1.Action{NoEffect: ptr.To(true)}},
+			)
+			dpu.Status.Conditions = []metav1.Condition{{
+				Type:               provisioningv1.DPUCondEWNICsReady.String(),
+				Status:             metav1.ConditionTrue,
+				Reason:             "Success",
+				LastTransitionTime: metav1.Now(),
+			}}
+			dpu.Status.AgentStatus = &provisioningv1.AgentStatus{
+				EWNICRuntimeConfig: &provisioningv1.EWNICRuntimeConfigStatus{
+					DiscoveredDevices: ptr.To(int32(1)),
+					FailedDevices: []provisioningv1.EWNICDeviceFailure{{
+						PCIAddress: ptr.To("0000:03:00"),
+						Reason:     ptr.To("ApplyFailed"),
+						Message:    ptr.To("dmspe missing libmstflint_sdk.so"),
+					}},
+				},
+			}
+
+			By("creating a Node in the DPUCluster that is not ready")
+			nodeInDPUCluster := &corev1.Node{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: dpu.Name,
+				},
+				Status: corev1.NodeStatus{
+					Conditions: []corev1.NodeCondition{
+						{
+							Type:   corev1.NodeReady,
+							Status: corev1.ConditionFalse,
+						},
+					},
+				},
+			}
+			Expect(dpuClusterClient.Create(ctx, nodeInDPUCluster)).To(Succeed())
+			DeferCleanup(testutils.CleanupAndWait, ctx, dpuClusterClient, nodeInDPUCluster)
+
+			status, err := state.Ready(ctx, dpu,
+				&dutil.ControllerContext{
+					Client: k8sClient,
+					Options: dutil.DPUOptions{
+						DPUInstallInterface: string(provisioningv1.InstallViaGNOI),
+					},
+				},
+			)
+			Expect(err).To(HaveOccurred())
+			Expect(status.Phase).To(Equal(provisioningv1.DPUReady))
+			Expect(status.Conditions).Should(ContainElements(
+				And(
+					HaveField("Type", provisioningv1.DPUCondNodeReady.String()),
+					HaveField("Status", metav1.ConditionFalse),
+					HaveField("Reason", "NodeNotReady"),
+				),
+				And(
+					HaveField("Type", provisioningv1.DPUCondEWNICsReady.String()),
+					HaveField("Status", metav1.ConditionFalse),
+					HaveField("Reason", "NoEWNICDeviceConfigured"),
+				),
+			))
 		})
 	})
 
@@ -712,7 +766,7 @@ var _ = Describe("DPU: Ready", func() {
 				Expect(status.PostProvisioningDPUConfig).To(BeNil())
 				Expect(status.Conditions).To(ContainElements(
 					And(
-						HaveField("Type", provisioningv1.DPUCondReady.String()),
+						HaveField("Type", provisioningv1.DPUCondNodeReady.String()),
 						HaveField("Status", metav1.ConditionTrue),
 					),
 					And(

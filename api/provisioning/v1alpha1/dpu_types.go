@@ -163,6 +163,74 @@ const (
 	DPUCondBMCForceRestarted      DPUConditionType = "BMCForceRestarted"
 	DPUCondReconfiguring          DPUConditionType = "DPUReconfiguring"
 	DPUCondBMCDiagnostics         DPUConditionType = "BMCDiagnostics"
+	// DPUCondProvisioned mirrors the phase: it is True while the DPU is in
+	// the Ready phase, whatever the health of its Node.
+	DPUCondProvisioned DPUConditionType = "Provisioned"
+	// DPUCondNodeReady is True while the Node of a provisioned DPU is Ready
+	// in the DPUCluster.
+	DPUCondNodeReady DPUConditionType = "NodeReady"
+	// DPUCondEWNICsReady is True while a provisioned DPU has at least one
+	// E/W NIC configured, or has none to configure.
+	DPUCondEWNICsReady DPUConditionType = "EWNICsReady"
+)
+
+var (
+	// DPUHealthConditions report the health of a provisioned DPU. The Ready
+	// phase evaluates them.
+	DPUHealthConditions = []conditions.ConditionType{
+		conditions.ConditionType(DPUCondNodeReady),
+		conditions.ConditionType(DPUCondEWNICsReady),
+	}
+
+	// DPUSummaryConditions are the conditions Ready is the summary of.
+	DPUSummaryConditions = append([]conditions.ConditionType{
+		conditions.ConditionType(DPUCondProvisioned),
+	}, DPUHealthConditions...)
+
+	// DPUConditions are seeded on every DPU.
+	DPUConditions = append([]conditions.ConditionType{
+		conditions.ConditionType(DPUCondReady),
+	}, DPUSummaryConditions...)
+
+	// DPUOwnedConditions are all conditions the DPU controller is
+	// authoritative for. The step conditions are owned but not seeded: each
+	// is written by the phase that completes the step. OSInstalled,
+	// InterfaceInitialized, HostNetworkReady, FWConfigured and Error are
+	// reported by the install interface and are not owned. BMCDiagnostics
+	// is stored by its own patch under an optimistic lock and is not owned.
+	DPUOwnedConditions = append(append([]conditions.ConditionType{}, DPUConditions...),
+		conditions.ConditionType(DPUCondInitialized),
+		conditions.ConditionType(DPUCondPending),
+		conditions.ConditionType(DPUCondBFBReady),
+		conditions.ConditionType(DPUCondBlueFieldSoftwareReady),
+		conditions.ConditionType(DPUCondDPUFlavorExists),
+		conditions.ConditionType(DPUCondDPUFlavorRendered),
+		conditions.ConditionType(DPUCondNodeEffectReady),
+		conditions.ConditionType(DPUCondBFBPrepared),
+		conditions.ConditionType(DPUCondFWArmRestarted),
+		conditions.ConditionType(DPUCondFWBMCRShimRequested),
+		conditions.ConditionType(DPUCondFWBMCRShimStalled),
+		conditions.ConditionType(DPUCondFwBundleSubmitted),
+		conditions.ConditionType(DPUCondFwBundleUpdated),
+		conditions.ConditionType(DPUCondFwBundleActivated),
+		conditions.ConditionType(DPUCondFwBundleArmShutdown),
+		conditions.ConditionType(DPUCondFwBundleVerified),
+		conditions.ConditionType(DPUCondBFBTransferred),
+		conditions.ConditionType(DPUCondIsoTransferred),
+		conditions.ConditionType(DPUCondConfigTransferred),
+		conditions.ConditionType(DPUCondVirtualMediaInserted),
+		conditions.ConditionType(DPUCondChangeBootTarget),
+		conditions.ConditionType(DPUCondChassisReset),
+		conditions.ConditionType(DPUCondRebooted),
+		conditions.ConditionType(DPUCondDPUClusterReady),
+		conditions.ConditionType(DPUCondDPUConfig),
+		conditions.ConditionType(DPUCondServiceReadiness),
+		conditions.ConditionType(DPUCondNodeEffectRemoved),
+		conditions.ConditionType(DPUCondDeleting),
+		conditions.ConditionType(DPUCondArmForceRestarted),
+		conditions.ConditionType(DPUCondBMCForceRestarted),
+		conditions.ConditionType(DPUCondReconfiguring),
+	)
 )
 
 // DPUOperationalConditionType represents operational readiness condition types

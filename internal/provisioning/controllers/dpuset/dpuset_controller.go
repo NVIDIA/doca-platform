@@ -1004,7 +1004,7 @@ func dpuForDevice(dpuSet *provisioningv1.DPUSet, dpuDevice *provisioningv1.DPUDe
 
 func isUnavailable(dpu *provisioningv1.DPU) bool {
 	_, cond := cutil.GetDPUCondition(&dpu.Status, provisioningv1.DPUCondReady.String())
-	return cond == nil || cond.Status == metav1.ConditionFalse || !dpu.DeletionTimestamp.IsZero()
+	return cond == nil || cond.Status != metav1.ConditionTrue || !dpu.DeletionTimestamp.IsZero()
 }
 
 // needDisruptDPU reports whether the DPU's spec has diverged from the owning

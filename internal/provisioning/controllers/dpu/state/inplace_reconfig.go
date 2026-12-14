@@ -57,7 +57,6 @@ func StartInPlaceReconfig(dpu *provisioningv1.DPU) (provisioningv1.DPUStatus, bo
 	}
 	state := dpu.Status.DeepCopy()
 	applyInPlaceJump(state)
-	updateFalseDPUCondReady(state, reconfigPendingReason, "in-place reconfig")
 	cutil.SetDPUCondition(state, &metav1.Condition{
 		Type:    provisioningv1.DPUCondReconfiguring.String(),
 		Status:  metav1.ConditionTrue,

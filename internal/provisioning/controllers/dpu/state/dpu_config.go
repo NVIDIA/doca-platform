@@ -129,9 +129,9 @@ func DPUConfig(ctx context.Context, dpu *provisioningv1.DPU, ctrlCtx *dutil.Cont
 }
 
 // ewnicRuntimeConfigReady reports whether E/W NIC runtime configuration is healthy
-// enough for DPU Config (NoAction) to advance, and for Ready to keep DPUCondReady True.
+// enough for DPU Config (NoAction) to advance, and for Ready to keep EWNICsReady True.
 // It is ready once at least one E/W NIC device is configured. Until then, DPU Config
-// stays put, and Ready keeps the phase but clears DPUCondReady (e.g. every device
+// stays put, and Ready keeps the phase but sets EWNICsReady False (e.g. every device
 // failed a CC-termination-triggered reapply after Ready).
 func ewnicRuntimeConfigReady(status *provisioningv1.EWNICRuntimeConfigStatus) (ready bool, reason, message string) {
 	// The agent reports EWNICRuntimeConfig only when it runs NIC provisioning, so

@@ -50,11 +50,6 @@ var _ = Describe("in-place reconfig jump", func() {
 			Expect(status.DPUReconfig).To(Equal(dpu.Status.DPUReconfig))
 			Expect(status.Conditions).To(ContainElements(
 				And(
-					HaveField("Type", provisioningv1.DPUCondReady.String()),
-					HaveField("Status", metav1.ConditionFalse),
-					HaveField("Reason", "ReconfigPending"),
-				),
-				And(
 					HaveField("Type", provisioningv1.DPUCondReconfiguring.String()),
 					HaveField("Status", metav1.ConditionTrue),
 					HaveField("Reason", "ReconfigPending"),

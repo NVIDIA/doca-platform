@@ -1140,7 +1140,8 @@ func logDPURebootRequests(dpus []provisioningv1.DPU, tracker *ByTracker) {
 
 // describeUnreadyDPUs returns one line per non-ready DPU naming the condition blocking provisioning, so a
 // failed assertion carries the cause instead of only a count. The blocking condition is the first one with
-// Status=False (Unknown means pending and is skipped); the Ready condition is the fallback.
+// Status=False (Unknown means pending and is skipped). Ready and Provisioned only say that the DPU is not
+// there yet, so they are skipped; the Ready condition is the fallback.
 func describeUnreadyDPUs(dpus []provisioningv1.DPU) string {
 	var sb strings.Builder
 	for i := range dpus {
@@ -1150,7 +1151,7 @@ func describeUnreadyDPUs(dpus []provisioningv1.DPU) string {
 		}
 		blocking := metav1.Condition{Type: "-", Reason: "NoFalseCondition"}
 		for _, c := range dpu.Status.Conditions {
-			if c.Status == metav1.ConditionFalse && c.Type != string(provisioningv1.DPUCondReady) {
+			if c.Status == metav1.ConditionFalse && c.Type != string(provisioningv1.DPUCondReady) && c.Type != string(provisioningv1.DPUCondProvisioned) {
 				blocking = c
 				break
 			}

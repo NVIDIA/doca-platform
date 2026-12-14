@@ -42,6 +42,7 @@ import (
 	cutil "github.com/nvidia/doca-platform/internal/provisioning/controllers/util"
 	dpfutils "github.com/nvidia/doca-platform/internal/utils"
 	"github.com/nvidia/doca-platform/internal/utils/tracing"
+	"github.com/nvidia/doca-platform/pkg/conditions"
 	dpucluster "github.com/nvidia/doca-platform/pkg/dpucluster"
 
 	"github.com/fluxcd/pkg/runtime/patch"
@@ -280,14 +281,19 @@ func (r *DPUReconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl
 
 	patcher := patch.NewSerialPatcher(dpu, r.ctrlCtx.Client)
 	defer func() {
+		setDPUReadySummary(dpu)
 		logger.Info("Patching")
 		if err := patcher.Patch(ctx, dpu,
 			patch.WithFieldOwner(DPUControllerName),
 			patch.WithStatusObservedGeneration{},
+			patch.WithOwnedConditions{Conditions: conditions.TypesAsStrings(provisioningv1.DPUOwnedConditions)},
 		); err != nil {
 			reterr = kerrors.NewAggregate([]error{reterr, err})
 		}
 	}()
+
+	seedDPUHealthConditions(dpu)
+	conditions.EnsureConditions(dpu, provisioningv1.DPUConditions)
 
 	// Add finalizer if not set and DPU is not currently deleting.
 	if !controllerutil.ContainsFinalizer(dpu, provisioningv1.DPUFinalizer) && dpu.DeletionTimestamp.IsZero() {
@@ -406,6 +412,8 @@ func (r *DPUReconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl
 		logger.Info("DPU phase changed", "from", dpu.Status.PreviousPhase, "to", dpu.Status.Phase)
 	}
 	if inPlaceJump {
+		// The jump is written in one PATCH, so Provisioned and Ready go with it.
+		setDPUReadySummary(dpu)
 		if err := r.patchInPlaceJump(ctx, jumpBase, dpu); err != nil {
 			return ctrl.Result{}, err
 		}

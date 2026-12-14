@@ -442,6 +442,21 @@ func VerifyProvisioning(ctx context.Context, input *systemTestInput) {
 	// Use shared function to verify DPUServices are deployed
 	VerifyDPUServicesDeployed(ctx, dpuClusterClient[0], input.dpuClusters[0].GetNamespace())
 
+	By("Verifying the DPU conditions")
+	Eventually(func(g Gomega) {
+		dpus := &provisioningv1.DPUList{}
+		g.Expect(input.client.List(ctx, dpus)).To(Succeed())
+		g.Expect(dpus.Items).To(HaveLen(provisioningExpected.TotalDPUs),
+			fmt.Sprintf("Expected %d DPU(s)", provisioningExpected.TotalDPUs))
+		for i := range dpus.Items {
+			dpu := &dpus.Items[i]
+			g.Expect(conditions.IsTrue(dpu, conditions.ConditionType(provisioningv1.DPUCondProvisioned))).To(BeTrue(),
+				"DPU %s Provisioned condition should be True for the current generation", dpu.Name)
+			g.Expect(conditions.IsTrue(dpu, conditions.TypeReady)).To(BeTrue(),
+				"DPU %s Ready condition should be True for the current generation", dpu.Name)
+		}
+	}).WithTimeout(2 * time.Minute).Should(Succeed())
+
 	By("Verifying DPUSet statistics")
 	dpuSetTracker := NewByTracker()
 	Eventually(func(g Gomega) {
