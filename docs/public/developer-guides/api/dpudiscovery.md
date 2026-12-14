@@ -280,6 +280,9 @@ spec:
   # ... other discovered fields
 ```
 
+A device is not created again when an existing DPUDevice already has its serial number, either in
+`spec.serialNumber` or discovered in `status.serialNumber`.
+
 ### DPUNode Integration
 When `skipDPUNodeDiscovery` is false, discovery can also create DPUNode resources for discovered devices.
 

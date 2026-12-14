@@ -272,12 +272,13 @@ type DPUDeviceSpec struct {
 	PSID *string `json:"psid,omitempty"`
 
 	// SerialNumber is the serial number of the device.
-	// It's used to track the device's lifecycle and for inventory management.
-	// This value is immutable and should not be changed once set.
+	// If not provided, the controller reads it from the BMC and records it in
+	// status.serialNumber.
+	// It cannot be changed or removed once set.
 	// Example: "MT_0001234567", "MT25066004C7"
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="Serial Number is immutable"
 	// +kubebuilder:validation:MinLength=1
-	// +required
+	// +optional
 	SerialNumber string `json:"serialNumber,omitempty"`
 
 	// OPN is the Ordering Part Number of the device. It's used to track the
@@ -593,6 +594,18 @@ func (d *DPUDevice) SetConditions(conditions []metav1.Condition) {
 	d.Status.Conditions = conditions
 }
 
+// ResolvedSerialNumber returns spec.serialNumber if set, otherwise the serial
+// number discovered from the BMC. It is empty until one of them is known.
+func (d *DPUDevice) ResolvedSerialNumber() string {
+	if d.Spec.SerialNumber != "" {
+		return d.Spec.SerialNumber
+	}
+	if d.Status.SerialNumber != nil {
+		return *d.Status.SerialNumber
+	}
+	return ""
+}
+
 // BMCAddress returns the base URL of the BMC's Redfish service, for example
 // https://10.0.110.121:443 or https://[fd00:10:110::201]:443. It returns ""
 // until status records the BMC address and port.
@@ -612,9 +625,11 @@ func (d *DPUDevice) BMCAddress() string {
 // TODO: Add e2e test when we add scenarios that include creating our own
 // DPUNode and DPUDevice objects
 // +kubebuilder:validation:XValidation:rule="self.metadata.name.size() <= 63", message="name length can't be bigger than 63 chars"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.spec) || !has(oldSelf.spec.serialNumber) || (has(self.spec) && has(self.spec.serialNumber))",message="spec.serialNumber cannot be removed once set"
+// +kubebuilder:validation:XValidation:rule="!has(self.spec) || !has(self.spec.serialNumber) || !has(self.status) || !has(self.status.serialNumber) || self.spec.serialNumber == self.status.serialNumber",message="spec.serialNumber must match the serial number discovered from the BMC"
 // +kubebuilder:printcolumn:name="Ready",type="string",JSONPath=`.status.conditions[?(@.type=='Ready')].status`
 // +kubebuilder:printcolumn:name="BMC IP",type="string",JSONPath=".spec.bmcIp"
-// +kubebuilder:printcolumn:name="Serial Number",type="string",JSONPath=".spec.serialNumber"
+// +kubebuilder:printcolumn:name="Serial Number",type="string",JSONPath=".status.serialNumber"
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
 // DPUDevice is the Schema for the dpudevices API

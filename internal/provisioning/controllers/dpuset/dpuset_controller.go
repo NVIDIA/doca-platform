@@ -423,7 +423,7 @@ func (r *DPUSetReconciler) Handle(ctx context.Context, dpuSet *provisioningv1.DP
 	// Check if any DPU changes were made (created or updated)
 	dpusChanged := dpusCreated || dpusUpdated
 
-	if err := r.UpdateDPUSetStatus(ctx, dpuSet, dpusChanged, len(dpuDeviceMap), dpusOwnedByOtherDPUSet); err != nil {
+	if err := r.UpdateDPUSetStatus(ctx, dpuSet, dpusChanged, len(dpuDeviceMap), dpusOwnedByOtherDPUSet, devicesWithoutSerialNumber(dpuSet, dpuDeviceMap)); err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to update DPUSet status: %w", err)
 	}
 
@@ -715,7 +715,7 @@ func (r *DPUSetReconciler) createDPU(ctx context.Context, dpuSet *provisioningv1
 			DPUFlavor:    ptr.Deref(dpuSet.Spec.DPUTemplate.Spec.DPUFlavor, ""),
 			AstraEnabled: dpuSet.Spec.DPUTemplate.Spec.AstraEnabled,
 			SecureBoot:   dpuSet.Spec.DPUTemplate.Spec.SecureBoot,
-			SerialNumber: dpuDevice.Spec.SerialNumber,
+			SerialNumber: dpuDevice.ResolvedSerialNumber(),
 			PCIAddress:   dpuDevice.Status.PCIAddress,
 		},
 	}
@@ -1032,7 +1032,10 @@ func (r *DPUSetReconciler) collectDPUStatistics(dpuMap map[string]provisioningv1
 	return dpuStatistics
 }
 
-func (r *DPUSetReconciler) UpdateDPUSetStatus(ctx context.Context, dpuSet *provisioningv1.DPUSet, dpusChanged bool, totalSelectedDPUs int, dpusOwnedByOtherDPUSet int) error {
+// UpdateDPUSetStatus sets the DPU statistics and the DPUsReady condition.
+// The set is not ready while a selected device waits for its serial number,
+// because that device has no DPU yet.
+func (r *DPUSetReconciler) UpdateDPUSetStatus(ctx context.Context, dpuSet *provisioningv1.DPUSet, dpusChanged bool, totalSelectedDPUs int, dpusOwnedByOtherDPUSet int, dpusWithoutSerialNumber int) error {
 	dpuMap, err := r.GetDPUsMap(ctx, dpuSet)
 	if err != nil {
 		return fmt.Errorf("failed to get DPU map from cache: %w", err)
@@ -1074,18 +1077,36 @@ func (r *DPUSetReconciler) UpdateDPUSetStatus(ctx context.Context, dpuSet *provi
 	}
 
 	switch {
-	case dpuSetReady && dpusOwnedByOtherDPUSet == 0:
+	case dpuSetReady && dpusOwnedByOtherDPUSet == 0 && dpusWithoutSerialNumber == 0:
 		conditions.AddTrue(dpuSet, provisioningv1.ConditionDPUsReady)
 	case dpusOwnedByOtherDPUSet > 0:
 		dpusOwnedMsg := fmt.Sprintf("%d/%d DPU(s) cannot be provisioned, owned by another DPUSet. To identify the conflicting DPUs, filter the DPUs by the label: %s",
 			dpusOwnedByOtherDPUSet, totalSelectedDPUs, cutil.GenerateDPUSetCollisionLabelKey(dpuSet.Name))
 		conditions.AddFalse(dpuSet, provisioningv1.ConditionDPUsReady, conditions.ReasonPending,
 			conditions.ConditionMessage(dpusOwnedMsg))
+	case dpusWithoutSerialNumber > 0:
+		conditions.AddFalse(dpuSet, provisioningv1.ConditionDPUsReady, conditions.ReasonPending,
+			conditions.ConditionMessage(fmt.Sprintf("%d/%d DPUDevice(s) have no serial number yet", dpusWithoutSerialNumber, totalSelectedDPUs)))
 	default:
 		conditions.AddFalse(dpuSet, provisioningv1.ConditionDPUsReady, conditions.ReasonPending, "Some DPUs are not ready")
 	}
 
 	return nil
+}
+
+// devicesWithoutSerialNumber counts the selected devices that get a DPU once their serial number
+// is known. A device already discovered as Astra-incompatible gets none, so it is not counted;
+// one whose type is not discovered yet, or Unknown, is.
+func devicesWithoutSerialNumber(dpuSet *provisioningv1.DPUSet, dpuDeviceMap map[string]provisioningv1.DPUDevice) int {
+	count := 0
+	for _, device := range dpuDeviceMap {
+		typeKnown := device.Status.DPUType != "" && device.Status.DPUType != provisioningv1.DPUTypeUnknown
+		astraIncompatible := typeKnown && dpuSet.IsAstraEnabledForNonBlueField4(device)
+		if device.ResolvedSerialNumber() == "" && !astraIncompatible {
+			count++
+		}
+	}
+	return count
 }
 
 // provisionableDPUCount is the number of selected devices this DPUSet is expected
@@ -1095,7 +1116,7 @@ func (r *DPUSetReconciler) UpdateDPUSetStatus(ctx context.Context, dpuSet *provi
 func provisionableDPUCount(dpuSet *provisioningv1.DPUSet, dpuDeviceMap map[string]provisioningv1.DPUDevice, dpusOwnedByOtherDPUSet int) int {
 	excluded := dpusOwnedByOtherDPUSet
 	for _, device := range dpuDeviceMap {
-		if dpuSet.IsAstraEnabledForNonBlueField4(device) {
+		if dpuSet.IsAstraEnabledForNonBlueField4(device) || device.ResolvedSerialNumber() == "" {
 			excluded++
 		}
 	}
@@ -1115,6 +1136,11 @@ func (r *DPUSetReconciler) createMissingDPUs(ctx context.Context, dpuSet *provis
 		if dpu, exists := dpuMap[dpuDeviceName]; exists {
 			err = r.updatePCIAddress(ctx, &dpu, &dpuDevice)
 		} else {
+			if dpuDevice.ResolvedSerialNumber() == "" {
+				// The serial number is not discovered yet. The DPUDevice update that records it triggers this DPUSet again.
+				logger.V(1).Info("Skipping DPU creation for DPUDevice without a serial number", "dpuDevice", dpuDevice.Name)
+				continue
+			}
 			if dpuSet.IsAstraEnabledForNonBlueField4(dpuDevice) {
 				msg := fmt.Sprintf("Skipping DPU creation for DPUDevice (%s/%s): astraEnabled requires DPUType=BlueField4, current DPUType=%s",
 					dpuDevice.Namespace, dpuDevice.Name, dpuDevice.Status.DPUType)

@@ -138,6 +138,25 @@ var _ = Describe("SPIFFE ClusterStaticEntry reconcile", func() {
 		Expect(err).To(HaveOccurred())
 	})
 
+	It("waits for the serial number of a device created without one", func() {
+		cfg := spiffeConfig(true)
+		build(cfg, dpuBoundTo(ptr.To(provisioningv1.IdentityModeSpiffe)))
+		serialNumber := dpuDevice.Spec.SerialNumber
+		dpuDevice.Spec.SerialNumber = ""
+
+		Expect(reconciler.reconcileSPIFFEEntry(ctx, dpuDevice, cfg)).To(Succeed())
+		Expect(conditions.Get(dpuDevice, provisioningv1.ConditionSPIFFEEntryReady)).To(BeNil())
+		Expect(dpuDevice.Finalizers).NotTo(ContainElement(provisioningv1.SPIFFEDeregistrationFinalizer))
+
+		By("creating the entry once discovery records the serial number")
+		dpuDevice.Status.SerialNumber = ptr.To(serialNumber)
+		// The first pass adds the finalizer, the second creates the entry.
+		Expect(reconciler.reconcileSPIFFEEntry(ctx, dpuDevice, cfg)).To(Succeed())
+		Expect(reconciler.reconcileSPIFFEEntry(ctx, dpuDevice, cfg)).To(Succeed())
+		_, err := getCSE(ctx, reconciler.Client)
+		Expect(err).NotTo(HaveOccurred())
+	})
+
 	It("is a no-op when the bound DPU uses bootstrap-token identity", func() {
 		cfg := spiffeConfig(true)
 		build(cfg, dpuBoundTo(ptr.To(provisioningv1.IdentityModeBootstrapToken)))
@@ -533,6 +552,43 @@ var _ = Describe("SPIFFE ClusterStaticEntry deletion", func() {
 		done, err := r.deleteSPIFFEEntry(ctx, dpuDevice)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(done).To(BeTrue())
+	})
+
+	It("deletes the CR named after the discovered serial number of a device created without one", func() {
+		cse := &spirev1alpha1.ClusterStaticEntry{}
+		cse.SetName(testCSEName)
+		fakeClient := fake.NewClientBuilder().WithScheme(spiffeScheme()).WithObjects(cse).Build()
+		r := &DPUDeviceReconciler{
+			Client:         fakeClient,
+			RedfishClients: rfclient.NewProvider(fakeClient),
+		}
+		dpuDevice := spiffeDPUDevice()
+		dpuDevice.Status.SerialNumber = ptr.To(dpuDevice.Spec.SerialNumber)
+		dpuDevice.Spec.SerialNumber = ""
+
+		done, err := r.deleteSPIFFEEntry(ctx, dpuDevice)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(done).To(BeTrue())
+		_, err = getCSE(ctx, r.Client)
+		Expect(apierrors.IsNotFound(err)).To(BeTrue())
+	})
+
+	It("reports done without deleting anything for a device that has no serial number yet", func() {
+		cse := &spirev1alpha1.ClusterStaticEntry{}
+		cse.SetName(testCSEName)
+		fakeClient := fake.NewClientBuilder().WithScheme(spiffeScheme()).WithObjects(cse).Build()
+		r := &DPUDeviceReconciler{
+			Client:         fakeClient,
+			RedfishClients: rfclient.NewProvider(fakeClient),
+		}
+		dpuDevice := spiffeDPUDevice()
+		dpuDevice.Spec.SerialNumber = ""
+
+		done, err := r.deleteSPIFFEEntry(ctx, dpuDevice)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(done).To(BeTrue())
+		_, err = getCSE(ctx, r.Client)
+		Expect(err).NotTo(HaveOccurred())
 	})
 
 	It("reports done when the ClusterStaticEntry CRD is uninstalled, so deletion is not blocked", func() {

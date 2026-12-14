@@ -1059,6 +1059,119 @@ var _ = Describe("DPUDeviceController Non exported", func() {
 			Expect(err.Error()).To(ContainSubstring("serial number mismatch"))
 		})
 
+		It("should confirm the DPU at a new BMC address by its discovered serial number", func() {
+			ctx := context.Background()
+			mockServer, reconciler := setupDiscoveryTest()
+			defer mockServer.Stop()
+
+			dpuDevice := createTestDPUDevice(mockServer, "test-dpudevice-confirm-discovered")
+			dpuDevice.Spec.SerialNumber = ""
+			// Nothing to confirm before discovery records the serial number.
+			Expect(reconciler.confirmSameDPU(ctx, dpuDevice)).To(Succeed())
+
+			dpuDevice.Status.SerialNumber = ptr.To("other-serial")
+			Expect(reconciler.confirmSameDPU(ctx, dpuDevice)).To(MatchError(ContainSubstring("serial number mismatch, expected other-serial")))
+
+			dpuDevice.Status.SerialNumber = ptr.To(mock.DpuSerialNumber)
+			Expect(reconciler.confirmSameDPU(ctx, dpuDevice)).To(Succeed())
+		})
+
+		It("should confirm the DPU when the BMC pads its serial number", func() {
+			ctx := context.Background()
+			mockServer, reconciler := setupDiscoveryTest()
+			defer mockServer.Stop()
+
+			mockServer.SetChassisSerialNumber(" " + mock.DpuSerialNumber + " ")
+			dpuDevice := createTestDPUDevice(mockServer, "test-dpudevice-confirm-padded")
+			dpuDevice.Spec.SerialNumber = ""
+			dpuDevice.Status.SerialNumber = ptr.To(mock.DpuSerialNumber)
+			Expect(reconciler.confirmSameDPU(ctx, dpuDevice)).To(Succeed())
+		})
+
+		It("should not discover a CMX device without a serial number", func() {
+			ctx := context.Background()
+			mockServer, reconciler := setupDiscoveryTest()
+			defer mockServer.Stop()
+
+			mockServer.SetDpuVersion(mock.CMX)
+			dpuDevice := createTestDPUDevice(mockServer, "test-dpudevice-cmx-no-serial")
+			dpuDevice.Spec.SerialNumber = ""
+			dpuDevice.Status.DPUType = provisioningv1.DPUTypeBlueField4CMX
+
+			Expect(reconciler.discoverDPUDevice(ctx, dpuDevice)).To(MatchError(cmxSerialNumberRequiredMessage))
+			Expect(dpuDevice.Status.SerialNumber).To(BeNil())
+		})
+
+		It("should not discover a device whose BMC serial number another DPUDevice already uses", func() {
+			ctx := context.Background()
+			mockServer, reconciler := setupDiscoveryTest()
+			defer mockServer.Stop()
+
+			owner := createTestDPUDevice(mockServer, "test-dpudevice-serial-owner")
+			owner.UID = "serial-owner"
+			Expect(reconciler.Client.Create(ctx, owner)).To(Succeed())
+			dpuDevice := createTestDPUDevice(mockServer, "test-dpudevice-serial-duplicate")
+			dpuDevice.Spec.SerialNumber = ""
+
+			result, stop, err := reconciler.ensureDiscovered(ctx, dpuDevice, nil)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(stop).To(BeTrue())
+			Expect(result.RequeueAfter).To(Equal(discoveryRetryInterval))
+			expectNothingDiscovered(dpuDevice)
+			discovered := findCondition(dpuDevice, string(provisioningv1.ConditionDpuDeviceDiscovered))
+			Expect(discovered.Status).To(Equal(metav1.ConditionFalse))
+			Expect(discovered.Message).To(ContainSubstring("already used by DPUDevice " + testNamespace + "/" + owner.Name))
+
+			By("discovering the device once the other DPUDevice is deleted")
+			Expect(reconciler.Client.Delete(ctx, owner)).To(Succeed())
+			_, stop, err = reconciler.ensureDiscovered(ctx, dpuDevice, nil)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(stop).To(BeFalse())
+			Expect(dpuDevice.Status.SerialNumber).To(Equal(ptr.To(mock.DpuSerialNumber)))
+			Expect(findCondition(dpuDevice, string(provisioningv1.ConditionDpuDeviceDiscovered)).Status).To(Equal(metav1.ConditionTrue))
+		})
+
+		It("should not discover a device whose BMC serial number another DPUDevice discovered", func() {
+			ctx := context.Background()
+			mockServer, reconciler := setupDiscoveryTest()
+			defer mockServer.Stop()
+
+			owner := createTestDPUDevice(mockServer, "test-dpudevice-status-owner")
+			owner.UID = "status-owner"
+			owner.Spec.SerialNumber = ""
+			owner.Status.SerialNumber = ptr.To(mock.DpuSerialNumber)
+			Expect(reconciler.Client.Create(ctx, owner)).To(Succeed())
+			dpuDevice := createTestDPUDevice(mockServer, "test-dpudevice-status-duplicate")
+			dpuDevice.Spec.SerialNumber = ""
+
+			_, stop, err := reconciler.ensureDiscovered(ctx, dpuDevice, nil)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(stop).To(BeTrue())
+			expectNothingDiscovered(dpuDevice)
+		})
+
+		It("should not discover a device when the DPUDevices cannot be listed", func() {
+			ctx := context.Background()
+			mockServer, reconciler := setupDiscoveryTest()
+			defer mockServer.Stop()
+
+			reconciler.Client = interceptor.NewClient(reconciler.Client.(client.WithWatch), interceptor.Funcs{
+				List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+					return errors.New("list failed")
+				},
+			})
+			dpuDevice := createTestDPUDevice(mockServer, "test-dpudevice-list-error")
+			dpuDevice.Spec.SerialNumber = ""
+
+			_, stop, err := reconciler.ensureDiscovered(ctx, dpuDevice, nil)
+			Expect(err).To(MatchError(ContainSubstring("list failed")))
+			Expect(stop).To(BeTrue())
+			expectNothingDiscovered(dpuDevice)
+			discovered := findCondition(dpuDevice, string(provisioningv1.ConditionDpuDeviceDiscovered))
+			Expect(discovered.Status).To(Equal(metav1.ConditionFalse))
+			Expect(discovered.Reason).To(Equal(string(conditions.ReasonError)))
+		})
+
 		It("should set PSID from System AssetTag when it is not N/A", func() {
 			ctx := context.Background()
 			mockServer, reconciler := setupDiscoveryTest()
@@ -4524,6 +4637,17 @@ func expectedCMXNICs() []provisioningv1.DPUDeviceNIC {
 			Model:        "ConnectX-9 800GE 2P NIC",
 		},
 	}
+}
+
+// expectNothingDiscovered expects that discovery recorded no serial number, hardware detail or
+// label on dpuDevice.
+func expectNothingDiscovered(dpuDevice *provisioningv1.DPUDevice) {
+	Expect(dpuDevice.Status.SerialNumber).To(BeNil())
+	Expect(dpuDevice.Status.DPUType).To(BeEmpty())
+	Expect(dpuDevice.Status.PSID).To(BeNil())
+	Expect(dpuDevice.Status.OPN).To(BeNil())
+	Expect(dpuDevice.Status.PF0MAC).To(BeNil())
+	Expect(dpuDevice.Labels).To(BeEmpty())
 }
 
 func setupDiscoveryTest() (*mock.RedfishMockServer, *DPUDeviceReconciler) {

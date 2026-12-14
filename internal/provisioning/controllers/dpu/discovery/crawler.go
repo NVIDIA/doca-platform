@@ -165,8 +165,8 @@ func (c *CrawlerService) preloadExistingDPUDevices(ctx context.Context) (map[str
 			existingIPs[*dpuDevice.Spec.BMCIP] = true
 			logger.V(1).Info("Found existing DPU device", "name", dpuDevice.Name, "bmcIP", *dpuDevice.Spec.BMCIP)
 		}
-		if dpuDevice.Spec.SerialNumber != "" {
-			existingSerialNumbers[dpuDevice.Spec.SerialNumber] = true
+		if serial := dpuDevice.ResolvedSerialNumber(); serial != "" {
+			existingSerialNumbers[serial] = true
 		}
 	}
 

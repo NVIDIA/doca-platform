@@ -178,7 +178,7 @@ func newDPUAgentIdentityTemplateData(trustDomain string, dpu *provisioningv1.DPU
 	if dpuDevice == nil {
 		return nil, fmt.Errorf("DPUDevice is nil")
 	}
-	normalized, err := identity.NormalizeSerial(dpuDevice.Spec.SerialNumber)
+	normalized, err := identity.NormalizeSerial(dpuDevice.ResolvedSerialNumber())
 	if err != nil {
 		return nil, fmt.Errorf("normalizing DPU serial number: %w", err)
 	}

@@ -126,6 +126,10 @@ var errCertRequestPending = errors.New("cert-manager CertificateRequest is not i
 // errChassisNotPublished reports a BMC that answers but has not published the DPU chassis yet.
 var errChassisNotPublished = errors.New("DPU chassis not published yet")
 
+// cmxSerialNumberRequiredMessage is reported for a CMX device without spec.serialNumber. The CMX
+// chassis serial number is the node's and is not recorded, so nothing else identifies the device.
+const cmxSerialNumberRequiredMessage = "spec.serialNumber is required on a BlueField-4 CMX device"
+
 var (
 	// errServerCertCSRFailed indicates the BMC did not generate a CSR for a fresh rotation.
 	errServerCertCSRFailed = errors.New("failed to generate CSR")
@@ -153,6 +157,33 @@ type DPUDeviceReconciler struct {
 	// MaxConcurrentReconciles is the number of DPUDevices reconciled at once, set from the
 	// controller's --dpudevice-max-concurrent-reconciles flag.
 	MaxConcurrentReconciles int32
+}
+
+// serialNumberInUseError reports that another DPUDevice already holds a serial number.
+type serialNumberInUseError struct {
+	serial string
+	owner  client.ObjectKey
+}
+
+// Error names the serial number and the DPUDevice that holds it.
+func (e *serialNumberInUseError) Error() string {
+	return fmt.Sprintf("serial number %s is already used by DPUDevice %s", e.serial, e.owner)
+}
+
+// checkSerialNumberUnused returns a serialNumberInUseError when another DPUDevice already holds
+// the serial number, either in its spec or discovered from its BMC.
+func (r *DPUDeviceReconciler) checkSerialNumberUnused(ctx context.Context, dpuDevice *provisioningv1.DPUDevice, serial string) error {
+	dpuDeviceList := &provisioningv1.DPUDeviceList{}
+	if err := r.List(ctx, dpuDeviceList); err != nil {
+		return fmt.Errorf("failed to list DPUDevices: %w", err)
+	}
+	if owner := cutil.FindDPUDeviceBySerialNumber(dpuDeviceList.Items, serial, client.ObjectKeyFromObject(dpuDevice)); owner != nil {
+		return &serialNumberInUseError{
+			serial: serial,
+			owner:  client.ObjectKeyFromObject(owner),
+		}
+	}
+	return nil
 }
 
 // caTrustBundleName returns the ConfigMap the BMC truststore is synced from. An external issuer
@@ -551,6 +582,10 @@ func bmcServerCertAddressStale(dpuDevice *provisioningv1.DPUDevice) bool {
 // represented by this DPUDevice. The auth uses the status.bmcIP (copied from new IP -
 // spec.IP) to match serial number.
 func (r *DPUDeviceReconciler) confirmSameDPU(ctx context.Context, dpuDevice *provisioningv1.DPUDevice) error {
+	// A device with no serial number yet has no identity to confirm; discovery records it.
+	if dpuDevice.ResolvedSerialNumber() == "" {
+		return nil
+	}
 	ctx, cancel := rfclient.ReadContext(ctx)
 	defer cancel()
 	// Use basic auth because the new address does not yet have a server certificate.
@@ -567,11 +602,12 @@ func (r *DPUDeviceReconciler) confirmSameDPU(ctx context.Context, dpuDevice *pro
 	if err != nil {
 		return fmt.Errorf("failed to read BMC chassis identity: %w", err)
 	}
-	if chassisInfo.SerialNumber == "" {
+	serialNumber := strings.TrimSpace(chassisInfo.SerialNumber)
+	if serialNumber == "" {
 		return fmt.Errorf("BMC returned an empty serial number")
 	}
-	if chassisInfo.SerialNumber != dpuDevice.Spec.SerialNumber {
-		return fmt.Errorf("serial number mismatch, expected %s, got %s", dpuDevice.Spec.SerialNumber, chassisInfo.SerialNumber)
+	if expected := dpuDevice.ResolvedSerialNumber(); serialNumber != expected {
+		return fmt.Errorf("serial number mismatch, expected %s, got %s", expected, serialNumber)
 	}
 	return nil
 }
@@ -1136,21 +1172,28 @@ func (r *DPUDeviceReconciler) discoverDPUDevice(ctx context.Context, dpuDevice *
 		return err
 	}
 
-	if chassisInfo.SerialNumber == "" {
+	serialNumber := strings.TrimSpace(chassisInfo.SerialNumber)
+	if serialNumber == "" {
 		err = fmt.Errorf("serial number is empty")
 		log.Error(err, "Failed to get chassis info", "address", bmcAddress)
 		return err
 	}
 
-	if dpuDevice.Spec.SerialNumber != chassisInfo.SerialNumber {
-		err = fmt.Errorf("serial number mismatch, expected: %s, actual: %s", dpuDevice.Spec.SerialNumber, chassisInfo.SerialNumber)
-		log.Error(err, "Serial number mismatch", "expected", dpuDevice.Spec.SerialNumber, "actual", chassisInfo.SerialNumber)
+	switch {
+	case dpuDevice.Spec.SerialNumber == "":
+		if client.IsCMX() {
+			return errors.New(cmxSerialNumberRequiredMessage)
+		}
+	case dpuDevice.Spec.SerialNumber != serialNumber:
+		err = fmt.Errorf("serial number mismatch, expected: %s, actual: %s", dpuDevice.Spec.SerialNumber, serialNumber)
+		log.Error(err, "Serial number mismatch", "expected", dpuDevice.Spec.SerialNumber, "actual", serialNumber)
 		return err
 	}
-	// On a CMX node the chassis serial is the node's, not a NIC serial, so it
-	// is not recorded. backfillCMXDevice clears a value an earlier build stored.
-	if !client.IsCMX() {
-		dpuDevice.Status.SerialNumber = ptr.To(chassisInfo.SerialNumber)
+
+	// Before anything is recorded, so a device that holds another's serial number keeps none of
+	// the hardware details.
+	if err := r.checkSerialNumberUnused(ctx, dpuDevice, serialNumber); err != nil {
+		return err
 	}
 
 	dpuType := chassisInfo.GetBlueFieldVersion()
@@ -1217,6 +1260,12 @@ func (r *DPUDeviceReconciler) discoverDPUDevice(ctx context.Context, dpuDevice *
 
 	// Labels and status will be updated by the deferred patch call in the reconcile function
 
+	// The serial number is recorded together with Discovered, so a device that failed discovery
+	// never holds one. On a CMX node the chassis serial is the node's, not a NIC serial, so it
+	// is not recorded. backfillCMXDevice clears a value an earlier build stored.
+	if !client.IsCMX() {
+		dpuDevice.Status.SerialNumber = ptr.To(serialNumber)
+	}
 	conditions.AddTrue(dpuDevice, provisioningv1.ConditionDpuDeviceDiscovered)
 	log.Info("DPUDevice discovered successfully", "dpuDevice", dpuDevice.Name)
 	return nil

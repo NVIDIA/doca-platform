@@ -21,6 +21,7 @@ import (
 	"fmt"
 
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
+	cutil "github.com/nvidia/doca-platform/internal/provisioning/controllers/util"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -121,6 +122,10 @@ func (r *DPUDevice) ValidateDelete(ctx context.Context, obj runtime.Object) (adm
 
 // validateSerialNumberUniqueness checks if the serial number is unique across all DPUDevice resources
 func (r *DPUDevice) validateSerialNumberUniqueness(ctx context.Context, dpuDevice *provisioningv1.DPUDevice) error {
+	// Without a serial number there is nothing to compare; the controller checks the one it discovers.
+	if dpuDevice.Spec.SerialNumber == "" {
+		return nil
+	}
 	// List all DPUDevice resources
 	var dpuDeviceList provisioningv1.DPUDeviceList
 	if err := r.Client.List(ctx, &dpuDeviceList); err != nil {
@@ -128,17 +133,9 @@ func (r *DPUDevice) validateSerialNumberUniqueness(ctx context.Context, dpuDevic
 		return fmt.Errorf("failed to validate serial number uniqueness: %w", err)
 	}
 
-	// Check for duplicate serial numbers
-	for _, existingDevice := range dpuDeviceList.Items {
-		// Skip the current device if this is an update operation
-		if existingDevice.Name == dpuDevice.Name && existingDevice.Namespace == dpuDevice.Namespace {
-			continue
-		}
-
-		if existingDevice.Spec.SerialNumber == dpuDevice.Spec.SerialNumber {
-			return fmt.Errorf("serial number %s is already in use by DPUDevice %s/%s",
-				dpuDevice.Spec.SerialNumber, existingDevice.Namespace, existingDevice.Name)
-		}
+	if existing := cutil.FindDPUDeviceBySerialNumber(dpuDeviceList.Items, dpuDevice.Spec.SerialNumber, client.ObjectKeyFromObject(dpuDevice)); existing != nil {
+		return fmt.Errorf("serial number %s is already in use by DPUDevice %s/%s",
+			dpuDevice.Spec.SerialNumber, existing.Namespace, existing.Name)
 	}
 
 	return nil

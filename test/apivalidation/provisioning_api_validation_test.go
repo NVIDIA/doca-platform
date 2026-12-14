@@ -28,6 +28,7 @@ import (
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -615,6 +616,59 @@ var _ = Describe("Provisioning API Validation", func() {
 		})
 	})
 
+	Context("When checking the DPUDevice spec.serialNumber field", func() {
+		It("does not require spec.serialNumber on Create", func() {
+			device := getMinimalDPUDevice(testNs.Name)
+			device.Spec.SerialNumber = ""
+			Expect(testClient.Create(ctx, device)).To(Succeed())
+		})
+
+		It("rejects an explicitly empty spec.serialNumber", func() {
+			// The typed client omits an empty serial number, so send it unstructured.
+			u := &unstructured.Unstructured{}
+			u.SetGroupVersionKind(provisioningv1.GroupVersion.WithKind("DPUDevice"))
+			u.SetGenerateName("dpudevice-test-")
+			u.SetNamespace(testNs.Name)
+			Expect(unstructured.SetNestedField(u.Object, "", "spec", "serialNumber")).To(Succeed())
+			Expect(testClient.Create(ctx, u)).NotTo(Succeed())
+		})
+
+		It("allows setting spec.serialNumber once, but not changing or removing it", func() {
+			device := getMinimalDPUDevice(testNs.Name)
+			device.Spec.SerialNumber = ""
+			Expect(testClient.Create(ctx, device)).To(Succeed())
+
+			Expect(patchDPUDevice(device, func() { device.Spec.SerialNumber = "MT25066004C7" })).To(Succeed())
+			Expect(patchDPUDevice(device, func() { device.Spec.SerialNumber = "MT25066004C8" })).
+				To(MatchError(ContainSubstring("Serial Number is immutable")))
+			Expect(patchDPUDevice(device, func() { device.Spec.SerialNumber = "" })).
+				To(MatchError(ContainSubstring("cannot be removed once set")))
+
+			// Removing the whole spec removes the serial number with it.
+			u := &unstructured.Unstructured{}
+			u.SetGroupVersionKind(provisioningv1.GroupVersion.WithKind("DPUDevice"))
+			Expect(testClient.Get(ctx, client.ObjectKeyFromObject(device), u)).To(Succeed())
+			base := u.DeepCopy()
+			unstructured.RemoveNestedField(u.Object, "spec")
+			Expect(testClient.Patch(ctx, u, client.MergeFrom(base))).To(MatchError(ContainSubstring("cannot be removed once set")))
+		})
+
+		It("requires spec.serialNumber to match status.serialNumber", func() {
+			device := getMinimalDPUDevice(testNs.Name)
+			device.Spec.SerialNumber = ""
+			Expect(testClient.Create(ctx, device)).To(Succeed())
+			Expect(patchDPUDeviceStatus(device, func() { device.Status.SerialNumber = ptr.To("MT25066004C7") })).To(Succeed())
+
+			Expect(patchDPUDevice(device, func() { device.Spec.SerialNumber = "MT25066004C8" })).
+				To(MatchError(ContainSubstring("must match the serial number discovered")))
+			Expect(patchDPUDevice(device, func() { device.Spec.SerialNumber = "MT25066004C7" })).To(Succeed())
+
+			// The same rule guards the status.
+			Expect(patchDPUDeviceStatus(device, func() { device.Status.SerialNumber = ptr.To("MT25066004C8") })).
+				To(MatchError(ContainSubstring("must match the serial number discovered")))
+		})
+	})
+
 	// Status.RebootMethod is the aggregated reboot-method marker.
 	// These tests enforce the API contract: status subresource semantics
 	// (no spec-side update), optional on Create, and enum-validated values.
@@ -1065,6 +1119,29 @@ func getMinimalDPUDevice(namespace string) *provisioningv1.DPUDevice {
 			SerialNumber: "MT25066004C7",
 		},
 	}
+}
+
+// patchDPUDevice applies mutate to device with a merge patch. When the API server rejects the patch,
+// device is read again so that it matches the server.
+func patchDPUDevice(device *provisioningv1.DPUDevice, mutate func()) error {
+	base := device.DeepCopy()
+	mutate()
+	err := testClient.Patch(ctx, device, client.MergeFrom(base))
+	if err != nil {
+		Expect(testClient.Get(ctx, client.ObjectKeyFromObject(device), device)).To(Succeed())
+	}
+	return err
+}
+
+// patchDPUDeviceStatus is patchDPUDevice for the status subresource.
+func patchDPUDeviceStatus(device *provisioningv1.DPUDevice, mutate func()) error {
+	base := device.DeepCopy()
+	mutate()
+	err := testClient.Status().Patch(ctx, device, client.MergeFrom(base))
+	if err != nil {
+		Expect(testClient.Get(ctx, client.ObjectKeyFromObject(device), device)).To(Succeed())
+	}
+	return err
 }
 
 func getMinimalDPUFlavor(namespace string) *provisioningv1.DPUFlavor {

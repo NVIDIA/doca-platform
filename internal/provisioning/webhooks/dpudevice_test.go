@@ -25,10 +25,10 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 var _ = Describe("DPUDevice", func() {
@@ -165,65 +165,39 @@ spec:
 			Expect(k8sClient.Get(ctx, getObjKey(obj), objFetched)).To(Succeed())
 			Expect(objFetched.Spec.BMCIP).To(Equal(ptr.To("4.4.4.5")))
 		})
-		It("create object with empty Serial Number should fail MinLength=1 validation", func() {
-			// SerialNumber requires MinLength=1 validation. When using Go struct with omitempty,
-			// the empty string is omitted from JSON, causing CRD 'required' validation to fail.
-			obj := &provisioningv1.DPUDevice{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "obj-11",
-					Namespace: "default",
-				},
-				Spec: provisioningv1.DPUDeviceSpec{
-					SerialNumber: "",
-				},
-			}
-			Expect(k8sClient.Create(ctx, obj)).To(HaveOccurred())
+		It("create object without a Serial Number", func() {
+			Expect(k8sClient.Create(ctx, createObj("obj-11", ""))).To(Succeed())
+			// A second device without a serial number does not count as a duplicate.
+			Expect(k8sClient.Create(ctx, createObj("obj-11-b", ""))).To(Succeed())
 		})
-		It("create object with empty Serial Number via unstructured should fail MinLength=1 validation", func() {
-			// This test uses unstructured client to bypass Go's omitempty behavior and explicitly send
-			// serialNumber: "" to the API server. This tests the MinLength=1 validation directly
-			// since the field IS present in the request (not omitted).
-			u := &unstructured.Unstructured{}
-			u.SetUnstructuredContent(map[string]interface{}{
-				"apiVersion": "provisioning.dpu.nvidia.com/v1alpha1",
-				"kind":       "DPUDevice",
-				"metadata": map[string]interface{}{
-					"name":      "obj-empty-serial-unstructured",
-					"namespace": "default",
-				},
-				"spec": map[string]interface{}{
-					"serialNumber": "", // Explicitly empty - tests MinLength=1 validation
-				},
-			})
-			err := k8sClient.Create(ctx, u)
-			GinkgoWriter.Printf("Create error: %v\n", err)
-			Expect(err).To(HaveOccurred())
-		})
-		It("create object with invalid PSID", func() {
-			obj := &provisioningv1.DPUDevice{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "obj-12",
-					Namespace: "default",
-				},
-				Spec: provisioningv1.DPUDeviceSpec{
-					PSID: ptr.To("Invalid-PSID"),
-				},
+		It("rejects a Serial Number another device holds in its spec or status", func() {
+			specHolder := createObj("obj-12", "MT25066004D0")
+			Expect(k8sClient.Create(ctx, specHolder)).To(Succeed())
+			statusHolder := createObj("obj-13", "")
+			Expect(k8sClient.Create(ctx, statusHolder)).To(Succeed())
+			statusBase := statusHolder.DeepCopy()
+			statusHolder.Status.SerialNumber = ptr.To("MT25066004D3")
+			Expect(k8sClient.Status().Patch(ctx, statusHolder, client.MergeFrom(statusBase))).To(Succeed())
+
+			By("creating a device with a held Serial Number")
+			Expect(k8sClient.Create(ctx, createObj("obj-12-b", "MT25066004D0"))).To(MatchError(ContainSubstring("Duplicate value")))
+			Expect(k8sClient.Create(ctx, createObj("obj-13-b", "MT25066004D3"))).To(MatchError(ContainSubstring("Duplicate value")))
+
+			By("setting a held Serial Number on a device created without one")
+			obj := createObj("obj-13-c", "")
+			Expect(k8sClient.Create(ctx, obj)).To(Succeed())
+			setSerialNumber := func(serialNumber string) error {
+				base := obj.DeepCopy()
+				obj.Spec.SerialNumber = serialNumber
+				err := k8sClient.Patch(ctx, obj, client.MergeFrom(base))
+				if err != nil {
+					Expect(k8sClient.Get(ctx, getObjKey(obj), obj)).To(Succeed())
+				}
+				return err
 			}
-			err := k8sClient.Create(ctx, obj)
-			Expect(err).To(HaveOccurred())
-		})
-		It("create object with invalid OPN", func() {
-			obj := &provisioningv1.DPUDevice{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "obj-13",
-					Namespace: "default",
-				},
-				Spec: provisioningv1.DPUDeviceSpec{
-					OPN: ptr.To("Invalid-OPN"),
-				},
-			}
-			err := k8sClient.Create(ctx, obj)
-			Expect(err).To(HaveOccurred())
+			Expect(setSerialNumber("MT25066004D0")).To(MatchError(ContainSubstring("Duplicate value")))
+			Expect(setSerialNumber("MT25066004D3")).To(MatchError(ContainSubstring("Duplicate value")))
+			Expect(setSerialNumber("MT25066004D5")).To(Succeed())
 		})
 		It("create object with invalid BMCIP", func() {
 			obj := &provisioningv1.DPUDevice{

@@ -1268,7 +1268,7 @@ var _ = Describe("DPUSet", func() {
 			Expect(dpusUpdated).To(BeTrue(), "DPUs should have been updated")
 
 			By("Calling updateDPUSetStatus with dpusUpdated=true to fetch fresh data")
-			err = reconciler.UpdateDPUSetStatus(ctx, dpuSet, dpusUpdated, 1, 0)
+			err = reconciler.UpdateDPUSetStatus(ctx, dpuSet, dpusUpdated, 1, 0, 0)
 			Expect(err).NotTo(HaveOccurred())
 
 			By("Verifying DPUSet status reflects fresh DPU state (not ready because Generation != ObservedGeneration)")
@@ -1329,7 +1329,7 @@ var _ = Describe("DPUSet", func() {
 						g.Expect(k8sClient.Status().Patch(ctx, latest, p)).To(Succeed())
 					}
 				}
-				err = reconciler.UpdateDPUSetStatus(ctx, dpuSet, dpusUpdated, 1, 0)
+				err = reconciler.UpdateDPUSetStatus(ctx, dpuSet, dpusUpdated, 1, 0, 0)
 				g.Expect(err).NotTo(HaveOccurred())
 				readyCondition := meta.FindStatusCondition(dpuSet.Status.Conditions, string(provisioningv1.ConditionDPUsReady))
 				g.Expect(readyCondition).NotTo(BeNil())
@@ -1434,7 +1434,7 @@ var _ = Describe("DPUSet", func() {
 			Expect(dpusUpdated).To(BeFalse(), "DPUs should NOT have been updated when no changes are needed")
 
 			By("Calling updateDPUSetStatus with dpusUpdated=false to use cached data")
-			err = reconciler.UpdateDPUSetStatus(ctx, dpuSet, dpusUpdated, 1, 0)
+			err = reconciler.UpdateDPUSetStatus(ctx, dpuSet, dpusUpdated, 1, 0, 0)
 			Expect(err).NotTo(HaveOccurred())
 
 			By("Verifying DPUSet status is correct (should use cached data since dpusUpdated=false)")

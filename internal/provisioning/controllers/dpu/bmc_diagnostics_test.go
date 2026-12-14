@@ -644,6 +644,21 @@ func TestBMCDiagnosticsSerialThatIsNotALabelValue(t *testing.T) {
 	env.g.Expect(job.Spec.Template.Spec.Containers[0].Command).To(ContainElements("--serial", "device-uid"))
 }
 
+func TestBMCDiagnosticsSerialDiscoveredFromTheBMC(t *testing.T) {
+	env := newDiagEnv(t)
+	device := &provisioningv1.DPUDevice{}
+	env.g.Expect(env.c.Get(context.Background(), types.NamespacedName{Namespace: diagNamespace, Name: "device-1"}, device)).To(Succeed())
+	patch := client.MergeFrom(device.DeepCopy())
+	device.Spec.SerialNumber = ""
+	device.Status.SerialNumber = ptr.To(diagSerial)
+	env.g.Expect(env.c.Patch(context.Background(), device, patch)).To(Succeed())
+	env.update(inError)
+	env.reconcile(2)
+
+	env.g.Expect(env.jobs()).To(HaveLen(1))
+	env.g.Expect(env.jobs()[0].Labels).To(HaveKeyWithValue("provisioning.dpu.nvidia.com/dpu-serial", diagSerial))
+}
+
 func TestBMCDiagnosticsRefusesAStepTakenOnAStaleRead(t *testing.T) {
 	env := newDiagEnv(t)
 	env.update(inError)

@@ -84,7 +84,11 @@ func (r *DPUDeviceReconciler) reconcileSPIFFEEntry(ctx context.Context, dpuDevic
 		return nil
 	}
 
-	serial := dpuDevice.Spec.SerialNumber
+	serial := dpuDevice.ResolvedSerialNumber()
+	if serial == "" {
+		// The entry is named after the serial number, which discovery has not recorded yet.
+		return nil
+	}
 	spiffeConfig := cfg.Spec.Security.SPIFFE
 	className := spiffeConfig.SPIREControllerManagerClassName
 
@@ -181,7 +185,7 @@ func (r *DPUDeviceReconciler) reconcileSPIFFEEntry(ctx context.Context, dpuDevic
 // finalizer) it returns done=false so the caller requeues. done=true means the
 // SPIFFEDeregistrationFinalizer may be removed.
 func (r *DPUDeviceReconciler) deleteSPIFFEEntry(ctx context.Context, dpuDevice *provisioningv1.DPUDevice) (done bool, err error) {
-	name, nameErr := dpuAgentClusterStaticEntryName(dpuDevice.Spec.SerialNumber)
+	name, nameErr := dpuAgentClusterStaticEntryName(dpuDevice.ResolvedSerialNumber())
 	if nameErr != nil {
 		// The serial never yielded a valid CR name, so no CR was ever created. Nothing to wait for.
 		return true, nil

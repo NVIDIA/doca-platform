@@ -83,6 +83,7 @@ type RedfishMockServer struct {
 	bootLastState                   string                   // BootProgress.LastState for GET System (e.g. OSRunning on BF4)
 	dpuVersion                      DpuVersion               // Current DPU version
 	model                           string                   // DPU model string (optional override)
+	chassisSerial                   string                   // chassis serial number (optional override)
 	taskState                       string                   // Current task state: "Completed", "Exception", etc.
 	taskStatus                      string                   // Task health: "OK", "Critical", etc. Omitted when empty.
 	taskPercentComplete             int                      // PercentComplete of GET task; defaults to 100
@@ -648,6 +649,11 @@ func (r *RedfishMockServer) handleGetChassis(w http.ResponseWriter, req *http.Re
 		model = defaultModel
 	}
 
+	serial := DpuSerialNumber
+	if r.chassisSerial != "" {
+		serial = r.chassisSerial
+	}
+
 	response := map[string]interface{}{
 		"@odata.context": "/redfish/v1/$metadata#Chassis.Chassis",
 		"@odata.id":      "/redfish/v1/Chassis/" + chassisID,
@@ -656,7 +662,7 @@ func (r *RedfishMockServer) handleGetChassis(w http.ResponseWriter, req *http.Re
 		"Name":           "BlueField DPU Card",
 		"Model":          model,
 		"PartNumber":     DpuOPN,
-		"SerialNumber":   DpuSerialNumber,
+		"SerialNumber":   serial,
 		"Status": map[string]interface{}{
 			"State":  "Enabled",
 			"Health": "OK",
@@ -1966,6 +1972,11 @@ func (r *RedfishMockServer) SetDpuVersion(version DpuVersion) {
 // SetModel sets the DPU model string
 func (r *RedfishMockServer) SetModel(model string) {
 	r.model = model
+}
+
+// SetChassisSerialNumber sets the chassis serial number returned by the mock server
+func (r *RedfishMockServer) SetChassisSerialNumber(serial string) {
+	r.chassisSerial = serial
 }
 
 // SetBMCVersion sets the BMC firmware version returned by the mock server

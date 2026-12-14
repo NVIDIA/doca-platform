@@ -1396,8 +1396,20 @@ var _ = Describe("DPUSetReconciler rolloutRolling", func() {
 
 var _ = Describe("provisionableDPUCount", func() {
 	device := func(dpuType provisioningv1.DPUType) provisioningv1.DPUDevice {
-		return provisioningv1.DPUDevice{Status: provisioningv1.DPUDeviceStatus{DPUType: dpuType}}
+		return provisioningv1.DPUDevice{
+			Spec:   provisioningv1.DPUDeviceSpec{SerialNumber: "MT0001"},
+			Status: provisioningv1.DPUDeviceStatus{DPUType: dpuType},
+		}
 	}
+
+	It("excludes a device whose serial number is not known yet", func() {
+		devices := map[string]provisioningv1.DPUDevice{
+			"known":   device(provisioningv1.DPUTypeBlueField3),
+			"unknown": {Status: provisioningv1.DPUDeviceStatus{DPUType: provisioningv1.DPUTypeBlueField3}},
+		}
+
+		Expect(provisionableDPUCount(&provisioningv1.DPUSet{}, devices, 0)).To(Equal(1))
+	})
 
 	It("keeps every selected device when none are excluded", func() {
 		dpuSet := &provisioningv1.DPUSet{}
@@ -1429,6 +1441,109 @@ var _ = Describe("provisionableDPUCount", func() {
 	It("does not go below zero", func() {
 		dpuSet := &provisioningv1.DPUSet{}
 		Expect(provisionableDPUCount(dpuSet, map[string]provisioningv1.DPUDevice{}, 1)).To(Equal(0))
+	})
+})
+
+var _ = Describe("DPUSetReconciler DPUDevice without a serial number", func() {
+	// The DPU carries the serial number, so it is created only once the device has one.
+	It("creates no DPU and is not ready until the serial number is recorded", func() {
+		ctx := context.Background()
+		scheme := runtime.NewScheme()
+		Expect(provisioningv1.AddToScheme(scheme)).To(Succeed())
+		reconciler := &DPUSetReconciler{
+			Client:   fake.NewClientBuilder().WithScheme(scheme).Build(),
+			Scheme:   scheme,
+			Recorder: record.NewFakeRecorder(1),
+		}
+		dpuSet := &provisioningv1.DPUSet{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "set",
+				Namespace: testNamespace,
+				UID:       "set-uid",
+			},
+		}
+		device := provisioningv1.DPUDevice{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "device",
+				Namespace: testNamespace,
+				Labels:    map[string]string{provisioningv1.DPUNodeNameLabel: "node"},
+			},
+		}
+		devices := map[string]provisioningv1.DPUDevice{
+			device.Name: device,
+		}
+
+		created, _, err := reconciler.createMissingDPUs(ctx, dpuSet, devices, nil)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(created).To(BeFalse())
+		Expect(reconciler.UpdateDPUSetStatus(ctx, dpuSet, created, len(devices), 0, devicesWithoutSerialNumber(dpuSet, devices))).To(Succeed())
+		condition := meta.FindStatusCondition(dpuSet.Status.Conditions, string(provisioningv1.ConditionDPUsReady))
+		Expect(condition).NotTo(BeNil())
+		Expect(condition.Status).To(Equal(metav1.ConditionFalse))
+		Expect(condition.Message).To(ContainSubstring("1/1 DPUDevice(s) have no serial number yet"))
+
+		By("recording the serial number")
+		device.Status.SerialNumber = ptr.To("MT0001")
+		devices[device.Name] = device
+		created, _, err = reconciler.createMissingDPUs(ctx, dpuSet, devices, nil)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(created).To(BeTrue())
+		dpu := &provisioningv1.DPU{}
+		Expect(reconciler.Get(ctx, client.ObjectKey{
+			Namespace: testNamespace,
+			Name:      cutil.GenerateDPUName("node", device.Name),
+		}, dpu)).To(Succeed())
+		Expect(dpu.Spec.SerialNumber).To(Equal("MT0001"))
+	})
+
+	It("reports a DPU owned by another DPUSet before a device without a serial number", func() {
+		scheme := runtime.NewScheme()
+		Expect(provisioningv1.AddToScheme(scheme)).To(Succeed())
+		reconciler := &DPUSetReconciler{
+			Client: fake.NewClientBuilder().WithScheme(scheme).Build(),
+			Scheme: scheme,
+		}
+		dpuSet := &provisioningv1.DPUSet{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "set",
+				Namespace: testNamespace,
+				UID:       "set-uid",
+			},
+		}
+
+		Expect(reconciler.UpdateDPUSetStatus(context.Background(), dpuSet, false, 3, 1, 1)).To(Succeed())
+		condition := meta.FindStatusCondition(dpuSet.Status.Conditions, string(provisioningv1.ConditionDPUsReady))
+		Expect(condition).NotTo(BeNil())
+		Expect(condition.Status).To(Equal(metav1.ConditionFalse))
+		Expect(condition.Message).To(ContainSubstring("owned by another DPUSet"))
+	})
+
+	// A device that will never get a DPU from this set must not keep the set waiting.
+	It("does not wait for a device already discovered as Astra-incompatible", func() {
+		dpuSet := &provisioningv1.DPUSet{
+			Spec: provisioningv1.DPUSetSpec{
+				DPUTemplate: provisioningv1.DPUTemplate{
+					Spec: provisioningv1.DPUTemplateSpec{
+						AstraEnabled: ptr.To(true),
+					},
+				},
+			},
+		}
+		devices := map[string]provisioningv1.DPUDevice{
+			"bluefield3": {
+				Status: provisioningv1.DPUDeviceStatus{
+					DPUType: provisioningv1.DPUTypeBlueField3,
+				},
+			},
+			"not-discovered-yet": {},
+			"type-unknown": {
+				Status: provisioningv1.DPUDeviceStatus{
+					DPUType: provisioningv1.DPUTypeUnknown,
+				},
+			},
+		}
+
+		Expect(devicesWithoutSerialNumber(dpuSet, devices)).To(Equal(2))
 	})
 })
 

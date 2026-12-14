@@ -175,8 +175,14 @@ var _ = Describe("in-place reconfig", func() {
 		set := newSet(provisioningv1.RollingUpdateStrategyType, inPlaceReconfigTrue)
 		set.Spec.DPUTemplate.Spec.AstraEnabled = ptr.To(true)
 		devices := map[string]provisioningv1.DPUDevice{
-			"bf4": {Status: provisioningv1.DPUDeviceStatus{DPUType: provisioningv1.DPUTypeBlueField4}},
-			"bf3": {Status: provisioningv1.DPUDeviceStatus{DPUType: provisioningv1.DPUTypeBlueField3}},
+			"bf4": {
+				Spec:   provisioningv1.DPUDeviceSpec{SerialNumber: "MT0001"},
+				Status: provisioningv1.DPUDeviceStatus{DPUType: provisioningv1.DPUTypeBlueField4},
+			},
+			"bf3": {
+				Spec:   provisioningv1.DPUDeviceSpec{SerialNumber: "MT0002"},
+				Status: provisioningv1.DPUDeviceStatus{DPUType: provisioningv1.DPUTypeBlueField3},
+			},
 		}
 		setup(1, set, dpu)
 

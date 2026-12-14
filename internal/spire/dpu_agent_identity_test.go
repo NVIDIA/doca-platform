@@ -24,6 +24,7 @@ import (
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 )
 
 func validIdentityTemplateConfig() *operatorv1.SPIFFEConfiguration {
@@ -58,6 +59,27 @@ func TestDPUAgentIdentityRenderer(t *testing.T) {
 	}
 	if want := "spiffe://dummy-operator.az51-dev2.dsx.nvid.id/dpu/mt2440600yyw/process/dpu-agent"; got.ExchangedSPIFFEID != want {
 		t.Fatalf("ExchangedSPIFFEID = %q, want %q", got.ExchangedSPIFFEID, want)
+	}
+	if want := "spiffe://cs.internal/spire/agent/dpu_hw/mt2440600yyw"; got.ParentID != want {
+		t.Fatalf("ParentID = %q, want %q", got.ParentID, want)
+	}
+}
+
+func TestDPUAgentIdentityRendererUsesDiscoveredSerialNumber(t *testing.T) {
+	renderer, err := NewDPUAgentIdentityRenderer(validIdentityTemplateConfig())
+	if err != nil {
+		t.Fatalf("NewDPUAgentIdentityRenderer() error = %v", err)
+	}
+	dpu, dpuDevice := identityTemplateObjects("")
+
+	if _, err := renderer.Render(dpu, dpuDevice); err == nil {
+		t.Fatal("Render() succeeded for a device without a serial number")
+	}
+
+	dpuDevice.Status.SerialNumber = ptr.To("MT2440600YYW")
+	got, err := renderer.Render(dpu, dpuDevice)
+	if err != nil {
+		t.Fatalf("Render() error = %v", err)
 	}
 	if want := "spiffe://cs.internal/spire/agent/dpu_hw/mt2440600yyw"; got.ParentID != want {
 		t.Fatalf("ParentID = %q, want %q", got.ParentID, want)

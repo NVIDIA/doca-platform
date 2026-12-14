@@ -19,6 +19,7 @@ package dpudevice
 import (
 	"context"
 	"errors"
+	"maps"
 	"reflect"
 	goruntime "runtime"
 	"slices"
@@ -91,13 +92,64 @@ func stepsTestDevice() *provisioningv1.DPUDevice {
 			Labels:    map[string]string{},
 		},
 		Spec: provisioningv1.DPUDeviceSpec{
-			BMCIP:   ptr.To("10.0.0.1"),
-			BMCPort: ptr.To(uint32(443)),
+			SerialNumber: "MT0000000001",
+			BMCIP:        ptr.To("10.0.0.1"),
+			BMCPort:      ptr.To(uint32(443)),
 		},
 		Status: provisioningv1.DPUDeviceStatus{
 			BMCIP:   ptr.To("10.0.0.1"),
 			BMCPort: ptr.To(uint32(443)),
 		},
+	}
+}
+
+// TestSerialNumberRequiredWithoutRedfishDiscovery checks that a device that is not discovered
+// over Redfish and has no serial number stops without being Discovered or Ready, and that it goes
+// on once the serial number is set.
+func TestSerialNumberRequiredWithoutRedfishDiscovery(t *testing.T) {
+	cases := map[string]struct {
+		installInterface *operatorv1.ProvisioningInstallInterface
+		labels           map[string]string
+		// stopsWithSerial is whether the step stops once the serial number is set.
+		stopsWithSerial bool
+	}{
+		"host agent install": {
+			installInterface: &operatorv1.ProvisioningInstallInterface{InstallViaHostAgent: &operatorv1.InstallViaHostAgent{}},
+			stopsWithSerial:  true,
+		},
+		"skip-hw-provisioning label": {
+			installInterface: &operatorv1.ProvisioningInstallInterface{InstallViaRedfish: &operatorv1.InstallViaRedfish{}},
+			labels:           map[string]string{provisioningv1.DPUDeviceLabelSkipHWProvisioning: labelValueTrue},
+		},
+	}
+	for name, tt := range cases {
+		t.Run(name, func(t *testing.T) {
+			device := stepsTestDevice()
+			device.Spec.SerialNumber = ""
+			device.Labels = tt.labels
+			state := &reconcileState{operatorConfig: operatorConfigWith(tt.installInterface)}
+			_, stop, err := (&DPUDeviceReconciler{}).applyInstallInterface(context.Background(), device, state)
+			if !stop || err != nil {
+				t.Fatalf("stop=%v err=%v, want the step to stop without an error", stop, err)
+			}
+			discovered := findCondition(device, string(provisioningv1.ConditionDpuDeviceDiscovered))
+			if discovered == nil || discovered.Status != metav1.ConditionFalse || !strings.Contains(discovered.Message, "spec.serialNumber is required") {
+				t.Fatalf("Discovered = %+v, want False with the serial number message", discovered)
+			}
+			if got := conditionStatus(device, string(provisioningv1.ConditionDpuDeviceReady)); got == metav1.ConditionTrue {
+				t.Fatal("a device without a serial number is Ready")
+			}
+
+			device = stepsTestDevice()
+			maps.Copy(device.Labels, tt.labels)
+			_, stop, err = (&DPUDeviceReconciler{}).applyInstallInterface(context.Background(), device, state)
+			if stop != tt.stopsWithSerial || err != nil {
+				t.Fatalf("with a serial number: stop=%v err=%v, want stop=%v and no error", stop, err, tt.stopsWithSerial)
+			}
+			if discovered := findCondition(device, string(provisioningv1.ConditionDpuDeviceDiscovered)); discovered != nil && discovered.Status == metav1.ConditionFalse {
+				t.Fatalf("Discovered = %+v, want no serial number wait", discovered)
+			}
+		})
 	}
 }
 

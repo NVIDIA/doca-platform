@@ -344,7 +344,7 @@ func (r *DPUReconciler) bmcDiagnosticsBusy(ctx context.Context, dpu *provisionin
 // bmcDiagnosticsSerial returns the device's serial number as it is used in a label and in a
 // directory name. The API does not validate the serial, so one that does not fit is replaced.
 func bmcDiagnosticsSerial(device *provisioningv1.DPUDevice) string {
-	serial := device.Spec.SerialNumber
+	serial := device.ResolvedSerialNumber()
 	if serial == "" || len(validation.IsValidLabelValue(serial)) > 0 {
 		return string(device.UID)
 	}

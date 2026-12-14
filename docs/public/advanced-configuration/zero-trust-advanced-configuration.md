@@ -109,6 +109,9 @@ spec:
     bmcIp: 10.0.110.122
 ```
 
+`spec.serialNumber` is left unset in this example. See
+[Leaving the serial number unset](../developer-guides/api/dpudevice.md#leaving-the-serial-number-unset).
+
 ### Creating a DPUNode manually
 
 Create a `DPUNode` resource for each host that has a DPU:

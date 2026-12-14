@@ -118,6 +118,7 @@ func TestCreateDPUWritesNoTraceContextWithoutUpstream(t *testing.T) {
 			Namespace: "ns",
 			Labels:    map[string]string{provisioningv1.DPUNodeNameLabel: "node"},
 		},
+		Spec: provisioningv1.DPUDeviceSpec{SerialNumber: "MT0001"},
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).Build()
 	r := &DPUSetReconciler{Client: c, Scheme: scheme, Recorder: record.NewFakeRecorder(1)}

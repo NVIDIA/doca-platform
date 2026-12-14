@@ -147,6 +147,15 @@ func (r *DPUDeviceReconciler) applyInstallInterface(_ context.Context, dpuDevice
 	// copy spec IP/Port to status but keep certificate lifecycle off devices that skipHWProvisioning
 	syncObservedBMCAddress(dpuDevice, state.usesRedfish && !state.skipHWProvisioning)
 
+	// Nothing tells DPF the serial number of a device it does not discover over Redfish, so the
+	// device is not Discovered until spec.serialNumber is set.
+	if (!state.usesRedfish || state.skipHWProvisioning) && dpuDevice.ResolvedSerialNumber() == "" {
+		conditions.AddFalse(dpuDevice, provisioningv1.ConditionDpuDeviceDiscovered,
+			conditions.ReasonPending,
+			conditions.ConditionMessage("spec.serialNumber is required: this device is not discovered over Redfish"))
+		return ctrl.Result{}, true, nil
+	}
+
 	if !state.usesRedfish {
 		reconcileNonRedfish(dpuDevice)
 		return ctrl.Result{}, true, nil
@@ -160,7 +169,6 @@ func (r *DPUDeviceReconciler) skipHWProvisioningIfLabeled(ctx context.Context, d
 	if !state.skipHWProvisioning {
 		return ctrl.Result{}, false, nil
 	}
-
 	// until redfish support is implemented, skip hardware provisioning
 	log.FromContext(ctx).Info("skip-hw-provisioning label set - skipping DPUDevice initialization and discovery")
 	conditions.AddTrue(dpuDevice, provisioningv1.ConditionDpuDeviceInitialized)
@@ -220,7 +228,8 @@ func (r *DPUDeviceReconciler) ensureInitialized(ctx context.Context, dpuDevice *
 }
 
 // ensureDiscovered discovers the device through its BMC until it is Discovered. While the BMC
-// has not published the DPU chassis yet, it polls at a fixed interval.
+// has not published the DPU chassis yet, or another DPUDevice holds its serial number, it polls
+// at a fixed interval.
 func (r *DPUDeviceReconciler) ensureDiscovered(ctx context.Context, dpuDevice *provisioningv1.DPUDevice, _ *reconcileState) (ctrl.Result, bool, error) {
 	if meta.IsStatusConditionTrue(dpuDevice.Status.Conditions, string(provisioningv1.ConditionDpuDeviceDiscovered)) {
 		return ctrl.Result{}, false, nil
@@ -230,7 +239,8 @@ func (r *DPUDeviceReconciler) ensureDiscovered(ctx context.Context, dpuDevice *p
 	if err == nil {
 		return ctrl.Result{}, false, nil
 	}
-	if errors.Is(err, errChassisNotPublished) {
+	var serialNumberInUse *serialNumberInUseError
+	if errors.Is(err, errChassisNotPublished) || errors.As(err, &serialNumberInUse) {
 		// Poll at a fixed interval rather than returning the error, whose workqueue
 		// backoff would keep growing while the BMC finishes publishing the DPU.
 		conditions.AddFalse(dpuDevice, provisioningv1.ConditionDpuDeviceDiscovered,

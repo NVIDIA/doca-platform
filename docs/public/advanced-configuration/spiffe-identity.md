@@ -240,7 +240,8 @@ parent per DPU, the identity of the SPIRE agent running on it:
 * Agent ID: `spiffe://<trustDomain>/spire/agent/dpu_hw/<serial>`
 
 The DPU serial comes from `DPUDevice.spec.serialNumber`, which is immutable, and is lowercased into
-the identity. It must be at most 64 characters and use only RFC 3986 unreserved characters (`a-z`,
+the identity. When `spec.serialNumber` is left unset, the serial is `status.serialNumber`, read
+from the BMC. It must be at most 64 characters and use only RFC 3986 unreserved characters (`a-z`,
 `0-9`, `-`, `.`, `_`, `~`). The DPUService namespace and service ID are normalized and constrained the
 same way.
 

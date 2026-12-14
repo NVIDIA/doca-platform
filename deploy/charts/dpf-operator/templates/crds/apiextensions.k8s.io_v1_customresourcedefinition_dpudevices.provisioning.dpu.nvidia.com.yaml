@@ -24,7 +24,7 @@ spec:
     - jsonPath: .spec.bmcIp
       name: BMC IP
       type: string
-    - jsonPath: .spec.serialNumber
+    - jsonPath: .status.serialNumber
       name: Serial Number
       type: string
     - jsonPath: .metadata.creationTimestamp
@@ -184,8 +184,9 @@ spec:
               serialNumber:
                 description: |-
                   SerialNumber is the serial number of the device.
-                  It's used to track the device's lifecycle and for inventory management.
-                  This value is immutable and should not be changed once set.
+                  If not provided, the controller reads it from the BMC and records it in
+                  status.serialNumber.
+                  It cannot be changed or removed once set.
                   Example: "MT_0001234567", "MT25066004C7"
                 minLength: 1
                 type: string
@@ -198,8 +199,6 @@ spec:
                   DPUFlavorTemplate into a concrete generated DPUFlavor for this device.
                 type: object
                 x-kubernetes-preserve-unknown-fields: true
-            required:
-            - serialNumber
             type: object
           status:
             properties:
@@ -443,6 +442,13 @@ spec:
         x-kubernetes-validations:
         - message: name length can't be bigger than 63 chars
           rule: self.metadata.name.size() <= 63
+        - message: spec.serialNumber cannot be removed once set
+          rule: '!has(oldSelf.spec) || !has(oldSelf.spec.serialNumber) || (has(self.spec)
+            && has(self.spec.serialNumber))'
+        - message: spec.serialNumber must match the serial number discovered from
+            the BMC
+          rule: '!has(self.spec) || !has(self.spec.serialNumber) || !has(self.status)
+            || !has(self.status.serialNumber) || self.spec.serialNumber == self.status.serialNumber'
     served: true
     storage: true
     subresources:

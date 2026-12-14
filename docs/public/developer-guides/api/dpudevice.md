@@ -20,7 +20,7 @@ The `spec` section defines the desired configuration for the DPU device:
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `serialNumber` | string | Yes | The serial number of the device for inventory management |
+| `serialNumber` | string | No | The serial number of the device for inventory management. See [Leaving the serial number unset](#leaving-the-serial-number-unset) |
 | `psid` | string | No | Product Serial ID (deprecated, use status.psid) |
 | `opn` | string | No | Ordering Part Number (deprecated, use status.opn) |
 | `bmcIp` | string | No | IP address of the BMC for remote management |
@@ -74,6 +74,30 @@ spec:
   pf0Name: "eth0"
 ```
 
+### Leaving the serial number unset
+
+In zero-trust mode, leave `spec.serialNumber` unset to have DPF read it from the BMC at
+`spec.bmcIp` and record it in `status.serialNumber`:
+
+```yaml
+---
+apiVersion: provisioning.dpu.nvidia.com/v1alpha1
+kind: DPUDevice
+metadata:
+  name: dpu-device-1
+  namespace: dpf-operator-system
+spec:
+  bmcIp: "10.1.2.3"
+```
+
+* The `DPU` is created once the serial number is recorded. Until then, a `DPUSet` that selects the
+  device reports `DPUsReady=False`.
+* If another `DPUDevice` already has the serial number, the device is not discovered. Its condition
+  names the other device.
+* `spec.serialNumber` can be set later and must match `status.serialNumber`. Once set, it cannot be
+  changed or removed. It is required for a BlueField-4 CMX device and for a device that DPF does not
+  discover over Redfish.
+
 ## Lifecycle Management
 
 ### Creation
@@ -90,11 +114,13 @@ Firmware Update:
 ### Updates
 Most fields in DPUDevice are immutable once set. Only the following can be updated:
 - Labels and annotations
+- `spec.serialNumber`, once, when it was left unset
 - `spec.bmcIp`, when DHCP or external inventory assigns a new address to the same physical BMC
 - Status fields (managed by controllers)
 
 When `spec.bmcIp` changes, the provisioning controller updates `status.bmcIp` and the BMC IP label,
-verifies over basic auth that the new endpoint reports the expected DPU serial number, invalidates
+verifies over basic auth that the new endpoint reports the expected DPU serial number (skipped
+while the device has no serial number yet), invalidates
 the server-certificate request tied to the previous address, and re-establishes mTLS against the
 new address. The `DPUDevice` reports `Ready=False` and
 `BMCServerCertificateReady=False` with reason `BMCIPChanged` until recovery completes. This does
