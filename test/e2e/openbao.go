@@ -23,7 +23,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nvidia/doca-platform/test/utils/netshoot"
+	"github.com/nvidia/doca-platform/test/utils/netutils"
 
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
@@ -93,7 +93,7 @@ func (c *openBaoClient) execute(args ...string) (string, error) {
 		"bao",
 	}, args...)
 
-	return netshoot.ExecInPodOnceWithStdin(
+	return netutils.ExecInPodOnceWithStdin(
 		c.restClient,
 		c.restConfig,
 		openBaoNamespace,

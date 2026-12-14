@@ -35,7 +35,7 @@ import (
 	sfcsetcontroller "github.com/nvidia/doca-platform/internal/servicechainset/controllers"
 	"github.com/nvidia/doca-platform/internal/utils"
 	testutils "github.com/nvidia/doca-platform/test/utils"
-	"github.com/nvidia/doca-platform/test/utils/netshoot"
+	"github.com/nvidia/doca-platform/test/utils/netutils"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -428,7 +428,7 @@ func ValidateDPFOperatorMTUConfigurationChange(ctx context.Context, input *syste
 			}
 			g.Expect(runningPods).ToNot(BeEmpty())
 			for _, pod := range runningPods {
-				stdout, err := netshoot.ExecInContainerOnce(hostClusterRESTClient, input.restConfig,
+				stdout, err := netutils.ExecInContainerOnce(hostClusterRESTClient, input.restConfig,
 					pod.Namespace, pod.Name, "hostagent", []string{"cat", fmt.Sprintf("/sys/class/net/%s/mtu", bridgeName)})
 				g.Expect(err).NotTo(HaveOccurred(), "exec on pod %s/%s container hostagent: %s", pod.Namespace, pod.Name, stdout)
 				g.Expect(strings.TrimSpace(stdout)).To(Equal(fmt.Sprintf("%d", testMTUValue)))
@@ -535,7 +535,7 @@ func ValidateDPFOperatorOOBBridgePostProvisioning(ctx context.Context, input *sy
 	for _, pod := range runningPods {
 		By(fmt.Sprintf("Verify VF is attached to bridge %s on pod %s", bridgeName, pod.Name))
 		Eventually(func(g Gomega) {
-			stdout, err := netshoot.ExecInContainerOnce(hostClusterRESTClient, input.restConfig,
+			stdout, err := netutils.ExecInContainerOnce(hostClusterRESTClient, input.restConfig,
 				pod.Namespace, pod.Name, "hostagent",
 				[]string{"sh", "-c", fmt.Sprintf("ls /sys/class/net/%s/brif/ 2>/dev/null", bridgeName)})
 			g.Expect(err).NotTo(HaveOccurred(), "failed to list bridge members on pod %s: %s", pod.Name, stdout)
@@ -545,7 +545,7 @@ func ValidateDPFOperatorOOBBridgePostProvisioning(ctx context.Context, input *sy
 
 		By(fmt.Sprintf("Verify netplan file %s exists and references bridge %s", hostutil.BridgeMTUNetplanFile, bridgeName))
 		Eventually(func(g Gomega) {
-			stdout, err := netshoot.ExecInContainerOnce(hostClusterRESTClient, input.restConfig,
+			stdout, err := netutils.ExecInContainerOnce(hostClusterRESTClient, input.restConfig,
 				pod.Namespace, pod.Name, "hostagent",
 				[]string{"cat", hostutil.BridgeMTUNetplanFile})
 			g.Expect(err).NotTo(HaveOccurred(), "netplan file not found on pod %s: %s", pod.Name, stdout)
@@ -554,7 +554,7 @@ func ValidateDPFOperatorOOBBridgePostProvisioning(ctx context.Context, input *sy
 		}, time.Minute).Should(Succeed())
 
 		By(fmt.Sprintf("Verify legacy netplan file %s is removed", hostutil.LegacyBridgeMTUNetplanFile))
-		stdout, err := netshoot.ExecInContainerOnce(hostClusterRESTClient, input.restConfig,
+		stdout, err := netutils.ExecInContainerOnce(hostClusterRESTClient, input.restConfig,
 			pod.Namespace, pod.Name, "hostagent",
 			[]string{"sh", "-c", fmt.Sprintf("test -f %s && echo EXISTS || echo GONE", hostutil.LegacyBridgeMTUNetplanFile)})
 		Expect(err).NotTo(HaveOccurred())

@@ -27,7 +27,7 @@ import (
 	testutils "github.com/nvidia/doca-platform/test/utils"
 	"github.com/nvidia/doca-platform/test/utils/dpuservice"
 	"github.com/nvidia/doca-platform/test/utils/metrics"
-	"github.com/nvidia/doca-platform/test/utils/netshoot"
+	"github.com/nvidia/doca-platform/test/utils/netutils"
 	nvipamv1 "github.com/nvidia/doca-platform/third_party/api/nvipam/api/v1alpha1"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -405,7 +405,7 @@ func ValidateDPUServiceIPAMWorkload(ctx context.Context, input *systemTestInput,
 
 	By("Creating the DPUService workload")
 	dpuService := constructDummyDPUServiceObject(serviceID, input.namespace, interfaceResourceName)
-	configureNetshootDPUService(dpuService, serviceID)
+	configureNetutilsDPUService(dpuService, serviceID)
 	Expect(input.client.Create(ctx, dpuService)).To(Succeed())
 
 	By("Waiting for the DPUService workload to be scheduled")
@@ -430,7 +430,7 @@ func ValidateDPUServiceIPAMWorkload(ctx context.Context, input *systemTestInput,
 
 		allocatedAddresses := map[netip.Addr]struct{}{}
 		for _, pod := range activePods {
-			g.Expect(netshoot.IsPodRunningAndReady(&pod)).To(BeTrue(), "Pod %s/%s is not ready", pod.Namespace, pod.Name)
+			g.Expect(netutils.IsPodRunningAndReady(&pod)).To(BeTrue(), "Pod %s/%s is not ready", pod.Namespace, pod.Name)
 
 			ips := getPodIPsForInterface(g, pod, interfaceName)
 			g.Expect(ips).To(HaveLen(len(expectedPrefixes)))

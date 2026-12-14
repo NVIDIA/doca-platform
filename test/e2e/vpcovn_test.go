@@ -24,7 +24,7 @@ import (
 	dpuservicev1 "github.com/nvidia/doca-platform/api/dpuservice/v1alpha1"
 	"github.com/nvidia/doca-platform/test/e2e/cleanup"
 	"github.com/nvidia/doca-platform/test/utils/dpuservice"
-	"github.com/nvidia/doca-platform/test/utils/netshoot"
+	"github.com/nvidia/doca-platform/test/utils/netutils"
 	vpcutils "github.com/nvidia/doca-platform/test/utils/vpc"
 	ovnutils "github.com/nvidia/doca-platform/test/utils/vpc/ovn"
 
@@ -164,9 +164,9 @@ var _ = Describe("VPC OVN testcases", Labels{Domain.DPFSystem, Domain.DPFVPCOVN}
 	vpcTrafficTestNS := "vpc-traffic-test"
 	vnet1DefaultSubnet := "192.178.0.0/16"
 	vnet2DefaultSubnet := "192.188.0.0/16"
-	podName1 := "netshoot-pod-1"
-	podName2 := "netshoot-pod-2"
-	podName3 := "netshoot-pod-3"
+	podName1 := "netutils-pod-1"
+	podName2 := "netutils-pod-2"
+	podName3 := "netutils-pod-3"
 
 	// Service interface patterns
 	pf0vf2Worker1 := "pf0vf2-worker1"
@@ -187,7 +187,7 @@ var _ = Describe("VPC OVN testcases", Labels{Domain.DPFSystem, Domain.DPFVPCOVN}
 			pod1IP                  string
 			pod2IP                  string
 			pod3IP                  string
-			testPodConfigs          []*netshoot.TestPodConfig
+			testPodConfigs          []*netutils.TestPodConfig
 			contextHasFailed        bool
 		)
 
@@ -319,7 +319,7 @@ var _ = Describe("VPC OVN testcases", Labels{Domain.DPFSystem, Domain.DPFVPCOVN}
 			vpcutils.SetLinkMacAddress(workerNode1IP, hostPf0Vf3, pf0vf3Worker1MacAddress)
 		})
 
-		It("create netshoot pods and NetworkAttachmentDefinitions", func() {
+		It("create and wait for netutils pods and NetworkAttachmentDefinitions", func() {
 			vpcutils.CreateTestNamespace(ctx, input.client, vpcTrafficTestNS, vpcOvnContextScope.CleanupLabels)
 			nadName1 := nadNamePrefix + podName1
 			nadName2 := nadNamePrefix + podName2
@@ -328,7 +328,7 @@ var _ = Describe("VPC OVN testcases", Labels{Domain.DPFSystem, Domain.DPFVPCOVN}
 			vpcutils.CreateDHCPNetworkAttachmentDefinition(ctx, input.client, vpcTrafficTestNS, nadName2, hostPf0Vf2, ovnutils.VfsMTU, vpcOvnContextScope.CleanupLabels)
 			vpcutils.CreateDHCPNetworkAttachmentDefinition(ctx, input.client, vpcTrafficTestNS, nadName3, hostPf0Vf3, ovnutils.VfsMTU, vpcOvnContextScope.CleanupLabels)
 			workerNode1, workerNode2 := getTwoWorkerNodeNames(ctx, input.client)
-			testPodConfigs = []*netshoot.TestPodConfig{
+			testPodConfigs = []*netutils.TestPodConfig{
 				{
 					Namespace:   vpcTrafficTestNS,
 					Name:        podName1,
@@ -354,11 +354,7 @@ var _ = Describe("VPC OVN testcases", Labels{Domain.DPFSystem, Domain.DPFVPCOVN}
 					CommandArgs: []string{deleteFlannelDefaultRouteCmd},
 				},
 			}
-			netshoot.CreatePods(ctx, input.client, testPodConfigs)
-		})
-
-		It("verify netshoot pods are running", func() {
-			netshoot.WaitForPodsReady(ctx, input.client, testPodConfigs, vpcutils.LongTimeout)
+			netutils.CreateAndWaitForPods(ctx, input.client, testPodConfigs, netutilsPodOptions(vpcOvnContextScope.CleanupLabels), vpcutils.LongTimeout)
 		})
 
 		It("get pod IP addresses", func() {
@@ -370,24 +366,24 @@ var _ = Describe("VPC OVN testcases", Labels{Domain.DPFSystem, Domain.DPFVPCOVN}
 			Expect(pod3IP).ToNot(BeEmpty())
 		})
 
-		It("verify netshoot pods can ping each other in the same node", func() {
-			netshoot.AssertPingSuccess(&hostClusterRESTClient, &input.restConfig, vpcTrafficTestNS, podName1, pod3IP)
-			netshoot.AssertPingSuccess(&hostClusterRESTClient, &input.restConfig, vpcTrafficTestNS, podName3, pod1IP)
+		It("verify netutils pods can ping each other in the same node", func() {
+			netutils.AssertPingSuccess(&hostClusterRESTClient, &input.restConfig, vpcTrafficTestNS, podName1, pod3IP)
+			netutils.AssertPingSuccess(&hostClusterRESTClient, &input.restConfig, vpcTrafficTestNS, podName3, pod1IP)
 		})
 
-		It("verify netshoot pods can ping each other cross nodes", func() {
-			netshoot.AssertPingSuccess(&hostClusterRESTClient, &input.restConfig, vpcTrafficTestNS, podName1, pod2IP)
-			netshoot.AssertPingSuccess(&hostClusterRESTClient, &input.restConfig, vpcTrafficTestNS, podName2, pod1IP)
-			netshoot.AssertPingSuccess(&hostClusterRESTClient, &input.restConfig, vpcTrafficTestNS, podName3, pod2IP)
-			netshoot.AssertPingSuccess(&hostClusterRESTClient, &input.restConfig, vpcTrafficTestNS, podName2, pod3IP)
+		It("verify netutils pods can ping each other cross nodes", func() {
+			netutils.AssertPingSuccess(&hostClusterRESTClient, &input.restConfig, vpcTrafficTestNS, podName1, pod2IP)
+			netutils.AssertPingSuccess(&hostClusterRESTClient, &input.restConfig, vpcTrafficTestNS, podName2, pod1IP)
+			netutils.AssertPingSuccess(&hostClusterRESTClient, &input.restConfig, vpcTrafficTestNS, podName3, pod2IP)
+			netutils.AssertPingSuccess(&hostClusterRESTClient, &input.restConfig, vpcTrafficTestNS, podName2, pod3IP)
 		})
 
 		It("verify performance with iperf same node traffic", func() {
-			netshoot.RunTrafficTest(&hostClusterRESTClient, &input.restConfig, vpcTrafficTestNS, podName1, podName3, pod3IP)
+			netutils.RunTrafficTest(&hostClusterRESTClient, &input.restConfig, vpcTrafficTestNS, podName1, podName3, pod3IP)
 		})
 
 		It("verify performance with iperf cross node traffic", func() {
-			netshoot.RunTrafficTest(&hostClusterRESTClient, &input.restConfig, vpcTrafficTestNS, podName1, podName2, pod2IP)
+			netutils.RunTrafficTest(&hostClusterRESTClient, &input.restConfig, vpcTrafficTestNS, podName1, podName2, pod2IP)
 		})
 	})
 
@@ -400,7 +396,7 @@ var _ = Describe("VPC OVN testcases", Labels{Domain.DPFSystem, Domain.DPFVPCOVN}
 			pod1IP                  string
 			pod2IP                  string
 			pod3IP                  string
-			testPodConfigs          []*netshoot.TestPodConfig
+			testPodConfigs          []*netutils.TestPodConfig
 			contextHasFailed        bool
 		)
 
@@ -535,7 +531,7 @@ var _ = Describe("VPC OVN testcases", Labels{Domain.DPFSystem, Domain.DPFVPCOVN}
 			vpcutils.SetLinkMacAddress(workerNode1IP, hostPf0Vf3, pf0vf3Worker1MacAddress)
 		})
 
-		It("create netshoot pods and NetworkAttachmentDefinitions", func() {
+		It("create and wait for netutils pods and NetworkAttachmentDefinitions", func() {
 			vpcutils.CreateTestNamespace(ctx, input.client, vpcTrafficTestNS, vpcOvnContextScope.CleanupLabels)
 			nadName1 := nadNamePrefix + podName1
 			nadName2 := nadNamePrefix + podName2
@@ -544,7 +540,7 @@ var _ = Describe("VPC OVN testcases", Labels{Domain.DPFSystem, Domain.DPFVPCOVN}
 			vpcutils.CreateDHCPNetworkAttachmentDefinition(ctx, input.client, vpcTrafficTestNS, nadName2, hostPf0Vf2, ovnutils.VfsMTU, vpcOvnContextScope.CleanupLabels)
 			vpcutils.CreateDHCPNetworkAttachmentDefinition(ctx, input.client, vpcTrafficTestNS, nadName3, hostPf0Vf3, ovnutils.VfsMTU, vpcOvnContextScope.CleanupLabels)
 			workerNode1, workerNode2 := getTwoWorkerNodeNames(ctx, input.client)
-			testPodConfigs = []*netshoot.TestPodConfig{
+			testPodConfigs = []*netutils.TestPodConfig{
 				{
 					Namespace:   vpcTrafficTestNS,
 					Name:        podName1,
@@ -570,11 +566,7 @@ var _ = Describe("VPC OVN testcases", Labels{Domain.DPFSystem, Domain.DPFVPCOVN}
 					CommandArgs: []string{deleteFlannelDefaultRouteCmd},
 				},
 			}
-			netshoot.CreatePods(ctx, input.client, testPodConfigs)
-		})
-
-		It("verify netshoot pods are running", func() {
-			netshoot.WaitForPodsReady(ctx, input.client, testPodConfigs, vpcutils.LongTimeout)
+			netutils.CreateAndWaitForPods(ctx, input.client, testPodConfigs, netutilsPodOptions(vpcOvnContextScope.CleanupLabels), vpcutils.LongTimeout)
 		})
 
 		It("get pod IP addresses", func() {
@@ -586,24 +578,24 @@ var _ = Describe("VPC OVN testcases", Labels{Domain.DPFSystem, Domain.DPFVPCOVN}
 			Expect(pod3IP).ToNot(BeEmpty())
 		})
 
-		It("verify netshoot pods can ping each other in the same node", func() {
-			netshoot.AssertPingSuccess(&hostClusterRESTClient, &input.restConfig, vpcTrafficTestNS, podName1, pod3IP)
-			netshoot.AssertPingSuccess(&hostClusterRESTClient, &input.restConfig, vpcTrafficTestNS, podName3, pod1IP)
+		It("verify netutils pods can ping each other in the same node", func() {
+			netutils.AssertPingSuccess(&hostClusterRESTClient, &input.restConfig, vpcTrafficTestNS, podName1, pod3IP)
+			netutils.AssertPingSuccess(&hostClusterRESTClient, &input.restConfig, vpcTrafficTestNS, podName3, pod1IP)
 		})
 
-		It("verify netshoot pods can ping each other cross nodes", func() {
-			netshoot.AssertPingSuccess(&hostClusterRESTClient, &input.restConfig, vpcTrafficTestNS, podName1, pod2IP)
-			netshoot.AssertPingSuccess(&hostClusterRESTClient, &input.restConfig, vpcTrafficTestNS, podName2, pod1IP)
-			netshoot.AssertPingSuccess(&hostClusterRESTClient, &input.restConfig, vpcTrafficTestNS, podName3, pod2IP)
-			netshoot.AssertPingSuccess(&hostClusterRESTClient, &input.restConfig, vpcTrafficTestNS, podName2, pod3IP)
+		It("verify netutils pods can ping each other cross nodes", func() {
+			netutils.AssertPingSuccess(&hostClusterRESTClient, &input.restConfig, vpcTrafficTestNS, podName1, pod2IP)
+			netutils.AssertPingSuccess(&hostClusterRESTClient, &input.restConfig, vpcTrafficTestNS, podName2, pod1IP)
+			netutils.AssertPingSuccess(&hostClusterRESTClient, &input.restConfig, vpcTrafficTestNS, podName3, pod2IP)
+			netutils.AssertPingSuccess(&hostClusterRESTClient, &input.restConfig, vpcTrafficTestNS, podName2, pod3IP)
 		})
 
 		It("verify performance with iperf same node traffic", func() {
-			netshoot.RunTrafficTest(&hostClusterRESTClient, &input.restConfig, vpcTrafficTestNS, podName1, podName3, pod3IP)
+			netutils.RunTrafficTest(&hostClusterRESTClient, &input.restConfig, vpcTrafficTestNS, podName1, podName3, pod3IP)
 		})
 
 		It("verify performance with iperf cross node traffic", func() {
-			netshoot.RunTrafficTest(&hostClusterRESTClient, &input.restConfig, vpcTrafficTestNS, podName1, podName2, pod2IP)
+			netutils.RunTrafficTest(&hostClusterRESTClient, &input.restConfig, vpcTrafficTestNS, podName1, podName2, pod2IP)
 		})
 	})
 
@@ -616,7 +608,7 @@ var _ = Describe("VPC OVN testcases", Labels{Domain.DPFSystem, Domain.DPFVPCOVN}
 			pod1IP                  string
 			pod2IP                  string
 			pod3IP                  string
-			testPodConfigs          []*netshoot.TestPodConfig
+			testPodConfigs          []*netutils.TestPodConfig
 			contextHasFailed        bool
 		)
 
@@ -757,7 +749,7 @@ var _ = Describe("VPC OVN testcases", Labels{Domain.DPFSystem, Domain.DPFVPCOVN}
 			vpcutils.SetLinkMacAddress(workerNode2IP, hostPf0Vf3, pf0vf3Worker2MacAddress)
 		})
 
-		It("create netshoot pods and NetworkAttachmentDefinitions", func() {
+		It("create and wait for netutils pods and NetworkAttachmentDefinitions", func() {
 			vpcutils.CreateTestNamespace(ctx, input.client, vpcTrafficTestNS, vpcOvnContextScope.CleanupLabels)
 			nadName1 := nadNamePrefix + podName1
 			nadName2 := nadNamePrefix + podName2
@@ -766,7 +758,7 @@ var _ = Describe("VPC OVN testcases", Labels{Domain.DPFSystem, Domain.DPFVPCOVN}
 			vpcutils.CreateDHCPNetworkAttachmentDefinition(ctx, input.client, vpcTrafficTestNS, nadName2, hostPf0Vf2, ovnutils.VfsMTU, vpcOvnContextScope.CleanupLabels)
 			vpcutils.CreateDHCPNetworkAttachmentDefinition(ctx, input.client, vpcTrafficTestNS, nadName3, hostPf0Vf3, ovnutils.VfsMTU, vpcOvnContextScope.CleanupLabels)
 			workerNode1, workerNode2 := getTwoWorkerNodeNames(ctx, input.client)
-			testPodConfigs = []*netshoot.TestPodConfig{
+			testPodConfigs = []*netutils.TestPodConfig{
 				{
 					Namespace:   vpcTrafficTestNS,
 					Name:        podName1,
@@ -792,11 +784,7 @@ var _ = Describe("VPC OVN testcases", Labels{Domain.DPFSystem, Domain.DPFVPCOVN}
 					CommandArgs: []string{deleteFlannelDefaultRouteCmd},
 				},
 			}
-			netshoot.CreatePods(ctx, input.client, testPodConfigs)
-		})
-
-		It("verify netshoot pods are running", func() {
-			netshoot.WaitForPodsReady(ctx, input.client, testPodConfigs, vpcutils.LongTimeout)
+			netutils.CreateAndWaitForPods(ctx, input.client, testPodConfigs, netutilsPodOptions(vpcOvnContextScope.CleanupLabels), vpcutils.LongTimeout)
 		})
 
 		It("get pod IP addresses", func() {
@@ -808,16 +796,16 @@ var _ = Describe("VPC OVN testcases", Labels{Domain.DPFSystem, Domain.DPFVPCOVN}
 			Expect(pod3IP).ToNot(BeEmpty())
 		})
 
-		It("verify netshoot pods within the same VPC can ping each other", func() {
-			netshoot.AssertPingSuccess(&hostClusterRESTClient, &input.restConfig, vpcTrafficTestNS, podName2, pod3IP)
-			netshoot.AssertPingSuccess(&hostClusterRESTClient, &input.restConfig, vpcTrafficTestNS, podName3, pod2IP)
+		It("verify netutils pods within the same VPC can ping each other", func() {
+			netutils.AssertPingSuccess(&hostClusterRESTClient, &input.restConfig, vpcTrafficTestNS, podName2, pod3IP)
+			netutils.AssertPingSuccess(&hostClusterRESTClient, &input.restConfig, vpcTrafficTestNS, podName3, pod2IP)
 		})
 
-		It("verify netshoot pods different vpcs cannot ping each other", func() {
-			netshoot.AssertPingFailure(&hostClusterRESTClient, &input.restConfig, vpcTrafficTestNS, podName1, pod2IP)
-			netshoot.AssertPingFailure(&hostClusterRESTClient, &input.restConfig, vpcTrafficTestNS, podName2, pod1IP)
-			netshoot.AssertPingFailure(&hostClusterRESTClient, &input.restConfig, vpcTrafficTestNS, podName1, pod3IP)
-			netshoot.AssertPingFailure(&hostClusterRESTClient, &input.restConfig, vpcTrafficTestNS, podName3, pod1IP)
+		It("verify netutils pods different vpcs cannot ping each other", func() {
+			netutils.AssertPingFailure(&hostClusterRESTClient, &input.restConfig, vpcTrafficTestNS, podName1, pod2IP)
+			netutils.AssertPingFailure(&hostClusterRESTClient, &input.restConfig, vpcTrafficTestNS, podName2, pod1IP)
+			netutils.AssertPingFailure(&hostClusterRESTClient, &input.restConfig, vpcTrafficTestNS, podName1, pod3IP)
+			netutils.AssertPingFailure(&hostClusterRESTClient, &input.restConfig, vpcTrafficTestNS, podName3, pod1IP)
 		})
 	})
 
@@ -828,7 +816,7 @@ var _ = Describe("VPC OVN testcases", Labels{Domain.DPFSystem, Domain.DPFVPCOVN}
 			pf0vf2Worker2MacAddress string
 			pod1SFIP                string
 			pod2SFIP                string
-			testPodConfigs          []*netshoot.TestPodConfig
+			testPodConfigs          []*netutils.TestPodConfig
 			sfPods                  []corev1.Pod
 			hostWorkerNode1         string
 			hostWorkerNode2         string
@@ -966,13 +954,13 @@ var _ = Describe("VPC OVN testcases", Labels{Domain.DPFSystem, Domain.DPFVPCOVN}
 			vpcutils.SetLinkMacAddress(hostWorkerNode2IP, hostPf0Vf2, pf0vf2Worker2MacAddress)
 		})
 
-		It("create netshoot pods and NetworkAttachmentDefinition", func() {
+		It("create and wait for netutils pods and NetworkAttachmentDefinition", func() {
 			vpcutils.CreateTestNamespace(ctx, input.client, vpcTrafficTestNS, vpcOvnContextScope.CleanupLabels)
 			nadName1 := nadNamePrefix + podName1
 			nadName2 := nadNamePrefix + podName2
 			vpcutils.CreateDHCPNetworkAttachmentDefinition(ctx, input.client, vpcTrafficTestNS, nadName1, hostPf0Vf2, ovnutils.VfsMTU, vpcOvnContextScope.CleanupLabels)
 			vpcutils.CreateDHCPNetworkAttachmentDefinition(ctx, input.client, vpcTrafficTestNS, nadName2, hostPf0Vf2, ovnutils.VfsMTU, vpcOvnContextScope.CleanupLabels)
-			testPodConfigs = []*netshoot.TestPodConfig{
+			testPodConfigs = []*netutils.TestPodConfig{
 				{
 					Namespace:   vpcTrafficTestNS,
 					Name:        podName1,
@@ -990,11 +978,7 @@ var _ = Describe("VPC OVN testcases", Labels{Domain.DPFSystem, Domain.DPFVPCOVN}
 					CommandArgs: []string{deleteFlannelDefaultRouteCmd},
 				},
 			}
-			netshoot.CreatePods(ctx, input.client, testPodConfigs)
-		})
-
-		It("verify netshoot pods are running", func() {
-			netshoot.WaitForPodsReady(ctx, input.client, testPodConfigs, vpcutils.LongTimeout)
+			netutils.CreateAndWaitForPods(ctx, input.client, testPodConfigs, netutilsPodOptions(vpcOvnContextScope.CleanupLabels), vpcutils.LongTimeout)
 		})
 
 		It("create DPU NAD for br-int", func() {
@@ -1033,19 +1017,19 @@ var _ = Describe("VPC OVN testcases", Labels{Domain.DPFSystem, Domain.DPFVPCOVN}
 			}, vpcutils.DefaultTimeout).Should(Succeed())
 		})
 
-		It("verify netshoot vfs can ping sf pods on same and cross nodes", func() {
+		It("verify netutils VFs can ping SF pods on same and cross nodes", func() {
 
 			By(fmt.Sprintf("Pinging from pod %s on %s node to Service pod %s on node %s", podName1, hostWorkerNode1, sfPods[0].Name, sfPods[0].Spec.NodeName))
-			netshoot.AssertPingSuccess(&hostClusterRESTClient, &input.restConfig, vpcTrafficTestNS, podName1, pod1SFIP)
+			netutils.AssertPingSuccess(&hostClusterRESTClient, &input.restConfig, vpcTrafficTestNS, podName1, pod1SFIP)
 
 			By(fmt.Sprintf("Pinging from pod %s on %s node to Service pod %s on node %s", podName1, hostWorkerNode1, sfPods[1].Name, sfPods[1].Spec.NodeName))
-			netshoot.AssertPingSuccess(&hostClusterRESTClient, &input.restConfig, vpcTrafficTestNS, podName1, pod2SFIP)
+			netutils.AssertPingSuccess(&hostClusterRESTClient, &input.restConfig, vpcTrafficTestNS, podName1, pod2SFIP)
 
 			By(fmt.Sprintf("Pinging from pod %s on %s node to Service pod %s on node %s", podName2, hostWorkerNode2, sfPods[0].Name, sfPods[0].Spec.NodeName))
-			netshoot.AssertPingSuccess(&hostClusterRESTClient, &input.restConfig, vpcTrafficTestNS, podName2, pod1SFIP)
+			netutils.AssertPingSuccess(&hostClusterRESTClient, &input.restConfig, vpcTrafficTestNS, podName2, pod1SFIP)
 
 			By(fmt.Sprintf("Pinging from pod %s on %s node to Service pod %s on node %s", podName2, hostWorkerNode2, sfPods[1].Name, sfPods[1].Spec.NodeName))
-			netshoot.AssertPingSuccess(&hostClusterRESTClient, &input.restConfig, vpcTrafficTestNS, podName2, pod2SFIP)
+			netutils.AssertPingSuccess(&hostClusterRESTClient, &input.restConfig, vpcTrafficTestNS, podName2, pod2SFIP)
 		})
 	})
 
@@ -1056,7 +1040,7 @@ var _ = Describe("VPC OVN testcases", Labels{Domain.DPFSystem, Domain.DPFVPCOVN}
 			pf0vf2Worker1MacAddress string
 			pod1IP                  string
 			pod2IP                  string
-			testPodConfigs          []*netshoot.TestPodConfig
+			testPodConfigs          []*netutils.TestPodConfig
 			pf0vf7Worker2Labels     map[string]string
 			contextHasFailed        bool
 		)
@@ -1170,14 +1154,14 @@ var _ = Describe("VPC OVN testcases", Labels{Domain.DPFSystem, Domain.DPFVPCOVN}
 			vpcutils.SetLinkMacAddress(workerNode1IP, hostPf0Vf2, pf0vf2Worker1MacAddress)
 		})
 
-		It("create netshoot pods and NetworkAttachmentDefinitions", func() {
+		It("create and wait for netutils pods and NetworkAttachmentDefinitions", func() {
 			vpcutils.CreateTestNamespace(ctx, input.client, vpcTrafficTestNS, vpcOvnContextScope.CleanupLabels)
 			nadName1 := nadNamePrefix + podName1
 			vpcutils.CreateDHCPNetworkAttachmentDefinition(ctx, input.client, vpcTrafficTestNS, nadName1, hostPf0Vf2, ovnutils.VfsMTU, vpcOvnContextScope.CleanupLabels)
 			gatewayIPCIDR := fmt.Sprintf("%s/%d", ovnutils.GatewayIPPoolGateway, ovnutils.GatewayMask)
 			nadName2 := ovnutils.CreateExternalEndpointPodNetworkAttachmentDefinition(ctx, input.client, vpcTrafficTestNS, podName2, 7, gatewayIPCIDR, vpcOvnContextScope.CleanupLabels)
 			workerNode1, workerNode2 := getTwoWorkerNodeNames(ctx, input.client)
-			testPodConfigs = []*netshoot.TestPodConfig{
+			testPodConfigs = []*netutils.TestPodConfig{
 				{
 					Namespace:   vpcTrafficTestNS,
 					Name:        podName1,
@@ -1195,11 +1179,7 @@ var _ = Describe("VPC OVN testcases", Labels{Domain.DPFSystem, Domain.DPFVPCOVN}
 					CommandArgs: []string{deleteFlannelDefaultRouteCmd},
 				},
 			}
-			netshoot.CreatePods(ctx, input.client, testPodConfigs)
-		})
-
-		It("verify netshoot pods are running", func() {
-			netshoot.WaitForPodsReady(ctx, input.client, testPodConfigs, vpcutils.LongTimeout)
+			netutils.CreateAndWaitForPods(ctx, input.client, testPodConfigs, netutilsPodOptions(vpcOvnContextScope.CleanupLabels), vpcutils.LongTimeout)
 		})
 
 		It("get pod IP addresses", func() {
@@ -1209,12 +1189,12 @@ var _ = Describe("VPC OVN testcases", Labels{Domain.DPFSystem, Domain.DPFVPCOVN}
 			Expect(pod2IP).ToNot(BeEmpty())
 		})
 
-		It("verify netshoot vf pod can ping external network pod", func() {
-			netshoot.AssertPingSuccess(&hostClusterRESTClient, &input.restConfig, vpcTrafficTestNS, podName1, pod2IP)
+		It("verify netutils VF pod can ping external network pod", func() {
+			netutils.AssertPingSuccess(&hostClusterRESTClient, &input.restConfig, vpcTrafficTestNS, podName1, pod2IP)
 		})
 
 		It("verify performance with iperf to external network traffic", func() {
-			netshoot.RunTrafficTest(&hostClusterRESTClient, &input.restConfig, vpcTrafficTestNS, podName1, podName2, pod2IP)
+			netutils.RunTrafficTest(&hostClusterRESTClient, &input.restConfig, vpcTrafficTestNS, podName1, podName2, pod2IP)
 		})
 
 		It("revert p0 to OVN VTEP external patch port DPU service chain to its original configuration", func() {

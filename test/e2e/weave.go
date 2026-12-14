@@ -27,7 +27,7 @@ import (
 	dpuservicev1 "github.com/nvidia/doca-platform/api/dpuservice/v1alpha1"
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	"github.com/nvidia/doca-platform/test/e2e/cleanup"
-	"github.com/nvidia/doca-platform/test/utils/netshoot"
+	"github.com/nvidia/doca-platform/test/utils/netutils"
 	"github.com/nvidia/doca-platform/test/utils/remotehost"
 	"github.com/nvidia/doca-platform/test/utils/vpc"
 	"github.com/nvidia/doca-platform/test/utils/vpc/topology"
@@ -230,7 +230,7 @@ func getProvisionDPUClustersInputForWeave(ctx context.Context, provisionInput Pr
 // execInDPUPod runs one command in a DPU cluster pod. Reads the tunneled client per call, a rebuild
 // replaces it.
 func execInDPUPod(pod *corev1.Pod, command []string) (string, error) {
-	return netshoot.ExecInPodOnceWithTimeout(dpuClusterRestClient[0], dpuClusterRestConfig[0],
+	return netutils.ExecInPodOnceWithTimeout(dpuClusterRestClient[0], dpuClusterRestConfig[0],
 		pod.Namespace, pod.Name, command, weaveDPUExecAttemptTimeout)
 }
 
@@ -681,14 +681,14 @@ func waitForFlowControllerPodsRolled(ctx context.Context, dpuNode1, dpuNode2 str
 			client.MatchingLabels{weaveDPUServiceLabelKey: serviceLabel})).To(Succeed())
 		var pods []*corev1.Pod
 		for i := range podList.Items {
-			if p := &podList.Items[i]; netshoot.IsPodRunningAndReady(p) {
+			if p := &podList.Items[i]; netutils.IsPodRunningAndReady(p) {
 				pods = append(pods, p)
 			}
 		}
 		g.Expect(pods).To(HaveLen(2), "expected 2 ready %s pods after the helm patch", serviceLabel)
 
-		p1 := netshoot.GetPodOnNode(pods, dpuNode1)
-		p2 := netshoot.GetPodOnNode(pods, dpuNode2)
+		p1 := netutils.GetPodOnNode(pods, dpuNode1)
+		p2 := netutils.GetPodOnNode(pods, dpuNode2)
 		g.Expect(p1).ToNot(BeNil(), "no flow-controller pod on DPU node %s after helm patch", dpuNode1)
 		g.Expect(p2).ToNot(BeNil(), "no flow-controller pod on DPU node %s after helm patch", dpuNode2)
 		g.Expect(p1.UID).NotTo(Equal(previousUIDs[dpuNode1]),
@@ -736,25 +736,25 @@ func createWeaveAttachmentWithCleanup(cleanup *[]func(), pod *corev1.Pod, vnetID
 	return overlayIP
 }
 
-// weaveNetshootEndpoint describes one netshoot pod and which DHCP NAD/host PF it attaches to.
-type weaveNetshootEndpoint struct {
+// weaveNetutilsEndpoint describes one netutils pod and which DHCP NAD/host PF it attaches to.
+type weaveNetutilsEndpoint struct {
 	name     string
 	nodeName string
 	nadName  string
 	hostPF   string
 }
 
-// createWeaveNetshootPods creates the DHCP NADs needed by endpoints, creates the pods, and waits until Ready.
-func createWeaveNetshootPods(ctx context.Context, cl client.Client, namespace string, endpoints []weaveNetshootEndpoint) {
-	By("Creating DHCP NADs and netshoot pods")
+// createWeaveNetutilsPods creates the DHCP NADs needed by endpoints, creates the pods, and waits until Ready.
+func createWeaveNetutilsPods(ctx context.Context, cl client.Client, namespace string, endpoints []weaveNetutilsEndpoint) {
+	By("Creating DHCP NADs and netutils pods")
 	createdNADs := map[string]bool{}
-	configs := make([]*netshoot.TestPodConfig, 0, len(endpoints))
+	configs := make([]*netutils.TestPodConfig, 0, len(endpoints))
 	for _, ep := range endpoints {
 		if !createdNADs[ep.nadName] {
 			vpc.CreateDHCPNetworkAttachmentDefinition(ctx, cl, namespace, ep.nadName, ep.hostPF, weavePFMTU, weaveContextScope.CleanupLabels)
 			createdNADs[ep.nadName] = true
 		}
-		configs = append(configs, &netshoot.TestPodConfig{
+		configs = append(configs, &netutils.TestPodConfig{
 			Namespace: namespace,
 			Name:      ep.name,
 			NodeName:  ep.nodeName,
@@ -762,8 +762,7 @@ func createWeaveNetshootPods(ctx context.Context, cl client.Client, namespace st
 			Labels:    weaveContextScope.CleanupLabels,
 		})
 	}
-	netshoot.CreatePods(ctx, cl, configs)
-	netshoot.WaitForPodsReady(ctx, cl, configs, vpc.LongTimeout)
+	netutils.CreateAndWaitForPods(ctx, cl, configs, netutilsPodOptions(weaveContextScope.CleanupLabels), vpc.LongTimeout)
 }
 
 // metricDeltaExpect describes how a set of weave counters should move between two scrapes.
@@ -876,7 +875,7 @@ func verifyMetricDeviceNameLabels(fcPod1, fcPod2 *corev1.Pod, vni uint32) {
 // verifyCrossNodeIperfMetric runs runIperf, which must drive traffic from the fcPod1 node to the
 // fcPod2 node and return the forward result, then checks that weave counters on fcPod1/fcPod2 rose
 // with the traffic, did not drop, and match across the tunnel within 1 packet per million.
-func verifyCrossNodeIperfMetric(fcPod1, fcPod2 *corev1.Pod, vni uint32, runIperf func() netshoot.IperfResult) {
+func verifyCrossNodeIperfMetric(fcPod1, fcPod2 *corev1.Pod, vni uint32, runIperf func() netutils.IperfResult) {
 	bridge := weaveHW.P0.IsolationBridgeName(vni)
 
 	By("Reading baseline weave metrics")
@@ -960,21 +959,21 @@ func overlayGatewayIPv4(overlayIP string) string {
 	return net.IPv4(ip[0], ip[1], ip[2], ip[3]^1).String()
 }
 
-// ensureOverlayRoute ensures the route for subnet on a netshoot pod uses the DHCP
+// ensureOverlayRoute ensures the route for subnet on a netutils pod uses the DHCP
 // gateway rather than being on-link. The CNI DHCP plugin sometimes fails to apply
 // option 121 classless static routes correctly. overlayIP is the pod's known overlay
 // address (from createPFAttachmentAndWaitForHostIP); for a /31 the gateway is the peer.
 //
-// restClient and restCfg must be for the host (management) cluster where netshoot pods run.
+// restClient and restCfg must be for the host (management) cluster where netutils pods run.
 func ensureOverlayRoute(restClient *rest.RESTClient, restCfg *rest.Config, namespace, podName, overlayIP, subnet string) {
 	const overlayIface = "net1"
 	gateway := overlayGatewayIPv4(overlayIP)
 
 	Eventually(func(g Gomega) {
-		linkOut, linkErr := netshoot.ExecInPodOnce(restClient, restCfg, namespace, podName,
+		linkOut, linkErr := netutils.ExecInPodOnce(restClient, restCfg, namespace, podName,
 			[]string{"ip", "link", "set", overlayIface, "up"})
 		g.Expect(linkErr).ToNot(HaveOccurred(), "failed to bring up %s on pod %s: %s", overlayIface, podName, linkOut)
-		output, err := netshoot.ExecInPodOnce(restClient, restCfg, namespace, podName,
+		output, err := netutils.ExecInPodOnce(restClient, restCfg, namespace, podName,
 			[]string{"ip", "route", "replace", subnet, "via", gateway, "dev", overlayIface})
 		g.Expect(err).ToNot(HaveOccurred(), "failed to set overlay route on pod %s: %s", podName, output)
 	}).WithTimeout(weaveOperationTimeout).WithPolling(weaveEventuallyPollInterval).Should(Succeed(),
@@ -982,14 +981,14 @@ func ensureOverlayRoute(restClient *rest.RESTClient, restCfg *rest.Config, names
 	By(fmt.Sprintf("Overlay route on pod %s: %s via %s", podName, subnet, gateway))
 }
 
-// addRouteOnPodBetweenOverlayAndSubnet installs a route on a netshoot pod for the given (foreign) subnet
+// addRouteOnPodBetweenOverlayAndSubnet installs a route on a netutils pod for the given (foreign) subnet
 // via the pod's /31 overlay peer. Used to force traffic destined for another VNet's subnet out the local
 // overlay interface so the isolation enforcement on the DPU is exercised.
 func addRouteOnPodBetweenOverlayAndSubnet(restClient *rest.RESTClient, restCfg *rest.Config, namespace, podName, overlayIP, subnet string) {
 	const overlayIface = "net1"
 	gatewayIP := overlayGatewayIPv4(overlayIP)
 	Eventually(func(g Gomega) {
-		output, err := netshoot.ExecInPodOnce(restClient, restCfg, namespace, podName,
+		output, err := netutils.ExecInPodOnce(restClient, restCfg, namespace, podName,
 			[]string{"ip", "route", "replace", subnet, "via", gatewayIP, "dev", overlayIface})
 		g.Expect(err).ToNot(HaveOccurred(), "failed to set overlay route on pod %s: %s", podName, output)
 	}).WithTimeout(weaveOperationTimeout).WithPolling(weaveEventuallyPollInterval).Should(Succeed(),
@@ -1035,7 +1034,7 @@ func deleteVNetOnPod(pod *corev1.Pod, vnetID string) {
 // createNetutilsHostPodOnNode creates a privileged hostNetwork netutils pod on nodeName and waits for Ready state.
 func createNetutilsHostPodOnNode(ctx context.Context, c client.Client, namespace, podName, nodeName string) *corev1.Pod {
 	By(fmt.Sprintf("Creating netutils host pod %s/%s on node %s", namespace, podName, nodeName))
-	pod := netshoot.NewNetutilsHostPod(podName, namespace, nodeName, fmt.Sprintf("%s:%s", netutilsImage, tag)).
+	pod := netutils.NewHostPod(podName, namespace, nodeName, fmt.Sprintf("%s:%s", netutilsImage, tag)).
 		WithLabels(weaveContextScope.CleanupLabels).
 		WithImagePullSecret(dpfPullSecretName).
 		WithHostPathMount("dev-infiniband", "/dev/infiniband", "/dev/infiniband", false, ptr.To(corev1.HostPathDirectory)).
@@ -1051,14 +1050,14 @@ func createNetutilsHostPodOnNode(ctx context.Context, c client.Client, namespace
 			},
 		}).
 		Build()
-	return netshoot.CreateAndWaitForNetutilsHostPod(ctx, c, pod, 2*time.Minute)
+	return netutils.CreateAndWaitForHostPod(ctx, c, pod, 2*time.Minute)
 }
 
 // releaseDHCPLeaseInPod runs weaveRDMAFlushCmdFmt inside the pod. Best-effort; preStop is the backstop.
 func releaseDHCPLeaseInPod(restClient *rest.RESTClient, restCfg *rest.Config, pod *corev1.Pod, iface string) {
 	By(fmt.Sprintf("Resetting dhcpcd state in pod %s/%s on %s", pod.Namespace, pod.Name, iface))
 	cmd := fmt.Sprintf(weaveRDMAFlushCmdFmt, iface)
-	if out, err := netshoot.ExecInPodOnce(restClient, restCfg, pod.Namespace, pod.Name,
+	if out, err := netutils.ExecInPodOnce(restClient, restCfg, pod.Namespace, pod.Name,
 		[]string{"sh", "-c", cmd}); err != nil {
 		By(fmt.Sprintf("Best-effort dhcpcd cleanup in pod %s/%s on %s failed: %v, output: %s", pod.Namespace, pod.Name, iface, err, out))
 	}
@@ -1069,12 +1068,12 @@ func acquireDHCPLeaseInPod(restClient *rest.RESTClient, restCfg *rest.Config, po
 	releaseDHCPLeaseInPod(restClient, restCfg, pod, iface)
 
 	By(fmt.Sprintf("Running dhcpcd -L -1 -4 %s in pod %s/%s", iface, pod.Namespace, pod.Name))
-	out, err := netshoot.ExecInPodOnce(restClient, restCfg, pod.Namespace, pod.Name,
+	out, err := netutils.ExecInPodOnce(restClient, restCfg, pod.Namespace, pod.Name,
 		[]string{"dhcpcd", "-L", "-1", "-4", iface})
 	Expect(err).ToNot(HaveOccurred(), "dhcpcd in pod %s/%s on %s failed: %s", pod.Namespace, pod.Name, iface, out)
 
 	By(fmt.Sprintf("Verifying %s holds expected IP %s in pod %s/%s", iface, expectedIP, pod.Namespace, pod.Name))
-	addrOut, addrErr := netshoot.ExecInPodOnce(restClient, restCfg, pod.Namespace, pod.Name,
+	addrOut, addrErr := netutils.ExecInPodOnce(restClient, restCfg, pod.Namespace, pod.Name,
 		[]string{"ip", "-4", "-o", "addr", "show", "dev", iface})
 	Expect(addrErr).ToNot(HaveOccurred(), "ip addr show in pod %s/%s on %s failed: %s", pod.Namespace, pod.Name, iface, addrOut)
 	Expect(addrOut).To(ContainSubstring(expectedIP),
@@ -1095,14 +1094,14 @@ func runIBWriteBWPodToPod(restClient *rest.RESTClient, restCfg *rest.Config, ser
 	serverCmd := fmt.Sprintf(
 		"pkill -9 ib_write_bw 2>/dev/null; nohup ib_write_bw -d %s -D %d -q 1 -m 4096 --report_gbit %s >/dev/null 2>&1 < /dev/null &",
 		dev, durationSec, extra)
-	out, err := netshoot.ExecInPodOnce(restClient, restCfg, serverPod.Namespace, serverPod.Name,
+	out, err := netutils.ExecInPodOnce(restClient, restCfg, serverPod.Namespace, serverPod.Name,
 		[]string{"sh", "-c", serverCmd})
 	Expect(err).ToNot(HaveOccurred(), "starting ib_write_bw server in pod %s/%s failed: %s", serverPod.Namespace, serverPod.Name, out)
 	// Wide pkill -9 is safe: the netutils pod is dedicated to this test and runs no other ib_write_bw process,
 	// so we can't kill an unrelated workload. SIGKILL (not SIGTERM) is fine since ib_write_bw has no on-exit
 	// state to clean up. `|| true` makes the no-process-found case a no-op (e.g. server already exited).
 	defer func() {
-		if killOut, killErr := netshoot.ExecInPodOnce(restClient, restCfg, serverPod.Namespace, serverPod.Name,
+		if killOut, killErr := netutils.ExecInPodOnce(restClient, restCfg, serverPod.Namespace, serverPod.Name,
 			[]string{"sh", "-c", "pkill -9 ib_write_bw 2>/dev/null || true"}); killErr != nil {
 			By(fmt.Sprintf("Best-effort pkill ib_write_bw in pod %s/%s failed: %v, output: %s", serverPod.Namespace, serverPod.Name, killErr, killOut))
 		}
@@ -1111,7 +1110,7 @@ func runIBWriteBWPodToPod(restClient *rest.RESTClient, restCfg *rest.Config, ser
 	By(fmt.Sprintf("Waiting for ib_write_bw to listen on :%d in pod %s/%s", weaveIBWriteBWPort, serverPod.Namespace, serverPod.Name))
 	listenCmd := fmt.Sprintf("ss -lnt 'sport = :%d' | grep -q LISTEN", weaveIBWriteBWPort)
 	Eventually(func(g Gomega) {
-		listenOut, listenErr := netshoot.ExecInPodOnce(restClient, restCfg, serverPod.Namespace, serverPod.Name,
+		listenOut, listenErr := netutils.ExecInPodOnce(restClient, restCfg, serverPod.Namespace, serverPod.Name,
 			[]string{"sh", "-c", listenCmd})
 		g.Expect(listenErr).ToNot(HaveOccurred(), "ib_write_bw not listening on :%d: %s", weaveIBWriteBWPort, listenOut)
 	}).WithTimeout(30 * time.Second).WithPolling(weaveEventuallyPollInterval).Should(Succeed())
@@ -1121,13 +1120,13 @@ func runIBWriteBWPodToPod(restClient *rest.RESTClient, restCfg *rest.Config, ser
 	clientCmd := fmt.Sprintf(
 		"rm -f %s; ib_write_bw -d %s -D %d -q 1 -m 4096 --report_gbit --out_json --out_json_file=%s %s %s",
 		weaveIBWriteBWClientJSONPath, dev, durationSec, weaveIBWriteBWClientJSONPath, extra, serverIP)
-	cliOut, cliErr := netshoot.ExecInPodOnce(restClient, restCfg, clientPod.Namespace, clientPod.Name,
+	cliOut, cliErr := netutils.ExecInPodOnce(restClient, restCfg, clientPod.Namespace, clientPod.Name,
 		[]string{"sh", "-c", clientCmd})
 	Expect(cliErr).ToNot(HaveOccurred(), "ib_write_bw client in pod %s/%s failed: %s", clientPod.Namespace, clientPod.Name, cliOut)
 
-	jsonOut, jsonErr := netshoot.ExecInPodOnce(restClient, restCfg, clientPod.Namespace, clientPod.Name,
+	jsonOut, jsonErr := netutils.ExecInPodOnce(restClient, restCfg, clientPod.Namespace, clientPod.Name,
 		[]string{"cat", weaveIBWriteBWClientJSONPath})
 	Expect(jsonErr).ToNot(HaveOccurred(), "reading ib_write_bw client JSON in pod %s/%s failed: %s", clientPod.Namespace, clientPod.Name, jsonOut)
 
-	netshoot.AnalyzeIBWriteBWResult(jsonOut, weaveHW.RDMAMinAvgBWGbit)
+	netutils.AnalyzeIBWriteBWResult(jsonOut, weaveHW.RDMAMinAvgBWGbit)
 }

@@ -29,7 +29,7 @@ import (
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	"github.com/nvidia/doca-platform/internal/utils/tunnel"
 	testutils "github.com/nvidia/doca-platform/test/utils"
-	"github.com/nvidia/doca-platform/test/utils/netshoot"
+	"github.com/nvidia/doca-platform/test/utils/netutils"
 	kamajiv1 "github.com/nvidia/doca-platform/third_party/forked/github.com/clastix/kamaji/api/v1alpha1"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -262,13 +262,13 @@ func dpuClusterDatastoreSchema(ctx context.Context, c client.Client, cluster *pr
 // tenant resource prefix.
 func readEtcdResourcePrefix(g Gomega, input *systemTestInput, schema, resource string) map[string][]byte {
 	prefix := fmt.Sprintf("/%s/%s/", schema, resource)
-	output, err := netshoot.ExecInPodOnceWithErrorParser(
+	output, err := netutils.ExecInPodOnceWithErrorParser(
 		hostClusterRESTClient,
 		input.restConfig,
 		dpfOperatorSystemNamespace,
 		etcdEncryptionValidationPodName,
 		etcdctlCommand("--write-out=json", "get", prefix, "--prefix"),
-		netshoot.StderrOnlyErrorParser,
+		netutils.StderrOnlyErrorParser,
 	)
 	g.Expect(err).NotTo(HaveOccurred(), "read raw etcd values under %s", prefix)
 

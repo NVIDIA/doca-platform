@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package netshoot
+package netutils
 
 import (
 	"bytes"
@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"strconv"
 	"strings"
 	"time"
@@ -128,9 +129,8 @@ type IBWriteBWResult struct {
 
 const (
 	networkAnnotationKey = "k8s.v1.cni.cncf.io/networks"
-	// Image is the netshoot image used by the test pods in this package. It is exported so tests
-	// that build their own Pod spec, rather than going through TestPodConfig, use the same image.
-	Image = "mirror.gcr.io/nicolaka/netshoot:v0.13"
+	// NetshootImage is nicolaka/netshoot, used for tests that need tools netutils does not ship.
+	NetshootImage = "mirror.gcr.io/nicolaka/netshoot:v0.13"
 	// Defines the timeout for the EXEC command to complete
 	DefaultExecTimeout = 2 * time.Minute
 
@@ -223,14 +223,57 @@ func MTUErrorParserGenerator(expectedMTU int) ErrorParserFunc {
 	}
 }
 
-func CreateAndWaitForPods(ctx context.Context, client client.Client, configs []*TestPodConfig) {
-	CreatePods(ctx, client, configs)
-	WaitForPodsReady(ctx, client, configs, 10*time.Minute)
+// PodOptions supplies image and source pull-secret settings.
+type PodOptions struct {
+	Image            string
+	PullSecret       client.ObjectKey
+	PullSecretLabels map[string]string
 }
 
-func CreatePods(ctx context.Context, client client.Client, configs []*TestPodConfig) {
-	for _, podConfig := range configs {
-		createNetshootPod(ctx, client, *podConfig)
+// CreateAndWaitForPods creates traffic pods and waits for all of them
+// to be ready using the caller's timeout.
+func CreateAndWaitForPods(ctx context.Context, c client.Client, configs []*TestPodConfig, options PodOptions, timeout time.Duration) {
+	CreatePods(ctx, c, configs, options)
+	WaitForPodsReady(ctx, c, configs, timeout)
+}
+
+// CreatePods copies image pull secrets and creates traffic pods.
+func CreatePods(ctx context.Context, c client.Client, configs []*TestPodConfig, options PodOptions) {
+	Expect(options.Image).NotTo(BeEmpty(), "netutils image must be set")
+	copyPullSecretToNamespaces(ctx, c, configs, options)
+
+	for _, config := range configs {
+		pod := NewPod(*config, options.Image).
+			WithImagePullSecret(options.PullSecret.Name).
+			Build()
+		CreateHostPod(ctx, c, pod)
+	}
+}
+
+// copyPullSecretToNamespaces copies the required secret once per pod namespace,
+// preserving source labels and adding the supplied labels.
+func copyPullSecretToNamespaces(ctx context.Context, c client.Client, configs []*TestPodConfig, options PodOptions) {
+	sourceSecret := &corev1.Secret{}
+	Expect(c.Get(ctx, options.PullSecret, sourceSecret)).To(Succeed(),
+		"required image pull secret %s must exist before creating netutils pods", options.PullSecret)
+
+	copiedNamespaces := map[string]struct{}{}
+	for _, config := range configs {
+		if _, copied := copiedNamespaces[config.Namespace]; copied {
+			continue
+		}
+		labels := map[string]string{}
+		maps.Copy(labels, sourceSecret.Labels)
+		maps.Copy(labels, options.PullSecretLabels)
+		secret := sourceSecret.DeepCopy()
+		secret.ObjectMeta = metav1.ObjectMeta{
+			Name:      options.PullSecret.Name,
+			Namespace: config.Namespace,
+			Labels:    labels,
+		}
+		Expect(client.IgnoreAlreadyExists(c.Create(ctx, secret))).To(Succeed(),
+			"copying image pull secret to namespace %s", config.Namespace)
+		copiedNamespaces[config.Namespace] = struct{}{}
 	}
 }
 
@@ -289,41 +332,6 @@ func RunRDMATrafficTest(restClient **rest.RESTClient, restConfig **rest.Config, 
 	AnalyzeIBWriteBWResult(output, 0)
 }
 
-func createNetshootPod(ctx context.Context, testClient client.Client, config TestPodConfig) {
-	// Add tail -F /dev/null to the command args to block the pod from terminating
-	additionalArgs := []string{"tail -F /dev/null"}
-	finalArgs := append(config.CommandArgs, additionalArgs...)
-	script := strings.Join(finalArgs, "\n")
-
-	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      config.Name,
-			Namespace: config.Namespace,
-			Annotations: map[string]string{
-				networkAnnotationKey: config.NADName,
-			},
-			Labels: config.Labels,
-		},
-		Spec: corev1.PodSpec{
-			NodeName: config.NodeName,
-			Containers: []corev1.Container{
-				{
-					Name:    "netshoot",
-					Image:   Image,
-					Command: []string{"/bin/sh", "-c"},
-					Args:    []string{script},
-					SecurityContext: &corev1.SecurityContext{
-						Capabilities: &corev1.Capabilities{
-							Add: []corev1.Capability{"NET_ADMIN"},
-						},
-					},
-				},
-			},
-		},
-	}
-	Expect(client.IgnoreAlreadyExists(testClient.Create(ctx, pod))).To(Succeed())
-}
-
 func createNetworkAttachmentDefinition(ctx context.Context, testClient client.Client, namespace string, podName string, vfIndex int, ipAddress string, dst string, gw string) string {
 	nadName := fmt.Sprintf("nad-%s", podName)
 	name := fmt.Sprintf("hostpf0vf%d", vfIndex)
@@ -364,18 +372,49 @@ func createNetworkAttachmentDefinition(ctx context.Context, testClient client.Cl
 	return nadName
 }
 
-// NetutilsPodBuilder builds a privileged hostNetwork pod running the
-// netutils image (sleep infinity), used to inspect host/DPU-side network and
-// device state from inside a cluster. Construct with NewNetutilsHostPod,
-// chain With* calls, then Build.
-type NetutilsPodBuilder struct {
+// PodBuilder builds netutils pods. Construct with NewHostPod
+// (or NewPod), chain With* calls, then Build.
+type PodBuilder struct {
 	pod *corev1.Pod
 }
 
-// NewNetutilsHostPod starts a builder for a netutils pod named name in
+// NewPod starts a builder for a pod-networked netutils pod with
+// NET_ADMIN capability. It does not run privileged.
+func NewPod(config TestPodConfig, image string) *PodBuilder {
+	Expect(image).NotTo(BeEmpty(), "netutils image must be set")
+
+	commands := append([]string{}, config.CommandArgs...)
+	// Add tail -F /dev/null to block the pod from terminating.
+	commands = append(commands, "tail -F /dev/null")
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      config.Name,
+			Namespace: config.Namespace,
+			Labels:    config.Labels,
+		},
+		Spec: corev1.PodSpec{
+			NodeName: config.NodeName,
+			Containers: []corev1.Container{{
+				Name:    "netutils",
+				Image:   image,
+				Command: []string{"/bin/sh", "-c"},
+				Args:    []string{strings.Join(commands, "\n")},
+				SecurityContext: &corev1.SecurityContext{
+					Capabilities: &corev1.Capabilities{Add: []corev1.Capability{"NET_ADMIN"}},
+				},
+			}},
+		},
+	}
+	if config.NADName != "" {
+		pod.Annotations = map[string]string{networkAnnotationKey: config.NADName}
+	}
+	return &PodBuilder{pod: pod}
+}
+
+// NewHostPod starts a builder for a netutils pod named name in
 // namespace, scheduled on nodeName, running image (full "repository:tag" ref).
-func NewNetutilsHostPod(name, namespace, nodeName, image string) *NetutilsPodBuilder {
-	return &NetutilsPodBuilder{
+func NewHostPod(name, namespace, nodeName, image string) *PodBuilder {
+	return &PodBuilder{
 		pod: &corev1.Pod{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      name,
@@ -400,13 +439,13 @@ func NewNetutilsHostPod(name, namespace, nodeName, image string) *NetutilsPodBui
 }
 
 // WithLabels sets the pod's labels.
-func (b *NetutilsPodBuilder) WithLabels(labels map[string]string) *NetutilsPodBuilder {
+func (b *PodBuilder) WithLabels(labels map[string]string) *PodBuilder {
 	b.pod.Labels = labels
 	return b
 }
 
 // WithImagePullSecret sets the pull secret used to fetch the netutils image.
-func (b *NetutilsPodBuilder) WithImagePullSecret(secret string) *NetutilsPodBuilder {
+func (b *PodBuilder) WithImagePullSecret(secret string) *PodBuilder {
 	b.pod.Spec.ImagePullSecrets = []corev1.LocalObjectReference{{Name: secret}}
 	return b
 }
@@ -414,7 +453,7 @@ func (b *NetutilsPodBuilder) WithImagePullSecret(secret string) *NetutilsPodBuil
 // WithHostPathMount adds a HostPath volume named name (path hostPath on the
 // host) and mounts it at mountPath in the netutils container. hostPathType
 // may be nil to leave the HostPath type unset.
-func (b *NetutilsPodBuilder) WithHostPathMount(name, hostPath, mountPath string, readOnly bool, hostPathType *corev1.HostPathType) *NetutilsPodBuilder {
+func (b *PodBuilder) WithHostPathMount(name, hostPath, mountPath string, readOnly bool, hostPathType *corev1.HostPathType) *PodBuilder {
 	b.pod.Spec.Volumes = append(b.pod.Spec.Volumes, corev1.Volume{
 		Name: name,
 		VolumeSource: corev1.VolumeSource{
@@ -428,37 +467,37 @@ func (b *NetutilsPodBuilder) WithHostPathMount(name, hostPath, mountPath string,
 }
 
 // WithSysMount is a convenience for the common read-only "/sys" mount.
-func (b *NetutilsPodBuilder) WithSysMount() *NetutilsPodBuilder {
+func (b *PodBuilder) WithSysMount() *PodBuilder {
 	return b.WithHostPathMount("sys", "/sys", "/sys", true, nil)
 }
 
 // WithLifecycle sets the netutils container's lifecycle hooks (e.g. PreStop).
-func (b *NetutilsPodBuilder) WithLifecycle(lifecycle *corev1.Lifecycle) *NetutilsPodBuilder {
+func (b *PodBuilder) WithLifecycle(lifecycle *corev1.Lifecycle) *PodBuilder {
 	b.pod.Spec.Containers[0].Lifecycle = lifecycle
 	return b
 }
 
 // WithTerminationGracePeriod sets the pod's termination grace period.
-func (b *NetutilsPodBuilder) WithTerminationGracePeriod(seconds int64) *NetutilsPodBuilder {
+func (b *PodBuilder) WithTerminationGracePeriod(seconds int64) *PodBuilder {
 	b.pod.Spec.TerminationGracePeriodSeconds = ptr.To(seconds)
 	return b
 }
 
 // Build returns the constructed pod.
-func (b *NetutilsPodBuilder) Build() *corev1.Pod {
+func (b *PodBuilder) Build() *corev1.Pod {
 	return b.pod
 }
 
-// CreateNetutilsHostPod creates pod and returns it without waiting for readiness.
-func CreateNetutilsHostPod(ctx context.Context, testClient client.Client, pod *corev1.Pod) *corev1.Pod {
+// CreateHostPod creates pod and returns it without waiting for readiness.
+func CreateHostPod(ctx context.Context, testClient client.Client, pod *corev1.Pod) *corev1.Pod {
 	Expect(client.IgnoreAlreadyExists(testClient.Create(ctx, pod))).To(Succeed(), "creating pod %s/%s", pod.Namespace, pod.Name)
 	return pod
 }
 
-// WaitForNetutilsPodReady waits for pod to become Running and Ready, failing
+// WaitForPodReady waits for pod to become Running and Ready, failing
 // fast if it goes Failed. Failure messages include pod.Spec.NodeName, if set,
 // so per-node loops (e.g. one pod per DPU cluster node) point at the right node.
-func WaitForNetutilsPodReady(ctx context.Context, testClient client.Client, pod *corev1.Pod, timeout time.Duration) {
+func WaitForPodReady(ctx context.Context, testClient client.Client, pod *corev1.Pod, timeout time.Duration) {
 	podDesc := fmt.Sprintf("pod %s/%s", pod.Namespace, pod.Name)
 	if pod.Spec.NodeName != "" {
 		podDesc += fmt.Sprintf(" on node %s", pod.Spec.NodeName)
@@ -471,10 +510,10 @@ func WaitForNetutilsPodReady(ctx context.Context, testClient client.Client, pod 
 	}).WithTimeout(timeout).WithPolling(1 * time.Second).Should(Succeed())
 }
 
-// CreateAndWaitForNetutilsHostPod creates pod and waits for it to be ready.
-func CreateAndWaitForNetutilsHostPod(ctx context.Context, testClient client.Client, pod *corev1.Pod, timeout time.Duration) *corev1.Pod {
-	pod = CreateNetutilsHostPod(ctx, testClient, pod)
-	WaitForNetutilsPodReady(ctx, testClient, pod, timeout)
+// CreateAndWaitForHostPod creates pod and waits for it to be ready.
+func CreateAndWaitForHostPod(ctx context.Context, testClient client.Client, pod *corev1.Pod, timeout time.Duration) *corev1.Pod {
+	pod = CreateHostPod(ctx, testClient, pod)
+	WaitForPodReady(ctx, testClient, pod, timeout)
 	return pod
 }
 

@@ -24,7 +24,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nvidia/doca-platform/test/utils/netshoot"
+	"github.com/nvidia/doca-platform/test/utils/netutils"
 	"github.com/nvidia/doca-platform/test/utils/remotehost"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -245,7 +245,7 @@ func (t *bf4HBNTraffic) logDataPlane(ctx context.Context) {
 				vf, vf, vf))
 			GinkgoWriter.Printf("HBN pf%d host state on %s, error=%v:\n%s\n", pf, endpoint.worker.Addr, err, output)
 		}
-		pod := netshoot.GetPodOnNode(sfcPods, endpoint.nodeName)
+		pod := netutils.GetPodOnNode(sfcPods, endpoint.nodeName)
 		if pod == nil {
 			GinkgoWriter.Printf("No sfc-controller pod on %s\n", endpoint.nodeName)
 			continue
@@ -257,7 +257,7 @@ func (t *bf4HBNTraffic) logDataPlane(ctx context.Context) {
 			{"ovs-ofctl", "-O", "OpenFlow15", "dump-flows", "br-hbn"},
 			{"ovs-ofctl", "-O", "OpenFlow15", "dump-ports", "br-hbn"},
 		} {
-			output, err := netshoot.ExecInPodOnceWithTimeout(dpuClusterRestClient[0], dpuClusterRestConfig[0],
+			output, err := netutils.ExecInPodOnceWithTimeout(dpuClusterRestClient[0], dpuClusterRestConfig[0],
 				pod.Namespace, pod.Name, command, 15*time.Second)
 			GinkgoWriter.Printf("BF4 %s on %s, error=%v:\n%s\n", strings.Join(command, " "), endpoint.nodeName, err, output)
 		}

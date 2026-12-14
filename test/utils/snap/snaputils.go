@@ -28,7 +28,7 @@ import (
 
 	storagev1 "github.com/nvidia/doca-platform/api/storage/v1alpha1"
 	"github.com/nvidia/doca-platform/pkg/conditions"
-	"github.com/nvidia/doca-platform/test/utils/netshoot"
+	"github.com/nvidia/doca-platform/test/utils/netutils"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -161,14 +161,14 @@ func WaitForWorkloadPodRunning(ctx context.Context, c client.Client, namespace, 
 func VerifyVirtioFSMount(restClient *rest.RESTClient, restConfig *rest.Config, namespace, podName, mountPath string) {
 	By(fmt.Sprintf("Verifying %s is a virtiofs mount in pod %s/%s", mountPath, namespace, podName))
 	Eventually(func(g Gomega) {
-		out, err := netshoot.ExecInPodOnce(restClient, restConfig, namespace, podName, []string{"sh", "-c", fmt.Sprintf("df -T %s", mountPath)})
+		out, err := netutils.ExecInPodOnce(restClient, restConfig, namespace, podName, []string{"sh", "-c", fmt.Sprintf("df -T %s", mountPath)})
 		g.Expect(err).ToNot(HaveOccurred(), "df -T %s failed in pod %s: %s", mountPath, podName, out)
 		g.Expect(out).To(ContainSubstring("virtiofs"), "%s is not a virtiofs mount in pod %s: %s", mountPath, podName, out)
 	}).WithTimeout(MountTimeout).WithPolling(PollInterval).Should(Succeed())
 
 	By(fmt.Sprintf("Verifying read/write on %s in pod %s/%s", mountPath, namespace, podName))
 	Eventually(func(g Gomega) {
-		out, err := netshoot.ExecInPodOnce(restClient, restConfig, namespace, podName, []string{"sh", "-c", fmt.Sprintf("echo e2e > %s/e2e && cat %s/e2e", mountPath, mountPath)})
+		out, err := netutils.ExecInPodOnce(restClient, restConfig, namespace, podName, []string{"sh", "-c", fmt.Sprintf("echo e2e > %s/e2e && cat %s/e2e", mountPath, mountPath)})
 		g.Expect(err).ToNot(HaveOccurred(), "read/write on %s failed in pod %s: %s", mountPath, podName, out)
 		g.Expect(strings.TrimSpace(out)).To(Equal("e2e"), "unexpected read/write output in pod %s: %s", podName, out)
 	}).WithTimeout(MountTimeout).WithPolling(PollInterval).Should(Succeed())
@@ -179,7 +179,7 @@ func VerifyVirtioFSMount(restClient *rest.RESTClient, restConfig *rest.Config, n
 func VerifyWorkloadHeartbeat(restClient *rest.RESTClient, restConfig *rest.Config, namespace, podName, heartbeatFile string) {
 	By(fmt.Sprintf("Verifying the workload heartbeat file %s in pod %s/%s", heartbeatFile, namespace, podName))
 	Eventually(func(g Gomega) {
-		out, err := netshoot.ExecInPodOnce(restClient, restConfig, namespace, podName, []string{"sh", "-c", "cat " + heartbeatFile})
+		out, err := netutils.ExecInPodOnce(restClient, restConfig, namespace, podName, []string{"sh", "-c", "cat " + heartbeatFile})
 		g.Expect(err).ToNot(HaveOccurred(), "reading %s failed in pod %s: %s", heartbeatFile, podName, out)
 		g.Expect(strings.TrimSpace(out)).ToNot(BeEmpty(), "workload heartbeat file %s is empty in pod %s", heartbeatFile, podName)
 	}).WithTimeout(MountTimeout).WithPolling(PollInterval).Should(Succeed())
@@ -199,7 +199,7 @@ func VerifyNVMeRawBlockIO(restClient *rest.RESTClient, restConfig *rest.Config, 
 			"test \"$actual\" = '%[2]s'; printf '%%s' \"$actual\"",
 		devicePath, marker, len(marker))
 	Eventually(func(g Gomega) {
-		out, err := netshoot.ExecInPodOnce(restClient, restConfig, namespace, podName, []string{"sh", "-c", command})
+		out, err := netutils.ExecInPodOnce(restClient, restConfig, namespace, podName, []string{"sh", "-c", command})
 		g.Expect(err).ToNot(HaveOccurred(), "raw block I/O failed in pod %s: %s", podName, out)
 		g.Expect(strings.TrimSpace(out)).To(Equal(marker))
 	}).WithTimeout(MountTimeout).WithPolling(PollInterval).Should(Succeed())

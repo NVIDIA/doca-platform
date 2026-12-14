@@ -20,7 +20,7 @@ import (
 	"time"
 
 	"github.com/nvidia/doca-platform/test/e2e/cleanup"
-	"github.com/nvidia/doca-platform/test/utils/netshoot"
+	"github.com/nvidia/doca-platform/test/utils/netutils"
 	"github.com/nvidia/doca-platform/test/utils/vpc"
 	"github.com/nvidia/doca-platform/test/utils/vpc/topology/bf3"
 
@@ -76,19 +76,19 @@ var _ = Describe("Weave BF3 testcases", Labels{Domain.WeaveBF3}, Ordered, func()
 			VerifyClusterPods(ctx, dpuClusterClient[0], weavePodsToVerify)
 
 			By("Getting ready flow controller pods")
-			flowControllerPods := netshoot.GetReadyPodsMatchingLabels(ctx, dpuClusterClient[0], dpfOperatorSystemNamespace,
+			flowControllerPods := netutils.GetReadyPodsMatchingLabels(ctx, dpuClusterClient[0], dpfOperatorSystemNamespace,
 				map[string]string{weaveDPUServiceLabelKey: weaveFlowControllerName}, 2)
 
 			By("Getting ready dhcp agent pods")
-			netshoot.GetReadyPodsMatchingLabels(ctx, dpuClusterClient[0], dpfOperatorSystemNamespace,
+			netutils.GetReadyPodsMatchingLabels(ctx, dpuClusterClient[0], dpfOperatorSystemNamespace,
 				map[string]string{weaveDPUServiceLabelKey: weaveDHCPAgentName}, 2)
 
 			workerNode1, workerNode2 = getTwoWorkerNodeNames(ctx, input.client)
 			By("Getting DPU cluster nodes in order")
 			dpuNode1, dpuNode2 := getDPUNodesInOrder(ctx, input.client, dpuClusterClient[0])
 			dpuNode1Name, dpuNode2Name = dpuNode1.Name, dpuNode2.Name
-			fcPod1 = netshoot.GetPodOnNode(flowControllerPods, dpuNode1.Name)
-			fcPod2 = netshoot.GetPodOnNode(flowControllerPods, dpuNode2.Name)
+			fcPod1 = netutils.GetPodOnNode(flowControllerPods, dpuNode1.Name)
+			fcPod2 = netutils.GetPodOnNode(flowControllerPods, dpuNode2.Name)
 			Expect(fcPod1).ToNot(BeNil(), "no flow-controller pod found on DPU node %s", dpuNode1.Name)
 			Expect(fcPod2).ToNot(BeNil(), "no flow-controller pod found on DPU node %s", dpuNode2.Name)
 
@@ -169,8 +169,8 @@ var _ = Describe("Weave BF3 testcases", Labels{Domain.WeaveBF3}, Ordered, func()
 			overlayIPP1Node2 = createWeaveAttachmentWithCleanup(&grpcCleanup, fcPod2, trafficVNetID, pfMACP1Node2)
 		})
 
-		It("should create DHCP NADs and netshoot pods on worker nodes", func() {
-			createWeaveNetshootPods(ctx, input.client, trafficTestNS, []weaveNetshootEndpoint{
+		It("should create DHCP NADs and netutils pods on worker nodes", func() {
+			createWeaveNetutilsPods(ctx, input.client, trafficTestNS, []weaveNetutilsEndpoint{
 				{name: podP0Node1, nodeName: workerNode1, nadName: weaveDHCPNADP0, hostPF: weaveHW.P0.HostPFName},
 				{name: podP0Node2, nodeName: workerNode2, nadName: weaveDHCPNADP0, hostPF: weaveHW.P0.HostPFName},
 				{name: podP1Node1, nodeName: workerNode1, nadName: weaveDHCPNADP1, hostPF: weaveHW.P1.HostPFName},
@@ -178,7 +178,7 @@ var _ = Describe("Weave BF3 testcases", Labels{Domain.WeaveBF3}, Ordered, func()
 			})
 		})
 
-		It("should verify overlay routes on netshoot pods", func() {
+		It("should verify overlay routes on netutils pods", func() {
 			ensureOverlayRoute(hostClusterRESTClient, input.restConfig, trafficTestNS, podP0Node1, overlayIPP0Node1, weaveHW.VNetSubnet)
 			ensureOverlayRoute(hostClusterRESTClient, input.restConfig, trafficTestNS, podP0Node2, overlayIPP0Node2, weaveHW.VNetSubnet)
 			ensureOverlayRoute(hostClusterRESTClient, input.restConfig, trafficTestNS, podP1Node1, overlayIPP1Node1, weaveHW.VNetSubnet)
@@ -186,21 +186,21 @@ var _ = Describe("Weave BF3 testcases", Labels{Domain.WeaveBF3}, Ordered, func()
 		})
 
 		It("should verify cross-node ping succeeds on p0", func() {
-			netshoot.AssertPingSuccess(&hostClusterRESTClient, &input.restConfig, trafficTestNS, podP0Node1, overlayIPP0Node2)
-			netshoot.AssertPingSuccess(&hostClusterRESTClient, &input.restConfig, trafficTestNS, podP0Node2, overlayIPP0Node1)
+			netutils.AssertPingSuccess(&hostClusterRESTClient, &input.restConfig, trafficTestNS, podP0Node1, overlayIPP0Node2)
+			netutils.AssertPingSuccess(&hostClusterRESTClient, &input.restConfig, trafficTestNS, podP0Node2, overlayIPP0Node1)
 		})
 
 		It("should verify cross-node ping succeeds on p1", func() {
-			netshoot.AssertPingSuccess(&hostClusterRESTClient, &input.restConfig, trafficTestNS, podP1Node1, overlayIPP1Node2)
-			netshoot.AssertPingSuccess(&hostClusterRESTClient, &input.restConfig, trafficTestNS, podP1Node2, overlayIPP1Node1)
+			netutils.AssertPingSuccess(&hostClusterRESTClient, &input.restConfig, trafficTestNS, podP1Node1, overlayIPP1Node2)
+			netutils.AssertPingSuccess(&hostClusterRESTClient, &input.restConfig, trafficTestNS, podP1Node2, overlayIPP1Node1)
 		})
 
 		It("should verify performance with iperf cross-node traffic on p0", func() {
-			netshoot.RunTrafficTest(&hostClusterRESTClient, &input.restConfig, trafficTestNS, podP0Node1, podP0Node2, overlayIPP0Node2)
+			netutils.RunTrafficTest(&hostClusterRESTClient, &input.restConfig, trafficTestNS, podP0Node1, podP0Node2, overlayIPP0Node2)
 		})
 
 		It("should verify performance with iperf cross-node traffic on p1", func() {
-			netshoot.RunTrafficTest(&hostClusterRESTClient, &input.restConfig, trafficTestNS, podP1Node1, podP1Node2, overlayIPP1Node2)
+			netutils.RunTrafficTest(&hostClusterRESTClient, &input.restConfig, trafficTestNS, podP1Node1, podP1Node2, overlayIPP1Node2)
 		})
 	})
 
@@ -249,21 +249,21 @@ var _ = Describe("Weave BF3 testcases", Labels{Domain.WeaveBF3}, Ordered, func()
 			overlayIP2 = createWeaveAttachmentWithCleanup(&grpcCleanup, fcPod2, isolVNet2ID, pfMACP0Node2)
 		})
 
-		It("should create DHCP NAD and netshoot pods on worker nodes", func() {
-			createWeaveNetshootPods(ctx, input.client, isolTestNS, []weaveNetshootEndpoint{
+		It("should create DHCP NAD and netutils pods on worker nodes", func() {
+			createWeaveNetutilsPods(ctx, input.client, isolTestNS, []weaveNetutilsEndpoint{
 				{name: isolPod1, nodeName: workerNode1, nadName: weaveDHCPNADP0, hostPF: weaveHW.P0.HostPFName},
 				{name: isolPod2, nodeName: workerNode2, nadName: weaveDHCPNADP0, hostPF: weaveHW.P0.HostPFName},
 			})
 		})
 
-		It("should verify overlay routes on netshoot pods", func() {
+		It("should verify overlay routes on netutils pods", func() {
 			ensureOverlayRoute(hostClusterRESTClient, input.restConfig, isolTestNS, isolPod1, overlayIP1, weaveHW.VNetSubnet)
 			ensureOverlayRoute(hostClusterRESTClient, input.restConfig, isolTestNS, isolPod2, overlayIP2, weaveHW.VNetSubnet)
 		})
 
 		It("should deny ping between worker nodes on different virtual networks", func() {
-			netshoot.AssertPingFailure(&hostClusterRESTClient, &input.restConfig, isolTestNS, isolPod1, overlayIP2)
-			netshoot.AssertPingFailure(&hostClusterRESTClient, &input.restConfig, isolTestNS, isolPod2, overlayIP1)
+			netutils.AssertPingFailure(&hostClusterRESTClient, &input.restConfig, isolTestNS, isolPod1, overlayIP2)
+			netutils.AssertPingFailure(&hostClusterRESTClient, &input.restConfig, isolTestNS, isolPod2, overlayIP1)
 		})
 	})
 
@@ -360,29 +360,29 @@ var _ = Describe("Weave BF3 testcases", Labels{Domain.WeaveBF3}, Ordered, func()
 			overlayIP2 = createWeaveAttachmentWithCleanup(&grpcCleanup, fcPod1, isolVNet2ID, pfMACP1Node1)
 		})
 
-		It("should create DHCP NADs and netshoot pods on worker node 1", func() {
-			createWeaveNetshootPods(ctx, input.client, isolTestNS, []weaveNetshootEndpoint{
+		It("should create DHCP NADs and netutils pods on worker node 1", func() {
+			createWeaveNetutilsPods(ctx, input.client, isolTestNS, []weaveNetutilsEndpoint{
 				{name: isolPod1, nodeName: workerNode1, nadName: weaveDHCPNADP0, hostPF: weaveHW.P0.HostPFName},
 				{name: isolPod2, nodeName: workerNode1, nadName: weaveDHCPNADP1, hostPF: weaveHW.P1.HostPFName},
 			})
 		})
 
-		It("should verify overlay routes on netshoot pods", func() {
+		It("should verify overlay routes on netutils pods", func() {
 			ensureOverlayRoute(hostClusterRESTClient, input.restConfig, isolTestNS, isolPod1, overlayIP1, weaveHW.VNetSubnet)
 			ensureOverlayRoute(hostClusterRESTClient, input.restConfig, isolTestNS, isolPod2, overlayIP2, secondSubnet)
 		})
 
-		It("should add route on netshoot pod 1", func() {
+		It("should add route on netutils pod 1", func() {
 			addRouteOnPodBetweenOverlayAndSubnet(hostClusterRESTClient, input.restConfig, isolTestNS, isolPod1, overlayIP1, secondSubnet)
 		})
 
-		It("should add route on netshoot pod 2", func() {
+		It("should add route on netutils pod 2", func() {
 			addRouteOnPodBetweenOverlayAndSubnet(hostClusterRESTClient, input.restConfig, isolTestNS, isolPod2, overlayIP2, weaveHW.VNetSubnet)
 		})
 
 		It("should deny ping between pods on different virtual networks on the same node", func() {
-			netshoot.AssertPingFailure(&hostClusterRESTClient, &input.restConfig, isolTestNS, isolPod1, overlayIP2)
-			netshoot.AssertPingFailure(&hostClusterRESTClient, &input.restConfig, isolTestNS, isolPod2, overlayIP1)
+			netutils.AssertPingFailure(&hostClusterRESTClient, &input.restConfig, isolTestNS, isolPod1, overlayIP2)
+			netutils.AssertPingFailure(&hostClusterRESTClient, &input.restConfig, isolTestNS, isolPod2, overlayIP1)
 		})
 	})
 
@@ -447,21 +447,21 @@ var _ = Describe("Weave BF3 testcases", Labels{Domain.WeaveBF3}, Ordered, func()
 			verifyMetricDeviceNameLabels(fcPod1, fcPod2, metricsTrafficVNI)
 		})
 
-		It("should create netshoot pods on both nodes", func() {
-			createWeaveNetshootPods(ctx, input.client, metricsTestNS, []weaveNetshootEndpoint{
+		It("should create netutils pods on both nodes", func() {
+			createWeaveNetutilsPods(ctx, input.client, metricsTestNS, []weaveNetutilsEndpoint{
 				{name: metricsPod1, nodeName: workerNode1, nadName: weaveDHCPNADP0, hostPF: weaveHW.P0.HostPFName},
 				{name: metricsPod2, nodeName: workerNode2, nadName: weaveDHCPNADP0, hostPF: weaveHW.P0.HostPFName},
 			})
 		})
 
-		It("should verify overlay routes on netshoot pods", func() {
+		It("should verify overlay routes on netutils pods", func() {
 			ensureOverlayRoute(hostClusterRESTClient, input.restConfig, metricsTestNS, metricsPod1, overlayIPP0Node1, weaveHW.VNetSubnet)
 			ensureOverlayRoute(hostClusterRESTClient, input.restConfig, metricsTestNS, metricsPod2, overlayIPP0Node2, weaveHW.VNetSubnet)
 		})
 
 		It("should verify metrics across nodes under iperf load on p0", func() {
-			verifyCrossNodeIperfMetric(fcPod1, fcPod2, metricsTrafficVNI, func() netshoot.IperfResult {
-				return netshoot.RunTrafficTestWithResult(&hostClusterRESTClient, &input.restConfig,
+			verifyCrossNodeIperfMetric(fcPod1, fcPod2, metricsTrafficVNI, func() netutils.IperfResult {
+				return netutils.RunTrafficTestWithResult(&hostClusterRESTClient, &input.restConfig,
 					metricsTestNS, metricsPod1, metricsPod2, overlayIPP0Node2).Forward
 			})
 		})
@@ -512,14 +512,14 @@ var _ = Describe("Weave BF3 testcases", Labels{Domain.WeaveBF3}, Ordered, func()
 			overlayIP2 = createWeaveAttachmentWithCleanup(&grpcCleanup, fcPod2, metricsIsolVNet2ID, pfMACP0Node2)
 		})
 
-		It("should create DHCP NAD and netshoot pods on worker nodes", func() {
-			createWeaveNetshootPods(ctx, input.client, metricsTestNS, []weaveNetshootEndpoint{
+		It("should create DHCP NAD and netutils pods on worker nodes", func() {
+			createWeaveNetutilsPods(ctx, input.client, metricsTestNS, []weaveNetutilsEndpoint{
 				{name: metricsPod1, nodeName: workerNode1, nadName: weaveDHCPNADP0, hostPF: weaveHW.P0.HostPFName},
 				{name: metricsPod2, nodeName: workerNode2, nadName: weaveDHCPNADP0, hostPF: weaveHW.P0.HostPFName},
 			})
 		})
 
-		It("should verify overlay routes on netshoot pods", func() {
+		It("should verify overlay routes on netutils pods", func() {
 			ensureOverlayRoute(hostClusterRESTClient, input.restConfig, metricsTestNS, metricsPod1, overlayIP1, weaveHW.VNetSubnet)
 			ensureOverlayRoute(hostClusterRESTClient, input.restConfig, metricsTestNS, metricsPod2, overlayIP2, weaveHW.VNetSubnet)
 		})
@@ -527,7 +527,7 @@ var _ = Describe("Weave BF3 testcases", Labels{Domain.WeaveBF3}, Ordered, func()
 		// Source ACL must start unlearned; keep this before any deny-ping style traffic.
 		It("should verify metrics for VNI-mismatch detection", func() {
 			verifyVNIMismatchMetric(fcPod1, fcPod2, metricsIsolVNI1, func() {
-				_, _ = netshoot.PingBurst(hostClusterRESTClient, input.restConfig, metricsTestNS, metricsPod1,
+				_, _ = netutils.PingBurst(hostClusterRESTClient, input.restConfig, metricsTestNS, metricsPod1,
 					overlayIP2, weaveMetricBurstCount)
 			})
 		})
@@ -567,13 +567,13 @@ var _ = Describe("Weave BF3 testcases", Labels{Domain.WeaveBF3}, Ordered, func()
 			overlayIP = createWeaveAttachmentWithCleanup(&grpcCleanup, fcPod1, metricsVNetID, pfMACP0Node1)
 		})
 
-		It("should create a netshoot pod", func() {
-			createWeaveNetshootPods(ctx, input.client, metricsTestNS, []weaveNetshootEndpoint{
+		It("should create a netutils pod", func() {
+			createWeaveNetutilsPods(ctx, input.client, metricsTestNS, []weaveNetutilsEndpoint{
 				{name: metricsPod1, nodeName: workerNode1, nadName: weaveDHCPNADP0, hostPF: weaveHW.P0.HostPFName},
 			})
 		})
 
-		It("should verify overlay routes on netshoot pods", func() {
+		It("should verify overlay routes on netutils pods", func() {
 			ensureOverlayRoute(hostClusterRESTClient, input.restConfig, metricsTestNS, metricsPod1, overlayIP, weaveHW.VNetSubnet)
 		})
 
@@ -582,12 +582,12 @@ var _ = Describe("Weave BF3 testcases", Labels{Domain.WeaveBF3}, Ordered, func()
 		})
 
 		It("should deny ping to an out-of-subnet destination", func() {
-			netshoot.AssertPingFailure(&hostClusterRESTClient, &input.restConfig, metricsTestNS, metricsPod1, metricsOutOfSubnetIP)
+			netutils.AssertPingFailure(&hostClusterRESTClient, &input.restConfig, metricsTestNS, metricsPod1, metricsOutOfSubnetIP)
 		})
 
 		It("should verify metrics for an out-of-subnet destination", func() {
 			verifyOutOfSubnetMetric(fcPod1, metricsVNI, func() {
-				_, _ = netshoot.PingBurst(hostClusterRESTClient, input.restConfig, metricsTestNS, metricsPod1,
+				_, _ = netutils.PingBurst(hostClusterRESTClient, input.restConfig, metricsTestNS, metricsPod1,
 					metricsOutOfSubnetIP, weaveMetricBurstCount)
 			})
 		})

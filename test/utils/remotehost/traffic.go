@@ -22,7 +22,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nvidia/doca-platform/test/utils/netshoot"
+	"github.com/nvidia/doca-platform/test/utils/netutils"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -79,17 +79,17 @@ func RunTrafficTest(client, server Host, cfg Net) {
 }
 
 // RunTrafficTestWithResult runs bidirectional iperf3 and returns the parsed results for both directions.
-func RunTrafficTestWithResult(client, server Host, cfg Net) netshoot.TrafficTestResult {
+func RunTrafficTestWithResult(client, server Host, cfg Net) netutils.TrafficTestResult {
 	server.startIperf3Server(cfg)
 	defer server.stopIperf3Server()
 
-	forwardResult := netshoot.ParseIperfResult(client.runIperf3Client(cfg, false))
-	netshoot.AnalyzeIperfResults(forwardResult, false)
+	forwardResult := netutils.ParseIperfResult(client.runIperf3Client(cfg, false))
+	netutils.AnalyzeIperfResults(forwardResult, false)
 
-	reverseResult := netshoot.ParseIperfResult(client.runIperf3Client(cfg, true))
-	netshoot.AnalyzeIperfResults(reverseResult, true)
+	reverseResult := netutils.ParseIperfResult(client.runIperf3Client(cfg, true))
+	netutils.AnalyzeIperfResults(reverseResult, true)
 
-	return netshoot.TrafficTestResult{Forward: forwardResult, Reverse: reverseResult}
+	return netutils.TrafficTestResult{Forward: forwardResult, Reverse: reverseResult}
 }
 
 // RunIBWriteBW runs ib_write_bw and asserts average BW above minAvgBWGbit.
@@ -149,7 +149,7 @@ func RunIBWriteBW(
 		"reading ib_write_bw client JSON on %s failed: %s", client.Addr, jsonOut)
 
 	By(fmt.Sprintf("Checking ib_write_bw average BW against threshold %.2f Gbit/sec", minAvgBWGbit))
-	netshoot.AnalyzeIBWriteBWResult(jsonOut, minAvgBWGbit)
+	netutils.AnalyzeIBWriteBWResult(jsonOut, minAvgBWGbit)
 }
 
 // startIperf3Server starts a daemon iperf3 server, optionally inside VRF.
@@ -186,7 +186,7 @@ func (h Host) runIperf3Client(cfg Net, reverse bool) string {
 		var err error
 		output, err = h.exec(args...)
 		if err != nil {
-			if parsedErr := netshoot.IperfErrorParser(output, ""); parsedErr != "" {
+			if parsedErr := netutils.IperfErrorParser(output, ""); parsedErr != "" {
 				output = parsedErr
 			}
 		}

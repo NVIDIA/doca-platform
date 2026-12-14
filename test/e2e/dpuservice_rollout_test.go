@@ -13,7 +13,7 @@ import (
 	dpuservicev1 "github.com/nvidia/doca-platform/api/dpuservice/v1alpha1"
 	operatorv1 "github.com/nvidia/doca-platform/api/operator/v1alpha1"
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
-	"github.com/nvidia/doca-platform/test/utils/netshoot"
+	"github.com/nvidia/doca-platform/test/utils/netutils"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -340,7 +340,7 @@ func pauseRolloutWorker(ctx context.Context, nodeName, serviceName string) {
 if systemctl cat "$unit" >/dev/null 2>&1; then systemctl stop "$unit"; fi
 done
 systemctl kill --kill-whom=main --signal=CONT kubelet.service`, pauseUnit, resumeUnit)
-			output, err := netshoot.ExecInPodOnce(dpuClusterRestClient[0], dpuClusterRestConfig[0], pod.Namespace, pod.Name, []string{"chroot", "/host", "/bin/sh", "-ec", cleanupScript})
+			output, err := netutils.ExecInPodOnce(dpuClusterRestClient[0], dpuClusterRestConfig[0], pod.Namespace, pod.Name, []string{"chroot", "/host", "/bin/sh", "-ec", cleanupScript})
 			g.Expect(err).NotTo(HaveOccurred(), "failed to clean up the kubelet watchdog: %s", output)
 		}).WithTimeout(8 * time.Minute).WithPolling(time.Second).Should(Succeed())
 		// The exec above can drop the port-forward tunnel, so retry the delete until the tunnel is recreated.
@@ -366,7 +366,7 @@ systemctl kill --kill-whom=main --signal=CONT kubelet.service`, pauseUnit, resum
 	}).WithTimeout(3 * time.Minute).Should(Succeed())
 	By("Checking the worker supports kubelet suspension and host-side recovery")
 	preflight := `if command -v systemd-run >/dev/null && command -v systemctl >/dev/null && test -x /bin/kill && systemctl is-active --quiet kubelet.service && test "$(systemctl show kubelet.service --property MainPID --value)" -gt 1; then printf supported; else printf unsupported; fi`
-	output, err := netshoot.ExecInPodOnce(dpuClusterRestClient[0], dpuClusterRestConfig[0], pod.Namespace, pod.Name, []string{"chroot", "/host", "/bin/sh", "-c", preflight})
+	output, err := netutils.ExecInPodOnce(dpuClusterRestClient[0], dpuClusterRestConfig[0], pod.Namespace, pod.Name, []string{"chroot", "/host", "/bin/sh", "-c", preflight})
 	Expect(err).NotTo(HaveOccurred(), "failed to inspect worker recovery capabilities: %s", output)
 	if strings.TrimSpace(output) != "supported" {
 		Skip("Worker requires an active kubelet.service, systemd-run, and /bin/kill for watchdog recovery")
@@ -384,7 +384,7 @@ systemd-run --collect --unit=%s --on-active=5s --timer-property=AccuracySec=1s /
 	recoveryArmed = true
 	// A dropped port-forward tunnel fails a single exec, so retry briefly before the pause can fire.
 	Eventually(func(g Gomega) {
-		output, err := netshoot.ExecInPodOnce(dpuClusterRestClient[0], dpuClusterRestConfig[0], pod.Namespace, pod.Name, []string{"chroot", "/host", "/bin/sh", "-c", script})
+		output, err := netutils.ExecInPodOnce(dpuClusterRestClient[0], dpuClusterRestConfig[0], pod.Namespace, pod.Name, []string{"chroot", "/host", "/bin/sh", "-c", script})
 		g.Expect(err).NotTo(HaveOccurred(), "failed to arm the kubelet watchdog: %s", output)
 	}).WithTimeout(5 * time.Minute).WithPolling(time.Second).Should(Succeed())
 }

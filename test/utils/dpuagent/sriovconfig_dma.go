@@ -26,7 +26,7 @@ import (
 	"time"
 
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
-	"github.com/nvidia/doca-platform/test/utils/netshoot"
+	"github.com/nvidia/doca-platform/test/utils/netutils"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -159,7 +159,7 @@ func ValidateDMAScalableFunction(ctx context.Context, input DMAScalableFunctionI
 			// Dereference RESTClient/RESTConfig fresh on every attempt: a tunnel restart
 			// mid-Eventually replaces *input.RESTClient/*input.RESTConfig with a client
 			// bound to a new local port, and a stale snapshot would keep dialing the dead one.
-			out, err := netshoot.ExecInPodOnce(*input.RESTClient, *input.RESTConfig, pod.Namespace, pod.Name,
+			out, err := netutils.ExecInPodOnce(*input.RESTClient, *input.RESTConfig, pod.Namespace, pod.Name,
 				[]string{"sh", "-c", fmt.Sprintf(dmaSFInspectScriptFmt, sfNum)})
 			g.Expect(err).NotTo(HaveOccurred(), "inspecting sysfs in pod %s/%s failed: %s", pod.Namespace, pod.Name, out)
 
@@ -204,7 +204,7 @@ func verifyDMASFRepresentorUp(input DMAScalableFunctionInput, pod *corev1.Pod, n
 	// (e.g. sfNum=800 must not match en3f1pf0sf8000:).
 	Eventually(func(g Gomega) {
 		// Dereference fresh on every attempt; see the comment in ValidateDMAScalableFunction.
-		out, err := netshoot.ExecInPodOnce(*input.RESTClient, *input.RESTConfig, pod.Namespace, pod.Name,
+		out, err := netutils.ExecInPodOnce(*input.RESTClient, *input.RESTConfig, pod.Namespace, pod.Name,
 			[]string{"sh", "-c", fmt.Sprintf("ip -o link show | grep 'sf%d:' || true", sfNum)})
 		g.Expect(err).NotTo(HaveOccurred(), "listing links in pod %s/%s failed: %s", pod.Namespace, pod.Name, out)
 
@@ -273,22 +273,22 @@ func parseDMASFObservationLine(line string) (dmaSFObservation, bool) {
 // deletion. Used to observe DPU-side device state from inside the DPU cluster.
 func createNetutilsSysfsPod(ctx context.Context, input DMAScalableFunctionInput, podName, nodeName string) *corev1.Pod {
 	By(fmt.Sprintf("Creating netutils pod %s/%s on DPU node %s", input.Namespace, podName, nodeName))
-	pod := netshoot.NewNetutilsHostPod(podName, input.Namespace, nodeName, fmt.Sprintf("%s:%s", input.NetutilsImage, input.Tag)).
+	pod := netutils.NewHostPod(podName, input.Namespace, nodeName, fmt.Sprintf("%s:%s", input.NetutilsImage, input.Tag)).
 		WithLabels(input.PodLabels).
 		WithImagePullSecret(input.ImagePullSecret).
 		WithSysMount().
 		WithTerminationGracePeriod(0).
 		Build()
-	pod = netshoot.CreateNetutilsHostPod(ctx, input.ClusterClient, pod)
+	pod = netutils.CreateHostPod(ctx, input.ClusterClient, pod)
 
 	DeferCleanup(func(ctx context.Context) {
 		if input.SkipCleanup {
 			return
 		}
-		netshoot.DeletePodBestEffort(ctx, input.ClusterClient, pod)
+		netutils.DeletePodBestEffort(ctx, input.ClusterClient, pod)
 	})
 
-	netshoot.WaitForNetutilsPodReady(ctx, input.ClusterClient, pod, dmaSFPodReadyTimeout)
+	netutils.WaitForPodReady(ctx, input.ClusterClient, pod, dmaSFPodReadyTimeout)
 
 	return pod
 }

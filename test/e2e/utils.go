@@ -34,7 +34,7 @@ import (
 	vpcv1 "github.com/nvidia/doca-platform/api/vpc/v1alpha1"
 	"github.com/nvidia/doca-platform/test/e2e/cleanup"
 	"github.com/nvidia/doca-platform/test/utils/dpuservice"
-	"github.com/nvidia/doca-platform/test/utils/netshoot"
+	"github.com/nvidia/doca-platform/test/utils/netutils"
 	"github.com/nvidia/doca-platform/test/utils/remotehost"
 	"github.com/nvidia/doca-platform/test/utils/vpc/topology/bf4"
 	kamajiv1 "github.com/nvidia/doca-platform/third_party/forked/github.com/clastix/kamaji/api/v1alpha1"
@@ -394,6 +394,21 @@ func listWorkerNodes(ctx context.Context, c client.Client) []corev1.Node {
 	return nodes.Items
 }
 
+// netutilsPodOptions supplies suite image settings and the DPF pull secret.
+func netutilsPodOptions(pullSecretLabels map[string]string) netutils.PodOptions {
+	Expect(netutilsImage).NotTo(BeEmpty(), "NETUTILS_IMAGE must be set to create netutils pods")
+	Expect(tag).NotTo(BeEmpty(), "TAG must be set to create netutils pods")
+
+	labels := map[string]string{}
+	maps.Copy(labels, pullSecretLabels)
+	labels[dpuservicev1.DPFImagePullSecretLabelKey] = ""
+	return netutils.PodOptions{
+		Image:            fmt.Sprintf("%s:%s", netutilsImage, tag),
+		PullSecret:       client.ObjectKey{Name: dpfPullSecretName, Namespace: dpfOperatorSystemNamespace},
+		PullSecretLabels: labels,
+	}
+}
+
 // getTwoWorkerNodeNames returns the names of two worker nodes using the client provided as input.
 func getTwoWorkerNodeNames(ctx context.Context, c client.Client) (string, string) {
 	nodes := listWorkerNodes(ctx, c)
@@ -560,13 +575,14 @@ func VerifyPerformancePodToPodSameNode(ctx context.Context, input *systemTestInp
 
 	By("Creating test pods")
 	pod1Config, pod2Config := getPodSameNodeConfigs(ctx, input, hostNamespace)
-	netshoot.CreateAndWaitForPods(ctx, input.client, []*netshoot.TestPodConfig{&pod1Config, &pod2Config})
+	configs := []*netutils.TestPodConfig{&pod1Config, &pod2Config}
+	netutils.CreateAndWaitForPods(ctx, input.client, configs, netutilsPodOptions(CleanupScope.It), 10*time.Minute)
 
 	By("Get pod2 IP")
-	pod2IP := netshoot.GetPodIP(ctx, input.client, hostNamespace, pod2Config.Name)
+	pod2IP := netutils.GetPodIP(ctx, input.client, hostNamespace, pod2Config.Name)
 
 	By("Running traffic test between pods")
-	netshoot.RunTrafficTest(&hostClusterRESTClient, &input.restConfig, hostNamespace, pod1Config.Name, pod2Config.Name, pod2IP)
+	netutils.RunTrafficTest(&hostClusterRESTClient, &input.restConfig, hostNamespace, pod1Config.Name, pod2Config.Name, pod2IP)
 }
 
 // VerifyPerformancePodToPodDifferentNode verifies performance between pods on different nodes
@@ -580,25 +596,26 @@ func VerifyPerformancePodToPodDifferentNode(ctx context.Context, input *systemTe
 
 	By("Creating test pods")
 	pod1Config, pod2Config := getPodDifferentNodeConfigs(ctx, input, hostNamespace)
-	netshoot.CreateAndWaitForPods(ctx, input.client, []*netshoot.TestPodConfig{&pod1Config, &pod2Config})
+	configs := []*netutils.TestPodConfig{&pod1Config, &pod2Config}
+	netutils.CreateAndWaitForPods(ctx, input.client, configs, netutilsPodOptions(CleanupScope.It), 10*time.Minute)
 
 	By("Get pod2 IP")
-	pod2IP := netshoot.GetPodIP(ctx, input.client, hostNamespace, pod2Config.Name)
+	pod2IP := netutils.GetPodIP(ctx, input.client, hostNamespace, pod2Config.Name)
 
 	By("Running traffic test between pods")
-	netshoot.RunTrafficTest(&hostClusterRESTClient, &input.restConfig, hostNamespace, pod1Config.Name, pod2Config.Name, pod2IP)
+	netutils.RunTrafficTest(&hostClusterRESTClient, &input.restConfig, hostNamespace, pod1Config.Name, pod2Config.Name, pod2IP)
 }
 
 // getPodDifferentNodeConfigs returns two pod configs for different nodes
-func getPodDifferentNodeConfigs(ctx context.Context, input *systemTestInput, namespace string) (netshoot.TestPodConfig, netshoot.TestPodConfig) {
+func getPodDifferentNodeConfigs(ctx context.Context, input *systemTestInput, namespace string) (netutils.TestPodConfig, netutils.TestPodConfig) {
 	workerNode1, workerNode2 := getTwoWorkerNodeNames(ctx, input.client)
 
-	pod1Config := netshoot.TestPodConfig{
+	pod1Config := netutils.TestPodConfig{
 		Name:      "pod1",
 		Namespace: namespace,
 		NodeName:  workerNode1,
 	}
-	pod2Config := netshoot.TestPodConfig{
+	pod2Config := netutils.TestPodConfig{
 		Name:      "pod2",
 		Namespace: namespace,
 		NodeName:  workerNode2,
@@ -608,15 +625,15 @@ func getPodDifferentNodeConfigs(ctx context.Context, input *systemTestInput, nam
 }
 
 // getPodSameNodeConfigs returns two pod configs for the same node
-func getPodSameNodeConfigs(ctx context.Context, input *systemTestInput, namespace string) (netshoot.TestPodConfig, netshoot.TestPodConfig) {
+func getPodSameNodeConfigs(ctx context.Context, input *systemTestInput, namespace string) (netutils.TestPodConfig, netutils.TestPodConfig) {
 	workerNode1, _ := getTwoWorkerNodeNames(ctx, input.client)
 
-	pod1Config := netshoot.TestPodConfig{
+	pod1Config := netutils.TestPodConfig{
 		Name:      "pod1",
 		Namespace: namespace,
 		NodeName:  workerNode1,
 	}
-	pod2Config := netshoot.TestPodConfig{
+	pod2Config := netutils.TestPodConfig{
 		Name:      "pod2",
 		Namespace: namespace,
 		NodeName:  workerNode1,

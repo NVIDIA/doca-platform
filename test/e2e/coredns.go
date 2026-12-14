@@ -24,7 +24,7 @@ import (
 
 	kamaji "github.com/nvidia/doca-platform/internal/clustermanager/kamaji"
 	"github.com/nvidia/doca-platform/internal/operator/inventory"
-	"github.com/nvidia/doca-platform/test/utils/netshoot"
+	"github.com/nvidia/doca-platform/test/utils/netutils"
 	kamajiv1 "github.com/nvidia/doca-platform/third_party/forked/github.com/clastix/kamaji/api/v1alpha1"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -261,7 +261,7 @@ func ValidateDPUClusterDNSResolution(ctx context.Context, input *systemTestInput
 		pod := generateDNSTestPod(podName)
 		Expect(client.IgnoreAlreadyExists(dpuClient.Create(ctx, pod))).To(Succeed())
 		DeferCleanup(func(ctx context.Context) {
-			netshoot.DeletePodBestEffort(ctx, dpuClient, pod)
+			netutils.DeletePodBestEffort(ctx, dpuClient, pod)
 		})
 		waitForDNSTestPodReady(ctx, dpuClient, podName)
 
@@ -269,7 +269,7 @@ func ValidateDPUClusterDNSResolution(ctx context.Context, input *systemTestInput
 		// it proves the host cluster CoreDNS is watching this DPU cluster and not another one.
 		// nslookup reports the server it used, which is the resolver kubelet handed the Pod.
 		Eventually(func(g Gomega) {
-			stdout, err := netshoot.ExecInPodOnce(dpuClusterRestClient[i], dpuClusterRestConfig[i],
+			stdout, err := netutils.ExecInPodOnce(dpuClusterRestClient[i], dpuClusterRestConfig[i],
 				dpfOperatorSystemNamespace, podName,
 				[]string{"nslookup", "kubernetes.default.svc.cluster.local"})
 			g.Expect(err).NotTo(HaveOccurred())
@@ -282,7 +282,7 @@ func ValidateDPUClusterDNSResolution(ctx context.Context, input *systemTestInput
 		// plugin handing it to the resolver of the host cluster node CoreDNS runs on.
 		By("Resolving a name outside the cluster domain")
 		Eventually(func(g Gomega) {
-			stdout, err := netshoot.ExecInPodOnce(dpuClusterRestClient[i], dpuClusterRestConfig[i],
+			stdout, err := netutils.ExecInPodOnce(dpuClusterRestClient[i], dpuClusterRestConfig[i],
 				dpfOperatorSystemNamespace, podName,
 				[]string{"nslookup", externalDNSName})
 			g.Expect(err).NotTo(HaveOccurred())
@@ -314,7 +314,7 @@ func generateDNSTestPod(name string) *corev1.Pod {
 			Containers: []corev1.Container{
 				{
 					Name:    "netshoot",
-					Image:   dpuImage(netshoot.Image),
+					Image:   dpuImage(netutils.NetshootImage),
 					Command: []string{"/bin/sh", "-c"},
 					Args:    []string{"tail -F /dev/null"},
 				},

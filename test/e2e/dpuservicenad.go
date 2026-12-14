@@ -26,7 +26,7 @@ import (
 	"github.com/nvidia/doca-platform/test/utils"
 	"github.com/nvidia/doca-platform/test/utils/dpuservice"
 	"github.com/nvidia/doca-platform/test/utils/metrics"
-	"github.com/nvidia/doca-platform/test/utils/netshoot"
+	"github.com/nvidia/doca-platform/test/utils/netutils"
 
 	nadutils "github.com/k8snetworkplumbingwg/network-attachment-definition-client/pkg/utils"
 	. "github.com/onsi/ginkgo/v2"
@@ -264,7 +264,7 @@ func VerifyDPUPodToPodRDMATraffic(ctx context.Context, input *systemTestInput) {
 	// We must pass pointer of a pointer here because the dpuClusterRestClient and dpuClusterRestConfig are updated in
 	// a goroutine in case they break and we need to ensure that the underlying function always picks up the up to date
 	// pointer.
-	netshoot.RunRDMATrafficTest(&dpuClusterRestClient[0], &dpuClusterRestConfig[0], input.namespace, pod1.Name, pod2.Name, podIP2)
+	netutils.RunRDMATrafficTest(&dpuClusterRestClient[0], &dpuClusterRestConfig[0], input.namespace, pod1.Name, pod2.Name, podIP2)
 }
 
 func setupDPUPodToPodRDMATrafficTest(ctx context.Context, input *systemTestInput) {

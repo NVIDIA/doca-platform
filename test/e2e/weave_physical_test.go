@@ -22,7 +22,7 @@ import (
 
 	"github.com/nvidia/doca-platform/test/e2e/cleanup"
 	"github.com/nvidia/doca-platform/test/utils/dpuservice"
-	"github.com/nvidia/doca-platform/test/utils/netshoot"
+	"github.com/nvidia/doca-platform/test/utils/netutils"
 	"github.com/nvidia/doca-platform/test/utils/remotehost"
 	"github.com/nvidia/doca-platform/test/utils/vpc"
 	"github.com/nvidia/doca-platform/test/utils/vpc/topology"
@@ -85,7 +85,7 @@ var _ = Describe("Weave Physical testcases", Labels{Domain.WeavePhysical, Domain
 			VerifyClusterPods(ctx, dpuClusterClient[0], weavePhysicalPodsToVerify)
 
 			By("Getting ready flow controller pods")
-			flowControllerPods := netshoot.GetReadyPodsMatchingLabels(ctx, dpuClusterClient[0], dpfOperatorSystemNamespace,
+			flowControllerPods := netutils.GetReadyPodsMatchingLabels(ctx, dpuClusterClient[0], dpfOperatorSystemNamespace,
 				map[string]string{weaveDPUServiceLabelKey: weaveServiceFlowController}, 2)
 
 			By("Verifying OVS is responsive on flow-controller pods")
@@ -529,7 +529,7 @@ var _ = Describe("Weave Physical testcases", Labels{Domain.WeavePhysical, Domain
 		})
 
 		It("should verify metrics across nodes under iperf load on rail0-swp0", func() {
-			verifyCrossNodeIperfMetric(fcPod1, fcPod2, metricsTrafficVNI, func() netshoot.IperfResult {
+			verifyCrossNodeIperfMetric(fcPod1, fcPod2, metricsTrafficVNI, func() netutils.IperfResult {
 				return remotehost.RunTrafficTestWithResult(remoteWorker1, remoteWorker2, remotehost.Net{
 					VRF:          swPlane.VRFName,
 					Destination:  hostIPWorker2,

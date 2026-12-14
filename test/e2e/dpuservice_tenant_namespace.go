@@ -31,7 +31,7 @@ import (
 	"github.com/nvidia/doca-platform/test/e2e/cleanup"
 	"github.com/nvidia/doca-platform/test/utils"
 	"github.com/nvidia/doca-platform/test/utils/dpuservice"
-	"github.com/nvidia/doca-platform/test/utils/netshoot"
+	"github.com/nvidia/doca-platform/test/utils/netutils"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -573,13 +573,13 @@ func verifyTenantPodTraffic(ctx context.Context, serviceNamespace, serviceID str
 	Expect(pod1.Spec.NodeName).ToNot(Equal(pod2.Spec.NodeName), "expected the two Pods to sit on different DPUs")
 
 	By(fmt.Sprintf("Pinging the HBN gateway from %s (%s)", pod1.Name, pod1IP))
-	netshoot.AssertPingSuccess(&dpuClusterRestClient[0], &dpuClusterRestConfig[0], serviceNamespace, pod1.Name, gatewayForPodIP(pod1IP))
+	netutils.AssertPingSuccess(&dpuClusterRestClient[0], &dpuClusterRestConfig[0], serviceNamespace, pod1.Name, gatewayForPodIP(pod1IP))
 
 	By(fmt.Sprintf("Pinging the HBN gateway from %s (%s)", pod2.Name, pod2IP))
-	netshoot.AssertPingSuccess(&dpuClusterRestClient[0], &dpuClusterRestConfig[0], serviceNamespace, pod2.Name, gatewayForPodIP(pod2IP))
+	netutils.AssertPingSuccess(&dpuClusterRestClient[0], &dpuClusterRestConfig[0], serviceNamespace, pod2.Name, gatewayForPodIP(pod2IP))
 
 	By(fmt.Sprintf("Running traffic test from %s (%s) to %s (%s) through HBN", pod1.Name, pod1IP, pod2.Name, pod2IP))
-	netshoot.RunTrafficTest(&dpuClusterRestClient[0], &dpuClusterRestConfig[0], serviceNamespace, pod1.Name, pod2.Name, pod2IP)
+	netutils.RunTrafficTest(&dpuClusterRestClient[0], &dpuClusterRestConfig[0], serviceNamespace, pod1.Name, pod2.Name, pod2IP)
 }
 
 // verifyInterfacesShareSingleNodeServiceInterfaces asserts every interface lands as an entry of the one

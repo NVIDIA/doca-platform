@@ -26,7 +26,7 @@ import (
 	dpuservicev1 "github.com/nvidia/doca-platform/api/dpuservice/v1alpha1"
 	"github.com/nvidia/doca-platform/test/utils"
 	"github.com/nvidia/doca-platform/test/utils/dpuservice"
-	"github.com/nvidia/doca-platform/test/utils/netshoot"
+	"github.com/nvidia/doca-platform/test/utils/netutils"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -61,15 +61,16 @@ func VerifyPlainServiceFunctionChain(ctx context.Context, input *systemTestInput
 
 	By("Creating test pods")
 	pod1Config, pod2Config := getPlainChainTestPodConfigs(ctx, input, hostNamespace, vfIndex)
-	netshoot.CreateNadsFromConfig(ctx, input.client, []*netshoot.TestPodConfig{&pod1Config, &pod2Config})
-	netshoot.CreateAndWaitForPods(ctx, input.client, []*netshoot.TestPodConfig{&pod1Config, &pod2Config})
+	configs := []*netutils.TestPodConfig{&pod1Config, &pod2Config}
+	netutils.CreateNadsFromConfig(ctx, input.client, configs)
+	netutils.CreateAndWaitForPods(ctx, input.client, configs, netutilsPodOptions(CleanupScope.It), 10*time.Minute)
 
 	By("Running traffic test between pods")
-	netshoot.RunTrafficTest(&hostClusterRESTClient, &input.restConfig, hostNamespace, pod1Config.Name, pod2Config.Name, pod2Config.IP)
+	netutils.RunTrafficTest(&hostClusterRESTClient, &input.restConfig, hostNamespace, pod1Config.Name, pod2Config.Name, pod2Config.IP)
 }
 
 const (
-	// Host VF used by the HBN chain: VF3 on BF3 (K8s netshoot pods), VF0 on BF4 (native host).
+	// Host VF used by the HBN chain: VF3 on BF3 (K8s netutils pods), VF0 on BF4 (native host).
 	bf3HBNVFIndex = 3
 	bf4HBNVFIndex = 0
 
@@ -119,10 +120,10 @@ func setupBF3HBNTraffic(ctx context.Context, input *systemTestInput, namespace s
 
 	By("Creating BF3 host traffic pods")
 	worker1, worker2 := getTwoWorkerNodeNames(ctx, input.client)
-	pods := make([]*netshoot.TestPodConfig, 0, 2)
+	pods := make([]*netutils.TestPodConfig, 0, 2)
 	for i, worker := range []string{worker1, worker2} {
 		address := hbnHost(hbnTenantNetworks[0], i)
-		pods = append(pods, &netshoot.TestPodConfig{
+		pods = append(pods, &netutils.TestPodConfig{
 			Name:      fmt.Sprintf("pod%d", i+1),
 			Namespace: namespace,
 			NodeName:  worker,
@@ -133,11 +134,11 @@ func setupBF3HBNTraffic(ctx context.Context, input *systemTestInput, namespace s
 			VFIndex:   bf3HBNVFIndex,
 		})
 	}
-	netshoot.CreateNadsFromConfig(ctx, input.client, pods)
-	netshoot.CreateAndWaitForPods(ctx, input.client, pods)
+	netutils.CreateNadsFromConfig(ctx, input.client, pods)
+	netutils.CreateAndWaitForPods(ctx, input.client, pods, netutilsPodOptions(CleanupScope.It), 10*time.Minute)
 	return func() {
 		By("Running HBN traffic between BF3 host pods")
-		netshoot.RunTrafficTest(&hostClusterRESTClient, &input.restConfig, namespace, pods[0].Name, pods[1].Name, pods[1].IP)
+		netutils.RunTrafficTest(&hostClusterRESTClient, &input.restConfig, namespace, pods[0].Name, pods[1].Name, pods[1].IP)
 	}
 }
 
@@ -215,7 +216,7 @@ func VerifyHBNUplinkStatePropagation(ctx context.Context, input *systemTestInput
 
 // getReadyHBNPod gets a ready HBN pod from the DPU cluster.
 func getReadyHBNPod(ctx context.Context, namespace string) *corev1.Pod {
-	hbnPods := netshoot.GetReadyPodsMatchingLabels(
+	hbnPods := netutils.GetReadyPodsMatchingLabels(
 		ctx, dpuClusterClient[0], namespace,
 		map[string]string{"svc.dpu.nvidia.com/service": hbnChainServiceName}, 2,
 	)
@@ -224,16 +225,16 @@ func getReadyHBNPod(ctx context.Context, namespace string) *corev1.Pod {
 
 // waitForHBNRepresentorDependency gets the uplink dependency from the ready SFC controller pod on nodeName.
 func waitForHBNRepresentorDependency(ctx context.Context, namespace, nodeName, uplink string) string {
-	readySFCControllerPods := netshoot.GetReadyPodsMatchingLabels(
+	readySFCControllerPods := netutils.GetReadyPodsMatchingLabels(
 		ctx, dpuClusterClient[0], namespace,
 		map[string]string{"name": "sfc-controller-node"}, 2,
 	)
-	sfcControllerPod := netshoot.GetPodOnNode(readySFCControllerPods, nodeName)
+	sfcControllerPod := netutils.GetPodOnNode(readySFCControllerPods, nodeName)
 	Expect(sfcControllerPod).ToNot(BeNil(), "no ready SFC controller pod found on DPU node %s", nodeName)
 
 	var hbnRepresentor string
 	Eventually(func(g Gomega) {
-		output, err := netshoot.ExecInPodOnce(dpuClusterRestClient[0], dpuClusterRestConfig[0],
+		output, err := netutils.ExecInPodOnce(dpuClusterRestClient[0], dpuClusterRestConfig[0],
 			sfcControllerPod.Namespace, sfcControllerPod.Name,
 			[]string{"ovs-vsctl", "--data=bare", "--no-heading", "--if-exists", "get", "Interface", uplink, "external_ids:dependencies"})
 		g.Expect(err).NotTo(HaveOccurred(), "failed to read dependency for uplink %s on DPU node %s: %s", uplink, nodeName, output)
@@ -253,26 +254,26 @@ func waitForHBNRepresentorDependency(ctx context.Context, namespace, nodeName, u
 // waits for it to be Ready and registers its deletion.
 func createSFCNetutilsHostPod(ctx context.Context, input *systemTestInput, podName, nodeName string) *corev1.Pod {
 	By(fmt.Sprintf("Creating netutils pod %s/%s on DPU node %s", input.namespace, podName, nodeName))
-	pod := netshoot.NewNetutilsHostPod(podName, input.namespace, nodeName, fmt.Sprintf("%s:%s", netutilsImage, tag)).
+	pod := netutils.NewHostPod(podName, input.namespace, nodeName, fmt.Sprintf("%s:%s", netutilsImage, tag)).
 		WithLabels(CleanupScope.It).
 		WithImagePullSecret(dpfPullSecretName).
 		WithSysMount().
 		WithTerminationGracePeriod(0).
 		Build()
-	pod = netshoot.CreateNetutilsHostPod(ctx, dpuClusterClient[0], pod)
+	pod = netutils.CreateHostPod(ctx, dpuClusterClient[0], pod)
 
 	DeferCleanup(func(ctx context.Context) {
-		netshoot.DeletePodBestEffort(ctx, dpuClusterClient[0], pod)
+		netutils.DeletePodBestEffort(ctx, dpuClusterClient[0], pod)
 	})
 
-	netshoot.WaitForNetutilsPodReady(ctx, dpuClusterClient[0], pod, 2*time.Minute)
+	netutils.WaitForPodReady(ctx, dpuClusterClient[0], pod, 2*time.Minute)
 	return pod
 }
 
 // setDPUUplinkState sets the state of the DPU uplink interface from a hostNetwork pod
 func setDPUUplinkState(dpuHostPod *corev1.Pod, uplink, state string) {
 	Eventually(func(g Gomega) {
-		output, err := netshoot.ExecInPodOnce(dpuClusterRestClient[0], dpuClusterRestConfig[0], dpuHostPod.Namespace, dpuHostPod.Name,
+		output, err := netutils.ExecInPodOnce(dpuClusterRestClient[0], dpuClusterRestConfig[0], dpuHostPod.Namespace, dpuHostPod.Name,
 			[]string{"ip", "link", "set", "dev", uplink, state})
 		g.Expect(err).ToNot(HaveOccurred(), "failed to set uplink %s %s from DPU host pod %s/%s: %s", uplink, state, dpuHostPod.Namespace, dpuHostPod.Name, output)
 	}).WithTimeout(3 * time.Minute).WithPolling(time.Second).Should(Succeed())
@@ -280,7 +281,7 @@ func setDPUUplinkState(dpuHostPod *corev1.Pod, uplink, state string) {
 
 // assertInterfaceOperState asserts the operstate of the given interface in the given pod
 func assertInterfaceOperState(g Gomega, pod *corev1.Pod, interfaceName, expectedState string) {
-	output, err := netshoot.ExecInPodOnce(dpuClusterRestClient[0], dpuClusterRestConfig[0], pod.Namespace, pod.Name,
+	output, err := netutils.ExecInPodOnce(dpuClusterRestClient[0], dpuClusterRestConfig[0], pod.Namespace, pod.Name,
 		[]string{"cat", fmt.Sprintf("/sys/class/net/%s/operstate", interfaceName)})
 	g.Expect(err).NotTo(HaveOccurred(), "failed to read operstate for interface %s from pod %s/%s: %s", interfaceName, pod.Namespace, pod.Name, output)
 	g.Expect(strings.TrimSpace(output)).To(Equal(expectedState), "interface %s in pod %s/%s did not transition to operstate %s", interfaceName, pod.Namespace, pod.Name, expectedState)
@@ -433,26 +434,26 @@ func testPingBetweenPods(ctx context.Context, namespace string, mtu int, cfg *mt
 	pod2Node1IP := getPodIPForInterface(Default, *pod2Node1, cfg.ipInterface)
 
 	By(fmt.Sprintf("Testing ping fails from %s (%s) to %s (%s) with MTU %d on the same node", pod1Node1.Name, pod1Node1IP, pod2Node1.Name, pod2Node1IP, mtu+1))
-	netshoot.AssertPingFailureWithMTU(&dpuClusterRestClient[0], &dpuClusterRestConfig[0], namespace, pod1Node1.Name, pod2Node1IP, mtu+1, mtu)
+	netutils.AssertPingFailureWithMTU(&dpuClusterRestClient[0], &dpuClusterRestConfig[0], namespace, pod1Node1.Name, pod2Node1IP, mtu+1, mtu)
 
 	By(fmt.Sprintf("Testing ping fails from %s (%s) to %s (%s) with MTU %d on different nodes", pod1Node1.Name, pod1Node1IP, pod1Node2.Name, pod1Node2IP, mtu+1))
-	netshoot.AssertPingFailureWithMTU(&dpuClusterRestClient[0], &dpuClusterRestConfig[0], namespace, pod1Node1.Name, pod1Node2IP, mtu+1, mtu)
+	netutils.AssertPingFailureWithMTU(&dpuClusterRestClient[0], &dpuClusterRestConfig[0], namespace, pod1Node1.Name, pod1Node2IP, mtu+1, mtu)
 
 	By(fmt.Sprintf("Testing ping from %s (%s) to %s (%s) with MTU %d on the same node", pod1Node1.Name, pod1Node1IP, pod2Node1.Name, pod2Node1IP, mtu))
-	netshoot.AssertPingSuccessWithMTU(&dpuClusterRestClient[0], &dpuClusterRestConfig[0], namespace, pod1Node1.Name, pod2Node1IP, mtu)
+	netutils.AssertPingSuccessWithMTU(&dpuClusterRestClient[0], &dpuClusterRestConfig[0], namespace, pod1Node1.Name, pod2Node1IP, mtu)
 
 	By(fmt.Sprintf("Testing ping from %s (%s) to %s (%s) with MTU %d on different nodes", pod1Node1.Name, pod1Node1IP, pod1Node2.Name, pod1Node2IP, mtu))
-	netshoot.AssertPingSuccessWithMTU(&dpuClusterRestClient[0], &dpuClusterRestConfig[0], namespace, pod1Node1.Name, pod1Node2IP, mtu)
+	netutils.AssertPingSuccessWithMTU(&dpuClusterRestClient[0], &dpuClusterRestConfig[0], namespace, pod1Node1.Name, pod1Node2IP, mtu)
 
 	By(fmt.Sprintf("Testing ping from %s (%s) to %s (%s) with MTU %d on different nodes", pod1Node2.Name, pod1Node2IP, pod1Node1.Name, pod1Node1IP, mtu))
-	netshoot.AssertPingSuccessWithMTU(&dpuClusterRestClient[0], &dpuClusterRestConfig[0], namespace, pod1Node2.Name, pod1Node1IP, mtu)
+	netutils.AssertPingSuccessWithMTU(&dpuClusterRestClient[0], &dpuClusterRestConfig[0], namespace, pod1Node2.Name, pod1Node1IP, mtu)
 
 }
 
-func getPlainChainTestPodConfigs(ctx context.Context, input *systemTestInput, namespace string, vfIndex int) (netshoot.TestPodConfig, netshoot.TestPodConfig) {
+func getPlainChainTestPodConfigs(ctx context.Context, input *systemTestInput, namespace string, vfIndex int) (netutils.TestPodConfig, netutils.TestPodConfig) {
 	workerNode1, workerNode2 := getTwoWorkerNodeNames(ctx, input.client)
 
-	pod1Config := netshoot.TestPodConfig{
+	pod1Config := netutils.TestPodConfig{
 		Name:      "pod1",
 		Namespace: namespace,
 		IP:        "10.1.121.1",
@@ -460,7 +461,7 @@ func getPlainChainTestPodConfigs(ctx context.Context, input *systemTestInput, na
 		VFIndex:   vfIndex,
 		CIDR:      "24",
 	}
-	pod2Config := netshoot.TestPodConfig{
+	pod2Config := netutils.TestPodConfig{
 		Name:      "pod2",
 		Namespace: namespace,
 		IP:        "10.1.121.2",
@@ -495,11 +496,11 @@ func setupPlainChainTest(ctx context.Context, input *systemTestInput, vfIndex in
 	createAndWaitForInterfaces(ctx, input.client, input.dpuServiceInterfaceTemplate, interfaceConfigs)
 
 	By("Create plain DPU service chain")
-	dpuServiceChain := utils.GenerateDPUObj("netshoot-to-p0", input.namespace, input.dpuServiceChainTemplate.DeepCopy())
+	dpuServiceChain := utils.GenerateDPUObj("netutils-to-p0", input.namespace, input.dpuServiceChainTemplate.DeepCopy())
 	Expect(input.client.Create(ctx, dpuServiceChain)).To(Succeed())
 
 	By("Verify underlying DPU objects are ready")
-	dpuservice.VerifyUnderlyingDPUObjectsReady(ctx, dpuClusterClient[0], input.namespace, interfaceConfigs, []string{"netshoot-to-p0"})
+	dpuservice.VerifyUnderlyingDPUObjectsReady(ctx, dpuClusterClient[0], input.namespace, interfaceConfigs, []string{"netutils-to-p0"})
 }
 
 // setupHBNOnlyTest creates a test environment for a HBN only service function chain
@@ -778,10 +779,10 @@ func setupMTUServiceFunctionChain(ctx context.Context, input *systemTestInput, m
 	dpuServiceNAD.Spec.ServiceMTU = mtu
 	Expect(input.client.Create(ctx, dpuServiceNAD)).To(Succeed())
 
-	By("Create netshoot DPU services")
+	By("Create netutils DPU services")
 	for _, serviceID := range []string{cfg.service1ID, cfg.service2ID} {
 		dpuService := utils.GenerateDPUObj(serviceID, input.namespace, input.dpuService.DeepCopy())
-		configureNetshootDPUService(dpuService, serviceID)
+		configureNetutilsDPUService(dpuService, serviceID)
 		Expect(input.client.Create(ctx, dpuService)).To(Succeed())
 	}
 
@@ -833,8 +834,8 @@ func setupMTUServiceFunctionChain(ctx context.Context, input *systemTestInput, m
 	dpuservice.VerifyUnderlyingDPUObjectsReady(ctx, dpuClusterClient[0], input.namespace, interfaceConfigs, []string{cfg.chainName})
 }
 
-// configureNetshootDPUService configures a DPUService for netshoot using the dummydpuservice chart
-func configureNetshootDPUService(dpuService *dpuservicev1.DPUService, serviceID string) {
+// configureNetutilsDPUService configures a DPUService for netutils using the dummydpuservice chart
+func configureNetutilsDPUService(dpuService *dpuservicev1.DPUService, serviceID string) {
 	dpuService.Spec.ServiceID = &serviceID
 
 	dpuService.Spec.Interfaces = []string{fmt.Sprintf("%s-%s", "p0-sf", serviceID)}
