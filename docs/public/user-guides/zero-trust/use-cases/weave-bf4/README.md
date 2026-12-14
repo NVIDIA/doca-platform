@@ -161,6 +161,8 @@ export NIC_DEVICE_COUNT=2
 ## The values below describe the IPv4 scheme of this guide, see ipv6-deployment.md for the IPv6 scheme.
 ## OVERLAY_NETWORK_PREFIX_LENGTH is the CIDR prefix length of each virtual network subnet
 export OVERLAY_NETWORK_PREFIX_LENGTH=12
+## SITE_ID_BIT_LENGTH is the number of address bits identifying the site
+export SITE_ID_BIT_LENGTH=0
 ## SOFTWARE_PLANE_ID_BIT_LENGTH is the number of address bits identifying the software plane
 export SOFTWARE_PLANE_ID_BIT_LENGTH=1
 ## RAIL_ID_BIT_LENGTH is the number of address bits identifying the rail within a software plane
@@ -905,6 +907,7 @@ spec:
           underlayConfigMapData:
             nicIDType: mac
             overlayNetworkPrefixLength: $OVERLAY_NETWORK_PREFIX_LENGTH
+            siteIDBitLength: $SITE_ID_BIT_LENGTH
             softwarePlaneIDBitLength: $SOFTWARE_PLANE_ID_BIT_LENGTH
             railIDBitLength: $RAIL_ID_BIT_LENGTH
             interfaces:

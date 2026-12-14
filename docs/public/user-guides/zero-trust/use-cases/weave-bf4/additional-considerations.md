@@ -25,6 +25,7 @@ Depending on the number of East/West (E/W) NICs, hardware planes, rails and on t
 * `spec.serviceConfiguration.helmChart.values.weaveFlowController.underlayConfigMapData` must include:
   * `nicIDType`: The identifier scheme used for the NIC (`nicId`) in virtual network attachments. Only `mac` is supported.
   * `overlayNetworkPrefixLength`: The CIDR prefix length for each virtual network subnet (`subnetIpv4` / `subnetIpv6`; for example `12` for `/12`). Must match your underlying fabric IP scheme.
+  * `siteIDBitLength`: The number of address bits reserved for identifying the site (default 0).
   * `softwarePlaneIDBitLength`: The number of address bits reserved for identifying the software plane (default 0).
   * `railIDBitLength`: The number of address bits reserved for identifying the rail within a software plane (default 0).
 * The number of interface entries in `underlayConfigMapData.interfaces`

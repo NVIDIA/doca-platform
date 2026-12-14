@@ -40,7 +40,14 @@ The family is discovered rather than configured. `UNDERLAY_IP_FAMILY` on `weave-
 | Host overlay address | leased by `weave-dhcp-agent`, reported in `status.hostIpv4` | depends on `ipv6AssignmentMode`, see below |
 | Host overlay routes | DHCP option 121 | on-link prefix (PIO) and default gateway, both from the RA |
 
-`overlayNetworkPrefixLength`, `softwarePlaneIDBitLength` and `railIDBitLength` describe the same address layout in both families. Their values differ because the address widths do.
+`overlayNetworkPrefixLength`, `siteIDBitLength`, `softwarePlaneIDBitLength` and `railIDBitLength` describe the same address layout in both families, in that order from the most significant bit. Their values differ because the address widths do.
+
+On IPv4, `weave-dhcp-agent` advertises two routes to each host:
+
+* The cross-rail route, covering one software plane of a site across all rails. Its prefix length is `overlayNetworkPrefixLength + siteIDBitLength + softwarePlaneIDBitLength`.
+* The same-rail route, covering a single rail of that site's software plane. Its prefix length is `overlayNetworkPrefixLength + siteIDBitLength + softwarePlaneIDBitLength + railIDBitLength`.
+
+The sum of all four lengths must not exceed 32 on an IPv4 underlay and 64 on an IPv6 underlay.
 
 On IPv6, `underlayConfigMapData.ipv6AssignmentMode` decides how the host netdevs get their overlay address. It defaults to `slaac` when unset and has no effect on an IPv4 deployment.
 

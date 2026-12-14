@@ -15,46 +15,35 @@ the default slaac.
 
 ## Fabric addressing
 
-This example uses a dual-plane Spectrum-X RA 2.1.5 IPv6 fabric with one `/64` per NIC. It replaces the IPv4 scheme in
+This example uses a dual-plane Spectrum-X RA 3.1 IPv6 fabric with one `/64` per NIC. It replaces the IPv4 scheme in
 [Hardware and fabric Prerequisites](README.md#hardware-and-fabric-prerequisites):
 
 ```text
-fd02:00[plane-id]:[rail-id][pod-id]:[su-id][host-id]::[p2p]/64
+fd02:000[site-id]:[nic-id][rail-id][pod-id]:[su-id][host-id]::[p2p]/64
 ```
 
-Each bracketed field is one byte, written in hex:
+Each field is written in hex:
 
-| Field | This example |
-|-------|--------------|
-| `[plane-id]` | `00` and `01`, one per software plane |
-| `[rail-id]` | `00`, a single rail |
-| `[pod-id]` | `00`, two-tier |
-| `[su-id]` | `01` |
-| `[host-id]` | `14` and `15`, one per DPU |
-| `[p2p]` | `01` on the DPU, `02` on the leaf downlink port |
+| Field | Bits | This example |
+|-------|------|--------------|
+| `[site-id]` | 4 | `0`, a single site |
+| `[nic-id]` | 4 | `0` and `1`, one per software plane |
+| `[rail-id]` | 4 | `0`, a single rail |
+| `[pod-id]` | 8 | `00`, two-tier |
+| `[su-id]` | 8 | `01` |
+| `[host-id]` | 8 | `14` and `15`, one per DPU |
+| `[p2p]` | 8 | `01` on the DPU, `02` on the leaf downlink port |
 
-`[plane-id]` is the software plane, so `fd02:0:...` is software plane 0 and `fd02:1:...` is software plane 1.
+`[nic-id]` identifies the software plane, so `fd02:0:0xxx:...` is software plane 0 and `fd02:0:1xxx:...` is software
+plane 1.
 
-That gives the following prefixes:
-
-* overall network: `fd02::/24`
-* software plane 0: `fd02:0::/32`
-* software plane 1: `fd02:1::/32`
-* rail networks:
-  * rail 0 on software plane 0: `fd02:0:0::/40`
-  * rail 0 on software plane 1: `fd02:1:0::/40`
+`overlayNetworkPrefixLength` is the fixed `fd02:000` part (28 bits), and `siteIDBitLength`,
+`softwarePlaneIDBitLength` and `railIDBitLength` are the widths of `[site-id]`, `[nic-id]` and `[rail-id]`. Weave only
+requires that the four add up to at most 64 bits.
 
 > [!NOTE]
 > These addresses are an example only, the same caveat the IPv4 guide carries. IPv6 fabrics differ in their prefix
-> layout and in how many bits they give the plane and rail IDs, so adjust the values here to your own fabric.
-
-Those three prefix lengths are what the flow controller encodes in `underlayConfigMapData`:
-
-| Field | IPv4 | IPv6 | IPv6 boundary |
-|-------|------|------|---------------|
-| `overlayNetworkPrefixLength` | 12 | 24 | the fixed `fd02:00` part of the layout |
-| `softwarePlaneIDBitLength` | 1 | 8 | `[plane-id]`, taking the prefix to `/32` |
-| `railIDBitLength` | 3 | 8 | `[rail-id]`, taking the prefix to `/40` |
+> layout and in how many bits they give the site, NIC and rail IDs, so adjust the values here to your own fabric.
 
 ## Environment variables
 
@@ -63,20 +52,21 @@ Set these in `manifests/00-env-vars/envvars.env` in place of the IPv4 values, th
 
 ```sh
 ## Underlay address plan
-export OVERLAY_NETWORK_PREFIX_LENGTH=24
-export SOFTWARE_PLANE_ID_BIT_LENGTH=8
-export RAIL_ID_BIT_LENGTH=8
+export OVERLAY_NETWORK_PREFIX_LENGTH=28
+export SITE_ID_BIT_LENGTH=4
+export SOFTWARE_PLANE_ID_BIT_LENGTH=4
+export RAIL_ID_BIT_LENGTH=4
 
-## DPU 1, su-id 01 host-id 14
+## DPU 1, site 0 su-id 01 host-id 14
 ## Example: fd02:0:0:114::1/64
 export DPU1_RAIL0_SWP0_IP=
-## Example: fd02:1:0:114::1/64
+## Example: fd02:0:1000:114::1/64
 export DPU1_RAIL0_SWP1_IP=
 
-## DPU 2, su-id 01 host-id 15
+## DPU 2, site 0 su-id 01 host-id 15
 ## Example: fd02:0:0:115::1/64
 export DPU2_RAIL0_SWP0_IP=
-## Example: fd02:1:0:115::1/64
+## Example: fd02:0:1000:115::1/64
 export DPU2_RAIL0_SWP1_IP=
 ```
 
@@ -124,7 +114,7 @@ network:
 
     brcx-r0swp1:
       addresses:
-        - fd02:1:0:114::1/64
+        - fd02:0:1000:114::1/64
 ```
 
 ## Configure network isolation for E/W NICs and send traffic
@@ -135,7 +125,7 @@ PF names, representor names and flow-controller pod lookup are unchanged, only t
 
 ```shell
 # virtual network configuration
-VNET_OVERLAY_SUBNET=f001::/24
+VNET_OVERLAY_SUBNET=f001::/28
 VNET_VNI=100
 ```
 

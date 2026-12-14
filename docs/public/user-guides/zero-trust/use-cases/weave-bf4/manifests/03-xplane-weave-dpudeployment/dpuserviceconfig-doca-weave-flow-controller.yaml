@@ -16,6 +16,7 @@ spec:
           underlayConfigMapData:
             nicIDType: mac
             overlayNetworkPrefixLength: $OVERLAY_NETWORK_PREFIX_LENGTH
+            siteIDBitLength: $SITE_ID_BIT_LENGTH
             softwarePlaneIDBitLength: $SOFTWARE_PLANE_ID_BIT_LENGTH
             railIDBitLength: $RAIL_ID_BIT_LENGTH
             interfaces:
