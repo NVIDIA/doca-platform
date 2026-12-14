@@ -416,7 +416,8 @@ var _ = DescribeTable("DPUDevice protected deletion", func(spiffe bool) {
 		device.Finalizers = append(device.Finalizers, provisioningv1.SPIFFEDeregistrationFinalizer)
 		objects = append(objects, &spirev1alpha1.ClusterStaticEntry{ObjectMeta: metav1.ObjectMeta{Name: testCSEName}})
 	}
-	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build()
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).
+		WithStatusSubresource(&provisioningv1.DPUDevice{}).Build()
 	r := &DPUDeviceReconciler{Client: cl, RedfishClients: rfclient.NewProvider(cl)}
 	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(device)}
 	Expect(cl.Delete(ctx, device)).To(Succeed())

@@ -435,11 +435,14 @@ func TestRequireBMCIP(t *testing.T) {
 	if !stop || err == nil || !strings.Contains(err.Error(), "BMCIP for DPUDevice dpu-1 is required but not set") {
 		t.Fatalf("device without a BMC IP: stop=%v err=%v", stop, err)
 	}
-	if got := conditionStatus(device, string(provisioningv1.ConditionDpuDeviceError)); got != metav1.ConditionTrue {
-		t.Fatalf("Error = %q, want True", got)
+	// The failure is reported on Ready only; there is no separate Error condition.
+	if cond := conditions.Get(device, legacyErrorCondition); cond != nil {
+		t.Fatalf("Error = %q, want no condition", cond.Status)
 	}
-	if got := conditionStatus(device, string(provisioningv1.ConditionDpuDeviceReady)); got != metav1.ConditionFalse {
-		t.Fatalf("Ready = %q, want False", got)
+	ready := conditions.Get(device, provisioningv1.ConditionDpuDeviceReady)
+	if ready == nil || ready.Status != metav1.ConditionFalse || ready.Reason != string(conditions.ReasonError) ||
+		!strings.Contains(ready.Message, "is required but not set") {
+		t.Fatalf("Ready = %+v, want False/Error with the missing BMC IP message", ready)
 	}
 }
 

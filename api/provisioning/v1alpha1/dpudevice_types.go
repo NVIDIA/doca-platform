@@ -18,6 +18,7 @@ package v1alpha1
 
 import (
 	"net"
+	"slices"
 	"strconv"
 
 	"github.com/nvidia/doca-platform/pkg/conditions"
@@ -94,8 +95,6 @@ const (
 	// ConditionDpuDeviceInitialized indicates that the DPU interface has
 	// been initialized
 	ConditionDpuDeviceInitialized conditions.ConditionType = "Initialized"
-	// ConditionDpuDeviceError indicates that the DPUDevice has an error
-	ConditionDpuDeviceError conditions.ConditionType = "Error"
 	// ConditionDpuDeviceReady indicates that the DPUDevice is ready
 	ConditionDpuDeviceReady conditions.ConditionType = "Ready"
 	// ConditionBMCCredentialsReady reports the health of BMC
@@ -238,19 +237,25 @@ func GetBMCFactoryResetPolicy(policy BMCFactoryResetPolicy) BMCFactoryResetPolic
 }
 
 var (
-	// DPUDeviceConditions are conditions that can be set on a DPUDevice object.
+	// DPUDeviceConditions are seeded on every DPUDevice by its controller.
 	DPUDeviceConditions = []conditions.ConditionType{
+		ConditionDpuDeviceReady,
+	}
+
+	// DPUDeviceOwnedConditions are all conditions the DPUDevice controller is
+	// authoritative for. The step conditions are owned but not seeded: each
+	// is written by the step that evaluates it, and the steps that run
+	// differ by install interface.
+	DPUDeviceOwnedConditions = append(slices.Clone(DPUDeviceConditions),
 		ConditionDpuDeviceDiscovered,
 		ConditionDpuDeviceBMCFactoryResetReady,
 		ConditionDpuDeviceNodeAttached,
 		ConditionDpuDeviceInitialized,
-		ConditionDpuDeviceError,
-		ConditionDpuDeviceReady,
 		ConditionBMCCredentialsReady,
 		ConditionSPIFFEEntryReady,
 		ConditionDpuDeviceBMCServerCertificateReady,
 		ConditionDpuDeviceCATrustBundleReady,
-	}
+	)
 )
 
 // DPUDeviceSpec defines the content of DPUDevice

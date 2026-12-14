@@ -177,7 +177,6 @@ func (r *DPUDeviceReconciler) requireBMCIP(_ context.Context, dpuDevice *provisi
 	}
 
 	err := fmt.Errorf("BMCIP for DPUDevice %s is required but not set", dpuDevice.Name)
-	conditions.AddTrue(dpuDevice, provisioningv1.ConditionDpuDeviceError)
 	conditions.AddFalse(dpuDevice, provisioningv1.ConditionDpuDeviceReady,
 		conditions.ReasonError,
 		conditions.ConditionMessage(err.Error()))

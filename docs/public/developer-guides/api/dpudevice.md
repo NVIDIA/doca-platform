@@ -53,7 +53,6 @@ The DPUDevice resource uses several condition types to track its state:
 - **BMCFactoryResetReady**: Indicates that the [BMC factory reset](../../advanced-configuration/bmc-factory-reset.md) step of initialization has finished, either because the BMC was reset or because no reset applies (the policy is `Never`, or the install interface is not Redfish)
 - **DpuDeviceNodeAttached**: Indicates that the DPU is attached to a node
 - **DpuDeviceInitialized**: Indicates that the DPU interface has been initialized
-- **DpuDeviceError**: Indicates that the DPUDevice has an error
 - **DpuDeviceReady**: Indicates that the DPUDevice is ready for use
 
 ## Example Usage
@@ -162,10 +161,10 @@ Monitor the following conditions for device health:
 
 ```bash
 # Check if device is ready
-kubectl get dpudevice MT25066004C7 -n dpf-operator-system -o jsonpath='{.status.conditions[?(@.type=="DpuDeviceReady")].status}'
+kubectl get dpudevice MT25066004C7 -n dpf-operator-system -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}'
 
-# Check for errors
-kubectl get dpudevice MT25066004C7 -n dpf-operator-system -o jsonpath='{.status.conditions[?(@.type=="DpuDeviceError")]}'
+# Check why a device is not ready
+kubectl get dpudevice MT25066004C7 -n dpf-operator-system -o jsonpath='{.status.conditions[?(@.type=="Ready")].reason}{": "}{.status.conditions[?(@.type=="Ready")].message}'
 ```
 
 ## Related Resources

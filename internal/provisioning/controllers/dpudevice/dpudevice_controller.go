@@ -75,6 +75,10 @@ const (
 	maxDPUNodeNameLength    = 48
 	labelValueTrue          = "true"
 
+	// legacyErrorCondition is the condition type earlier releases set on a DPUDevice that had no
+	// BMC IP. The failure is reported on the Ready condition instead.
+	legacyErrorCondition = "Error"
+
 	// dpuByDPUDeviceNameField indexes DPUs by spec.dpuDeviceName so the SPIFFE entry reconciler
 	// can look up the owning DPU for a DPUDevice without listing every DPU in the namespace.
 	dpuByDPUDeviceNameField = "spec.dpuDeviceName"
@@ -197,6 +201,18 @@ func (r *DPUDeviceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	if !dpuDevice.DeletionTimestamp.IsZero() {
 		// The deletion ends the rollout and is the root of its own trace.
 		tracing.ObserveRollout(ctx, DPUDeviceControllerName, dpuDevice, false)
+
+		// A deleting DPUDevice is not Ready. It is reported before the cleanup, which can wait for
+		// the DPU to release the device.
+		patcher := patch.NewSerialPatcher(dpuDevice, r.Client)
+		conditions.AddFalse(dpuDevice, provisioningv1.ConditionDpuDeviceReady,
+			conditions.ReasonAwaitingDeletion, "DPUDevice is being deleted")
+		if err := patcher.Patch(ctx, dpuDevice,
+			patch.WithFieldOwner(DPUDeviceControllerName),
+			patch.WithOwnedConditions{Conditions: conditions.TypesAsStrings(provisioningv1.DPUDeviceConditions)},
+		); err != nil {
+			return ctrl.Result{}, fmt.Errorf("failed to report the deletion on the Ready condition: %w", err)
+		}
 		return r.reconcileDelete(ctx, dpuDevice)
 	}
 
@@ -303,11 +319,15 @@ func (r *DPUDeviceReconciler) reconcile(ctx context.Context, dpuDevice *provisio
 		if err := patcher.Patch(ctx, dpuDevice,
 			patch.WithFieldOwner(DPUDeviceControllerName),
 			patch.WithStatusObservedGeneration{},
-			patch.WithOwnedConditions{Conditions: conditions.TypesAsStrings(provisioningv1.DPUDeviceConditions)},
+			patch.WithOwnedConditions{Conditions: conditions.TypesAsStrings(provisioningv1.DPUDeviceOwnedConditions)},
 		); err != nil {
 			log.Error(err, "Failed to patch DPUDevice")
 		}
 	}()
+
+	conditions.EnsureConditions(dpuDevice, provisioningv1.DPUDeviceConditions)
+	// Drop the entry an upgrade leaves behind, so it cannot read True beside a True Ready.
+	meta.RemoveStatusCondition(&dpuDevice.Status.Conditions, legacyErrorCondition)
 
 	state := &reconcileState{}
 	if result, stopped, err := runReconcileSteps(ctx, dpuDevice, state, r.reconcileSteps()); stopped {
