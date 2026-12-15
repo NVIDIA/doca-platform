@@ -186,6 +186,11 @@ linters:
         # BFBRegistry is deprecated in favor of RegistryConfiguration but still supported until configs migrate.
         text: "SA1019: .*\\.BFBRegistry is deprecated"
       - linters:
+          - staticcheck
+        # DPUFlavorSpec.EWNicConfigurations and SpectrumXOptimized are deprecated in favor of NicConfigurations and DMSBlueprint
+        # but remain supported for backward compatibility and migration tests.
+        text: "SA1019: .*(EWNicConfigurations|SpectrumXOptimized(Spec)?) is deprecated"
+      - linters:
           - lll
         path-except: '^api/'
       - linters:

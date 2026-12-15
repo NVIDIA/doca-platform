@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	cutil "github.com/nvidia/doca-platform/internal/provisioning/controllers/util"
@@ -127,6 +128,12 @@ func validateDPUFlavorSpec(flavor *provisioningv1.DPUFlavor) error {
 	if err := validateSRIOVFunctions(flavor); err != nil {
 		return apierrors.NewBadRequest(err.Error())
 	}
+	if err := validateDMSBlueprint(flavor); err != nil {
+		return apierrors.NewBadRequest(fmt.Sprintf("dmsBlueprint is misconfigured: %s", err.Error()))
+	}
+	if err := validateNicConfigParams(flavor); err != nil {
+		return apierrors.NewBadRequest(fmt.Sprintf("nicConfigurations is misconfigured: %s", err.Error()))
+	}
 	return nil
 }
 
@@ -152,6 +159,9 @@ func validateImmutableDPUFlavorFields(oldFlavor, newFlavor *provisioningv1.DPUFl
 	}
 	if !equality.Semantic.DeepEqual(oldSpec.ScalableFunctions, newSpec.ScalableFunctions) {
 		return errors.New("scalableFunctions is immutable")
+	}
+	if !oldSpec.DMSBlueprint.IsZero() && !equality.Semantic.DeepEqual(oldSpec.DMSBlueprint, newSpec.DMSBlueprint) {
+		return errors.New("dmsBlueprint is immutable once set")
 	}
 	return nil
 }
@@ -189,7 +199,61 @@ func deprecationWarnings(flavor *provisioningv1.DPUFlavor) admission.Warnings {
 	if _, ok := flavor.Annotations[cutil.TrustedSFCount]; ok {
 		warnings = append(warnings, fmt.Sprintf("annotation %q is deprecated and will be ignored in a future release in v27.x: declare a spec.scalableFunctions group with options.trusted: true and poolName: bf_sf_trusted instead", cutil.TrustedSFCount))
 	}
+	if len(flavor.Spec.EWNicConfigurations) > 0 {
+		warnings = append(warnings, `spec.ewNicConfigurations is deprecated: use spec.nicConfigurations with selector.role="ew" instead`)
+		for _, cfg := range flavor.Spec.EWNicConfigurations {
+			if cfg.SpectrumXOptimized != nil {
+				warnings = append(warnings, "spec.ewNicConfigurations[].spectrumXOptimized is deprecated: use top-level spec.dmsBlueprint instead")
+				break
+			}
+		}
+	}
 	return warnings
+}
+
+// validateDMSBlueprint rejects blank blueprint references, blank profiles or
+// platformTypes, and reserved deployment_mode parameters on spec.dmsBlueprint.
+func validateDMSBlueprint(flavor *provisioningv1.DPUFlavor) error {
+	bp := flavor.Spec.DMSBlueprint
+	if bp.IsZero() {
+		return nil
+	}
+	if strings.TrimSpace(bp.BlueprintRef.Name) == "" {
+		return errors.New("blueprintRef.name must not be blank")
+	}
+	if bp.BlueprintRef.Key != "" && strings.TrimSpace(bp.BlueprintRef.Key) == "" {
+		return errors.New("blueprintRef.key must not be blank")
+	}
+	if strings.TrimSpace(bp.Profile) == "" {
+		return errors.New("profile must not be blank")
+	}
+	if bp.PlatformType != "" && strings.TrimSpace(bp.PlatformType) == "" {
+		return errors.New("platformType must not be blank")
+	}
+	if _, exists := bp.Parameters["deployment_mode"]; exists {
+		return errors.New("parameters must not contain deployment_mode (set automatically by dpu-agent)")
+	}
+	return nil
+}
+
+// validateNicConfigParams rejects blank rawNvConfig parameter names on both
+// spec.nicConfigurations and deprecated spec.ewNicConfigurations.
+func validateNicConfigParams(flavor *provisioningv1.DPUFlavor) error {
+	for i, cfg := range flavor.Spec.NicConfigurations {
+		for j, p := range cfg.RawNvConfig {
+			if strings.TrimSpace(p.Name) == "" {
+				return fmt.Errorf("nicConfigurations[%d].rawNvConfig[%d].name must not be blank", i, j)
+			}
+		}
+	}
+	for i, cfg := range flavor.Spec.EWNicConfigurations {
+		for j, p := range cfg.RawNvConfig {
+			if strings.TrimSpace(p.Name) == "" {
+				return fmt.Errorf("ewNicConfigurations[%d].rawNvConfig[%d].name must not be blank", i, j)
+			}
+		}
+	}
+	return nil
 }
 
 // ValidateDelete implements webhook.Validator so a webhook will be registered for the type

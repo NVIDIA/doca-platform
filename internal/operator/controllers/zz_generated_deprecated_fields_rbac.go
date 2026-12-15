@@ -24,5 +24,5 @@ package controller
 // pkg/deprecation.KnownDeprecations, so they can never drift out of sync, and are deliberately
 // independent of any other controller's RBAC markers.
 // +kubebuilder:rbac:groups=operator.dpu.nvidia.com,resources=dpfoperatorconfigs,verbs=list;get
-// +kubebuilder:rbac:groups=provisioning.dpu.nvidia.com,resources=dpudevices;dpunodes;dpus;dpusets,verbs=list;get
+// +kubebuilder:rbac:groups=provisioning.dpu.nvidia.com,resources=dpudevices;dpuflavors;dpunodes;dpus;dpusets,verbs=list;get
 // +kubebuilder:rbac:groups=svc.dpu.nvidia.com,resources=dpudeployments;dpuservicechains;dpuserviceinterfaces;dpuserviceipams,verbs=list;get

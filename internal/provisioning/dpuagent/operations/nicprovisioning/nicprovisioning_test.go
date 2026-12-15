@@ -1190,39 +1190,81 @@ func TestBuildEWNicConfigurationTemplate(t *testing.T) {
 	t.Run("maps linkType-based flavor nic config fields to NCO config template", func(t *testing.T) {
 		cfg := &provisioningv1.NicConfiguration{
 			NumVfs:   1,
-			LinkType: nicconfigurationv1alpha1.LinkTypeEnum("Ethernet"),
+			LinkType: provisioningv1.LinkTypeEthernet,
 			Force:    true,
-			RawNvConfig: []nicconfigurationv1alpha1.NvConfigParam{
-				{Name: "A", Value: "1"},
+			RawNvConfig: []provisioningv1.NvConfigParam{
+				{
+					Name:  "A",
+					Value: "1",
+				},
 			},
 		}
 
 		template := buildEWNicConfigurationTemplate(cfg)
 		require.NotNil(t, template)
 		assert.Equal(t, cfg.NumVfs, template.NumVfs)
-		assert.Equal(t, cfg.LinkType, template.LinkType)
-		assert.Equal(t, cfg.RawNvConfig, template.RawNvConfig)
+		assert.Equal(t, nicconfigurationv1alpha1.LinkTypeEnum("Ethernet"), template.LinkType)
+		assert.Equal(t, []nicconfigurationv1alpha1.NvConfigParam{
+			{
+				Name:  "A",
+				Value: "1",
+			},
+		}, template.RawNvConfig)
 		assert.Nil(t, template.NetworkBay)
 	})
 
 	t.Run("maps networkBay-based flavor nic config fields to NCO config template", func(t *testing.T) {
 		cfg := &provisioningv1.NicConfiguration{
 			NumVfs: 1,
-			NetworkBay: &nicconfigurationv1alpha1.NetworkBaySpec{
+			NetworkBay: &provisioningv1.NetworkBaySpec{
 				Conf: "nb-template",
 			},
 			Force: true,
-			RawNvConfig: []nicconfigurationv1alpha1.NvConfigParam{
-				{Name: "A", Value: "1"},
+			RawNvConfig: []provisioningv1.NvConfigParam{
+				{
+					Name:  "A",
+					Value: "1",
+				},
 			},
 		}
 
 		template := buildEWNicConfigurationTemplate(cfg)
 		require.NotNil(t, template)
 		assert.Equal(t, cfg.NumVfs, template.NumVfs)
-		assert.Equal(t, cfg.NetworkBay, template.NetworkBay)
-		assert.Equal(t, cfg.RawNvConfig, template.RawNvConfig)
+		assert.Equal(t, &nicconfigurationv1alpha1.NetworkBaySpec{
+			Conf: "nb-template",
+		}, template.NetworkBay)
+		assert.Equal(t, []nicconfigurationv1alpha1.NvConfigParam{
+			{
+				Name:  "A",
+				Value: "1",
+			},
+		}, template.RawNvConfig)
 		assert.Empty(t, template.LinkType)
+	})
+
+	t.Run("maps spectrumXOptimized fields to NCO config template", func(t *testing.T) {
+		cfg := &provisioningv1.NicConfiguration{
+			NumVfs:   1,
+			LinkType: provisioningv1.LinkTypeEthernet,
+			SpectrumXOptimized: &provisioningv1.SpectrumXOptimizedSpec{
+				Enabled:        true,
+				Version:        "RA2.2",
+				Overlay:        "l3",
+				MultiplaneMode: "hwplb",
+				NumberOfPlanes: 2,
+			},
+		}
+
+		template := buildEWNicConfigurationTemplate(cfg)
+		require.NotNil(t, template)
+		assert.Equal(t, &nicconfigurationv1alpha1.SpectrumXOptimizedSpec{
+			Enabled:        true,
+			Version:        "RA2.2",
+			Overlay:        "l3",
+			MultiplaneMode: "hwplb",
+			NumberOfPlanes: 2,
+		}, template.SpectrumXOptimized)
 	})
 }
 
@@ -1237,7 +1279,9 @@ func TestWarnUnrecognizedNetworkBayTargets(t *testing.T) {
 
 	t.Run("does nothing when all devices are recognized as network bay", func(t *testing.T) {
 		cfg := &provisioningv1.NicConfiguration{
-			NetworkBay: &nicconfigurationv1alpha1.NetworkBaySpec{Conf: "nb-template"},
+			NetworkBay: &provisioningv1.NetworkBaySpec{
+				Conf: "nb-template",
+			},
 		}
 		devices := []nicconfigurationv1alpha1.NicDevice{
 			{
@@ -1256,7 +1300,9 @@ func TestWarnUnrecognizedNetworkBayTargets(t *testing.T) {
 
 	t.Run("logs warning and does not error when a target device is not recognized as network bay", func(t *testing.T) {
 		cfg := &provisioningv1.NicConfiguration{
-			NetworkBay: &nicconfigurationv1alpha1.NetworkBaySpec{Conf: "nb-template"},
+			NetworkBay: &provisioningv1.NetworkBaySpec{
+				Conf: "nb-template",
+			},
 		}
 		devices := []nicconfigurationv1alpha1.NicDevice{
 			{

@@ -829,18 +829,42 @@ func (n *NICProvisioning) configureRestrictedMode(_ context.Context, _ *operatio
 	return nil
 }
 
+// buildEWNicConfigurationTemplate converts a DPF NicConfiguration into an NCO
+// ConfigurationTemplateSpec for the legacy NCO configuration manager.
+// TODO: remove this adapter once nicprovisioning migrates from NCO to dms-lib.
 func buildEWNicConfigurationTemplate(cfg *provisioningv1.NicConfiguration) *nicconfigurationv1alpha1.ConfigurationTemplateSpec {
 	if cfg == nil {
 		return nil
 	}
 	rawNvConfig := make([]nicconfigurationv1alpha1.NvConfigParam, 0, len(cfg.RawNvConfig))
-	rawNvConfig = append(rawNvConfig, cfg.RawNvConfig...)
+	for _, p := range cfg.RawNvConfig {
+		rawNvConfig = append(rawNvConfig, nicconfigurationv1alpha1.NvConfigParam{
+			Name:  p.Name,
+			Value: p.Value,
+		})
+	}
+	var spx *nicconfigurationv1alpha1.SpectrumXOptimizedSpec
+	if cfg.SpectrumXOptimized != nil {
+		spx = &nicconfigurationv1alpha1.SpectrumXOptimizedSpec{
+			Enabled:        cfg.SpectrumXOptimized.Enabled,
+			Version:        cfg.SpectrumXOptimized.Version,
+			Overlay:        cfg.SpectrumXOptimized.Overlay,
+			MultiplaneMode: cfg.SpectrumXOptimized.MultiplaneMode,
+			NumberOfPlanes: int(cfg.SpectrumXOptimized.NumberOfPlanes),
+		}
+	}
+	var networkBay *nicconfigurationv1alpha1.NetworkBaySpec
+	if cfg.NetworkBay != nil {
+		networkBay = &nicconfigurationv1alpha1.NetworkBaySpec{
+			Conf: cfg.NetworkBay.Conf,
+		}
+	}
 	return &nicconfigurationv1alpha1.ConfigurationTemplateSpec{
 		NumVfs:             cfg.NumVfs,
-		LinkType:           cfg.LinkType,
-		SpectrumXOptimized: cfg.SpectrumXOptimized,
+		LinkType:           nicconfigurationv1alpha1.LinkTypeEnum(cfg.LinkType),
+		SpectrumXOptimized: spx,
 		RawNvConfig:        rawNvConfig,
-		NetworkBay:         cfg.NetworkBay,
+		NetworkBay:         networkBay,
 	}
 }
 

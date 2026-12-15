@@ -141,6 +141,16 @@ var KnownDeprecations = []GVKDeprecations{
 		},
 	},
 	{
+		GVK:      schema.GroupVersionKind{Group: "provisioning.dpu.nvidia.com", Version: "v1alpha1", Kind: "DPUFlavor"},
+		ListKind: "DPUFlavorList",
+		Fields: []DeprecatedField{
+			{
+				Segments:    []PathSegment{{Name: "spec"}, {Name: "ewNicConfigurations"}},
+				Description: "EWNicConfigurations lists per-NIC configuration for the E/W NICs.\nOnly the first entry is applied in this release; additional entries are\nignored until a future release adds multi-NIC support.\n\nDeprecated: use nicConfigurations (with selector.role=\"ew\") and top-level\ndmsBlueprint. Kept so existing DPUFlavors stay valid.",
+			},
+		},
+	},
+	{
 		GVK:      schema.GroupVersionKind{Group: "provisioning.dpu.nvidia.com", Version: "v1alpha1", Kind: "DPUNode"},
 		ListKind: "DPUNodeList",
 		Fields: []DeprecatedField{

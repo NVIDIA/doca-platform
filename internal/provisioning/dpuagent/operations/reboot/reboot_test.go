@@ -37,7 +37,6 @@ import (
 	pciutil "github.com/nvidia/doca-platform/internal/provisioning/utils/pci"
 
 	"github.com/Masterminds/semver/v3"
-	nicconfigurationv1alpha1 "github.com/Mellanox/nic-configuration-operator/api/v1alpha1"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -1179,9 +1178,13 @@ var _ = Describe("Reboot", func() {
 						Spec: provisioningv1.DPUFlavorSpec{
 							EWNicConfigurations: []provisioningv1.NicConfiguration{
 								{
-									RawNvConfig: []nicconfigurationv1alpha1.NvConfigParam{
-										{Name: "param_a"},
-										{Name: "PARAM_B"},
+									RawNvConfig: []provisioningv1.NvConfigParam{
+										{
+											Name: "param_a",
+										},
+										{
+											Name: "PARAM_B",
+										},
 									},
 								},
 							},
@@ -1231,8 +1234,11 @@ var _ = Describe("Reboot", func() {
 					optCtx.Options.AstraEnabled = true
 					optCtx.DPUFlavor.Spec.EWNicConfigurations = []provisioningv1.NicConfiguration{
 						{
-							RawNvConfig: []nicconfigurationv1alpha1.NvConfigParam{
-								{Name: "PARAM_A", Value: "desired"},
+							RawNvConfig: []provisioningv1.NvConfigParam{
+								{
+									Name:  "PARAM_A",
+									Value: "desired",
+								},
 							},
 						},
 					}

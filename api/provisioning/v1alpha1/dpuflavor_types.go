@@ -17,7 +17,6 @@ limitations under the License.
 package v1alpha1
 
 import (
-	nicconfigv1alpha1 "github.com/Mellanox/nic-configuration-operator/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -33,7 +32,8 @@ var DPUFlavorGroupVersionKind = GroupVersion.WithKind(DPUFlavorKind)
 // DPUFlavorSpec defines the content of DPUFlavor.
 // Config-only fields (grub, sysctl, nvconfig, ovs, packages, systemdServices,
 // containerdConfig, agent-applied configFiles, serviceReadiness,
-// ewNicConfigurations, dma, virtualFunctions) may be updated in place.
+// nicConfigurations, ewNicConfigurations, dma, virtualFunctions) may be
+// updated in place. dmsBlueprint is write-once (unset -> set allowed once).
 // Immutable fields require a new DPUFlavor.
 // +kubebuilder:validation:XValidation:rule="(!has(self.dpuMode) && !has(oldSelf.dpuMode)) || (has(self.dpuMode) && has(oldSelf.dpuMode) && self.dpuMode == oldSelf.dpuMode)",message="dpuMode is immutable"
 // +kubebuilder:validation:XValidation:rule="(!has(self.bfcfgParameters) && !has(oldSelf.bfcfgParameters)) || (has(self.bfcfgParameters) && has(oldSelf.bfcfgParameters) && self.bfcfgParameters == oldSelf.bfcfgParameters)",message="bfcfgParameters is immutable"
@@ -42,6 +42,10 @@ var DPUFlavorGroupVersionKind = GroupVersion.WithKind(DPUFlavorKind)
 // +kubebuilder:validation:XValidation:rule="(!has(self.hostNetworkInterfaceConfigs) && !has(oldSelf.hostNetworkInterfaceConfigs)) || (has(self.hostNetworkInterfaceConfigs) && has(oldSelf.hostNetworkInterfaceConfigs) && self.hostNetworkInterfaceConfigs == oldSelf.hostNetworkInterfaceConfigs)",message="hostNetworkInterfaceConfigs is immutable"
 // +kubebuilder:validation:XValidation:rule="(has(self.configFiles) ? self.configFiles.filter(f, !has(f.type) || f.type == 'cloud-init') : []) == (has(oldSelf.configFiles) ? oldSelf.configFiles.filter(f, !has(f.type) || f.type == 'cloud-init') : [])",message="configFiles with type cloud-init (the default) are immutable"
 // +kubebuilder:validation:XValidation:rule="(has(self.scalableFunctions) ? self.scalableFunctions : []) == (has(oldSelf.scalableFunctions) ? oldSelf.scalableFunctions : [])",message="scalableFunctions is immutable"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.dmsBlueprint) || (has(self.dmsBlueprint) && self.dmsBlueprint == oldSelf.dmsBlueprint)",message="dmsBlueprint is immutable once set"
+// +kubebuilder:validation:XValidation:rule="!(has(self.nicConfigurations) && size(self.nicConfigurations) > 0 && has(self.ewNicConfigurations) && size(self.ewNicConfigurations) > 0)",message="nicConfigurations and deprecated ewNicConfigurations are mutually exclusive"
+// +kubebuilder:validation:XValidation:rule="!has(self.dmsBlueprint) || !has(self.ewNicConfigurations) || !self.ewNicConfigurations.exists(c, has(c.spectrumXOptimized) && c.spectrumXOptimized.enabled)",message="dmsBlueprint and ewNicConfigurations[].spectrumXOptimized (enabled: true) are mutually exclusive"
+// +kubebuilder:validation:XValidation:rule="!has(self.dmsBlueprint) || ((!has(self.nicConfigurations) || self.nicConfigurations.filter(c, has(c.selector) && c.selector.role == 'ew').all(c, !has(c.linkType) || c.linkType == 'Ethernet')) && (!has(self.ewNicConfigurations) || self.ewNicConfigurations.all(c, !has(c.linkType) || c.linkType == 'Ethernet')))",message="when dmsBlueprint is set, E/W NIC configurations require linkType=='Ethernet' (or unset with networkBay)"
 type DPUFlavorSpec struct {
 	// Grub contains the grub configuration for the DPUFlavor.
 	// +optional
@@ -140,12 +144,32 @@ type DPUFlavorSpec struct {
 	// +optional
 	HostNetworkInterfaceConfigs []NetworkInterfaceConfig `json:"hostNetworkInterfaceConfigs,omitempty"`
 
+	// DMSBlueprint configures the DMS blueprint for this DPUFlavor (for example
+	// Spectrum-X, or future MRC/InfiniBand profiles). Instead of configuring a
+	// blueprint per NIC, dpu-agent compiles a single plan from it covering all
+	// managed NICs. Write-once on update (unset -> set allowed once).
+	// +optional
+	DMSBlueprint DMSBlueprintSpec `json:"dmsBlueprint,omitempty,omitzero"`
+
+	// NicConfigurations lists per-NIC configuration and NV overrides applied
+	// on top of the blueprint plan. Replaces ewNicConfigurations. In this
+	// release only selector.role="ew" is supported.
+	// +kubebuilder:validation:MaxItems=16
+	// +kubebuilder:validation:XValidation:rule="self.all(c, has(c.selector))",message="selector is required for each nicConfigurations entry"
+	// +kubebuilder:validation:XValidation:rule="self.all(c, !has(c.spectrumXOptimized))",message="spectrumXOptimized is not allowed in nicConfigurations; use top-level dmsBlueprint"
+	// +kubebuilder:validation:XValidation:rule="size(self.filter(c, has(c.selector) && c.selector.role == 'ew')) <= 1",message="at most one nicConfigurations entry with selector.role=='ew' is supported"
+	// +listType=atomic
+	// +optional
+	NicConfigurations []NicConfiguration `json:"nicConfigurations,omitempty"`
+
 	// EWNicConfigurations lists per-NIC configuration for the E/W NICs.
 	// Only the first entry is applied in this release; additional entries are
-	// ignored until a future release adds multi-NIC support. The field is
-	// modeled as a list now so the API shape does not need to change when
-	// multiple entries are supported.
+	// ignored until a future release adds multi-NIC support.
+	//
+	// Deprecated: use nicConfigurations (with selector.role="ew") and top-level
+	// dmsBlueprint. Kept so existing DPUFlavors stay valid.
 	// +kubebuilder:validation:MaxItems=16
+	// +kubebuilder:validation:XValidation:rule="self.all(c, !has(c.selector))",message="selector is not allowed in deprecated ewNicConfigurations; use nicConfigurations"
 	// +listType=atomic
 	// +optional
 	EWNicConfigurations []NicConfiguration `json:"ewNicConfigurations,omitempty"`
@@ -327,13 +351,156 @@ func (f *DPUFlavor) ReleaseGate() ServiceReadinessGate {
 }
 
 // FirstEWNicConfiguration returns the E/W NIC configuration used by
-// provisioning in this release. Only index 0 of Spec.EWNicConfigurations is
-// honored; further entries are reserved for future multi-NIC support.
+// provisioning in this release, checking NicConfigurations (role=="ew") first
+// and falling back to deprecated EWNicConfigurations.
 func (s *DPUFlavorSpec) FirstEWNicConfiguration() *NicConfiguration {
-	if s == nil || len(s.EWNicConfigurations) == 0 {
+	if s == nil {
+		return nil
+	}
+	for i := range s.NicConfigurations {
+		if s.NicConfigurations[i].Selector.Role == NicRoleEW {
+			return &s.NicConfigurations[i]
+		}
+	}
+	if len(s.EWNicConfigurations) == 0 {
 		return nil
 	}
 	return &s.EWNicConfigurations[0]
+}
+
+// DMSBlueprintSpec configures the DMS blueprint for a DPUFlavor.
+// +kubebuilder:validation:XValidation:rule="!has(self.parameters) || !('deployment_mode' in self.parameters)",message="parameters must not contain deployment_mode (set automatically by dpu-agent)"
+type DMSBlueprintSpec struct {
+	// BlueprintRef references a ConfigMap in the DPU namespace carrying the
+	// single-file blueprint YAML (default key: blueprint.yaml).
+	// +required
+	BlueprintRef BlueprintConfigMapRef `json:"blueprintRef,omitzero"`
+	// Profile is the blueprint profile name, for example ra22-SPX_Multiplane.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +required
+	Profile string `json:"profile,omitempty"`
+	// PlatformType is the blueprint platform type. Empty lets the library
+	// resolve it automatically.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +optional
+	PlatformType string `json:"platformType,omitempty"`
+	// Parameters passes blueprint-wide planner parameters (for example planes,
+	// overlay, or host-level roles such as "ew" / "ew,ns"). Must not contain
+	// deployment_mode, which dpu-agent sets via BuildOptions.Environment.
+	// +optional
+	Parameters map[string]string `json:"parameters,omitempty"`
+}
+
+// IsZero reports whether DMSBlueprintSpec is unset. It is also used by
+// encoding/json with omitzero so an empty Parameters map is omitted.
+func (b DMSBlueprintSpec) IsZero() bool {
+	return b.BlueprintRef == (BlueprintConfigMapRef{}) &&
+		b.Profile == "" &&
+		b.PlatformType == "" &&
+		len(b.Parameters) == 0
+}
+
+// BlueprintConfigMapRef references a ConfigMap key in the DPU namespace
+// containing the single-file blueprint YAML.
+type BlueprintConfigMapRef struct {
+	// Name of the ConfigMap in the DPU namespace.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +required
+	Name string `json:"name,omitempty"`
+	// Key in ConfigMap.data containing the blueprint YAML. When omitted,
+	// dpu-agent reads "blueprint.yaml".
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +optional
+	Key string `json:"key,omitempty"`
+}
+
+// NicRole identifies the traffic plane of a NIC configuration entry.
+// +kubebuilder:validation:Enum=ew
+type NicRole string
+
+const (
+	// NicRoleEW selects east-west NICs (ConnectX-9).
+	NicRoleEW NicRole = "ew"
+)
+
+// NicSelector selects which NICs a NicConfiguration entry applies to.
+// Modeled as a struct so future releases can add N/S and device-level
+// matchers (such as netdevs, pciAddresses, or deviceType) without breaking
+// the API.
+type NicSelector struct {
+	// Role selects NICs by traffic plane. Only "ew" is supported in this
+	// release.
+	// +required
+	Role NicRole `json:"role,omitempty"`
+}
+
+// LinkType describes the link type (Ethernet or Infiniband).
+// +kubebuilder:validation:Enum=Ethernet;Infiniband
+type LinkType string
+
+const (
+	// LinkTypeEthernet configures Ethernet link type.
+	LinkTypeEthernet LinkType = "Ethernet"
+	// LinkTypeInfiniband configures Infiniband link type.
+	LinkTypeInfiniband LinkType = "Infiniband"
+)
+
+// SpectrumXOptimizedSpec enables legacy NCO Spectrum-X specific optimizations.
+//
+// Deprecated: use top-level DPUFlavorSpec.DMSBlueprint.
+// +kubebuilder:validation:XValidation:rule="!has(self.multiplaneMode) || !has(self.numberOfPlanes) || self.multiplaneMode != 'none' || self.numberOfPlanes == 1",message="when MultiplaneMode is none, numberOfPlanes must be 1"
+// +kubebuilder:validation:XValidation:rule="!has(self.multiplaneMode) || !has(self.numberOfPlanes) || self.multiplaneMode == 'none' || self.numberOfPlanes != 1",message="when MultiplaneMode is not none, numberOfPlanes must not be 1"
+type SpectrumXOptimizedSpec struct {
+	// Optimize Spectrum X
+	// +required
+	Enabled bool `json:"enabled"`
+	// Version of the Spectrum-X architecture to optimize for. Should match the
+	// name of the config map with Spectrum-X profile
+	// +required
+	Version string `json:"version"`
+	// Overlay mode to be configured
+	// Can be "l3" or "none"
+	// +kubebuilder:validation:Enum=l3;none
+	// +kubebuilder:default:=none
+	// +optional
+	Overlay string `json:"overlay,omitempty"`
+	// Multiplane mode to be configured
+	// Can be "none", "swplb", "hwplb", or "uniplane"
+	// +kubebuilder:validation:Enum=none;swplb;hwplb;uniplane
+	// +kubebuilder:default:=none
+	// +optional
+	MultiplaneMode string `json:"multiplaneMode,omitempty"`
+	// Number of planes to be configured
+	// +kubebuilder:validation:Enum=1;2;4
+	// +kubebuilder:default:=1
+	// +optional
+	NumberOfPlanes int32 `json:"numberOfPlanes,omitempty"`
+}
+
+// NvConfigParam defines a native mlxconfig parameter assignment.
+type NvConfigParam struct {
+	// Name of the arbitrary nvconfig parameter
+	// +kubebuilder:validation:MaxLength=64
+	// +required
+	Name string `json:"name"`
+	// Value of the arbitrary nvconfig parameter
+	// +kubebuilder:validation:MaxLength=128
+	// +required
+	Value string `json:"value"`
+}
+
+// NetworkBaySpec configures a ConnectX-9 Network Bay card.
+type NetworkBaySpec struct {
+	// Conf is the mlxconfig system configuration profile name. The daemon
+	// resolves the profile parameters for the device's detected Network Bay
+	// ASIC and manages them through the regular mlxconfig validation and
+	// apply flow.
+	// +required
+	Conf string `json:"conf"`
 }
 
 // NicConfiguration is a set of configurations for the NICs
@@ -342,25 +509,32 @@ func (s *DPUFlavorSpec) FirstEWNicConfiguration() *NicConfiguration {
 // +kubebuilder:validation:XValidation:rule="!has(self.networkBay) || !has(self.linkType)",message="linkType must not be set when networkBay is configured (the Network Bay link type is governed by the system configuration)"
 // +kubebuilder:validation:XValidation:rule="!has(self.networkBay) || self.networkBay.conf != \"\"",message="networkBay.conf must not be empty"
 type NicConfiguration struct {
+	// Selector identifies which NICs this entry applies to. Required under
+	// nicConfigurations; disallowed under deprecated ewNicConfigurations.
+	// +optional
+	Selector NicSelector `json:"selector,omitempty,omitzero"`
 	// Number of VFs to be configured
 	// +required
 	NumVfs int `json:"numVfs"`
 	// LinkType to be configured, Ethernet|Infiniband. Required unless
 	// networkBay is configured; for Network Bay the link type is governed by
 	// the system configuration and must not be set.
-	// +kubebuilder:validation:Enum=Ethernet;Infiniband
 	// +optional
-	LinkType nicconfigv1alpha1.LinkTypeEnum `json:"linkType,omitempty"`
-	// Spectrum-X optimization settings. Works only with linkType==Ethernet &&
-	// numVfs==1. RawNvConfig parameters, if provided, are merged as overrides
-	// on top of Spectrum-X calculated params.
-	SpectrumXOptimized *nicconfigv1alpha1.SpectrumXOptimizedSpec `json:"spectrumXOptimized,omitempty"`
+	LinkType LinkType `json:"linkType,omitempty"`
+	// Legacy Spectrum-X optimization settings kept only for deprecated
+	// ewNicConfigurations (disallowed in nicConfigurations; use top-level
+	// dmsBlueprint). Works only with linkType==Ethernet && numVfs==1.
+	// RawNvConfig parameters are merged as overrides on top of Spectrum-X
+	// calculated params.
+	// +optional
+	SpectrumXOptimized *SpectrumXOptimizedSpec `json:"spectrumXOptimized,omitempty"`
 	// List of arbitrary nv config parameters
-	RawNvConfig []nicconfigv1alpha1.NvConfigParam `json:"rawNvConfig,omitempty"`
+	// +optional
+	RawNvConfig []NvConfigParam `json:"rawNvConfig,omitempty"`
 	// NetworkBay configures a ConnectX-9 Network Bay card (per-ASIC
 	// set_system_conf). Allowed only for ConnectX-9 (nicType 1025).
 	// +optional
-	NetworkBay *nicconfigv1alpha1.NetworkBaySpec `json:"networkBay,omitempty"`
+	NetworkBay *NetworkBaySpec `json:"networkBay,omitempty"`
 	// Force passes `--force` to mlxconfig set commands. When set, the daemon
 	// applies the nv config batch and set_system_conf with --force, letting
 	// mlxconfig accept a batch it would otherwise refuse due to implicit

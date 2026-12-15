@@ -560,6 +560,222 @@ var _ = Describe("Provisioning API Validation", func() {
 				Gate: provisioningv1.ServiceReadinessGate("NodeProblemsReady"),
 			}, true),
 		)
+
+		Context("DMSBlueprint and NicConfigurations validation", func() {
+			It("rejects invalid dmsBlueprint and nicConfigurations combinations via CEL", func() {
+				// nicConfigurations and ewNicConfigurations are mutually exclusive.
+				obj := getMinimalDPUFlavor(testNs.Name)
+				obj.Spec.NicConfigurations = []provisioningv1.NicConfiguration{
+					{
+						Selector: provisioningv1.NicSelector{
+							Role: provisioningv1.NicRoleEW,
+						},
+						NumVfs:   1,
+						LinkType: provisioningv1.LinkTypeEthernet,
+					},
+				}
+				obj.Spec.EWNicConfigurations = []provisioningv1.NicConfiguration{
+					{
+						NumVfs:   1,
+						LinkType: provisioningv1.LinkTypeEthernet,
+					},
+				}
+				Expect(testClient.Create(ctx, obj)).To(MatchError(ContainSubstring("nicConfigurations and deprecated ewNicConfigurations are mutually exclusive")))
+
+				// dmsBlueprint and spectrumXOptimized (enabled: true) are mutually exclusive.
+				obj = getMinimalDPUFlavor(testNs.Name)
+				obj.Spec.DMSBlueprint = provisioningv1.DMSBlueprintSpec{
+					BlueprintRef: provisioningv1.BlueprintConfigMapRef{
+						Name: "spcx-blueprints-r1",
+					},
+					Profile: "ra22-SPX_Multiplane",
+				}
+				obj.Spec.EWNicConfigurations = []provisioningv1.NicConfiguration{
+					{
+						NumVfs:   1,
+						LinkType: provisioningv1.LinkTypeEthernet,
+						SpectrumXOptimized: &provisioningv1.SpectrumXOptimizedSpec{
+							Enabled: true,
+							Version: "RA2.2",
+						},
+					},
+				}
+				Expect(testClient.Create(ctx, obj)).To(MatchError(ContainSubstring("dmsBlueprint and ewNicConfigurations[].spectrumXOptimized")))
+
+				// dmsBlueprint with Infiniband E/W linkType is rejected.
+				obj = getMinimalDPUFlavor(testNs.Name)
+				obj.Spec.DMSBlueprint = provisioningv1.DMSBlueprintSpec{
+					BlueprintRef: provisioningv1.BlueprintConfigMapRef{
+						Name: "spcx-blueprints-r1",
+					},
+					Profile: "ra22-SPX_Multiplane",
+				}
+				obj.Spec.NicConfigurations = []provisioningv1.NicConfiguration{
+					{
+						Selector: provisioningv1.NicSelector{
+							Role: provisioningv1.NicRoleEW,
+						},
+						NumVfs:   1,
+						LinkType: provisioningv1.LinkTypeInfiniband,
+					},
+				}
+				Expect(testClient.Create(ctx, obj)).To(MatchError(ContainSubstring("require linkType=='Ethernet'")))
+
+				// dmsBlueprint rejects deployment_mode in parameters.
+				obj = getMinimalDPUFlavor(testNs.Name)
+				obj.Spec.DMSBlueprint = provisioningv1.DMSBlueprintSpec{
+					BlueprintRef: provisioningv1.BlueprintConfigMapRef{
+						Name: "spcx-blueprints-r1",
+					},
+					Profile: "ra22-SPX_Multiplane",
+					Parameters: map[string]string{
+						"deployment_mode": "bare-metal",
+					},
+				}
+				Expect(testClient.Create(ctx, obj)).To(MatchError(ContainSubstring("deployment_mode")))
+
+				// nicConfigurations requires selector.
+				obj = getMinimalDPUFlavor(testNs.Name)
+				obj.Spec.NicConfigurations = []provisioningv1.NicConfiguration{
+					{
+						NumVfs:   1,
+						LinkType: provisioningv1.LinkTypeEthernet,
+					},
+				}
+				Expect(testClient.Create(ctx, obj)).To(MatchError(ContainSubstring("selector is required for each nicConfigurations entry")))
+
+				// nicConfigurations forbids spectrumXOptimized.
+				obj = getMinimalDPUFlavor(testNs.Name)
+				obj.Spec.NicConfigurations = []provisioningv1.NicConfiguration{
+					{
+						Selector: provisioningv1.NicSelector{
+							Role: provisioningv1.NicRoleEW,
+						},
+						NumVfs:   1,
+						LinkType: provisioningv1.LinkTypeEthernet,
+						SpectrumXOptimized: &provisioningv1.SpectrumXOptimizedSpec{
+							Enabled: true,
+							Version: "RA2.2",
+						},
+					},
+				}
+				Expect(testClient.Create(ctx, obj)).To(MatchError(ContainSubstring("spectrumXOptimized is not allowed in nicConfigurations")))
+
+				// nicConfigurations allows at most one role=='ew' entry in this release.
+				obj = getMinimalDPUFlavor(testNs.Name)
+				obj.Spec.NicConfigurations = []provisioningv1.NicConfiguration{
+					{
+						Selector: provisioningv1.NicSelector{
+							Role: provisioningv1.NicRoleEW,
+						},
+						NumVfs:   1,
+						LinkType: provisioningv1.LinkTypeEthernet,
+					},
+					{
+						Selector: provisioningv1.NicSelector{
+							Role: provisioningv1.NicRoleEW,
+						},
+						NumVfs:   2,
+						LinkType: provisioningv1.LinkTypeEthernet,
+					},
+				}
+				Expect(testClient.Create(ctx, obj)).To(MatchError(ContainSubstring("at most one nicConfigurations entry with selector.role=='ew' is supported")))
+
+				// Only role=='ew' is supported in this release.
+				obj = getMinimalDPUFlavor(testNs.Name)
+				obj.Spec.NicConfigurations = []provisioningv1.NicConfiguration{
+					{
+						Selector: provisioningv1.NicSelector{
+							Role: provisioningv1.NicRole("ns"),
+						},
+						NumVfs:   1,
+						LinkType: provisioningv1.LinkTypeEthernet,
+					},
+				}
+				Expect(testClient.Create(ctx, obj)).To(MatchError(Or(
+					ContainSubstring("Unsupported value"),
+					ContainSubstring("supported values"),
+				)))
+
+				// Deprecated ewNicConfigurations forbids selector.
+				obj = getMinimalDPUFlavor(testNs.Name)
+				obj.Spec.EWNicConfigurations = []provisioningv1.NicConfiguration{
+					{
+						Selector: provisioningv1.NicSelector{
+							Role: provisioningv1.NicRoleEW,
+						},
+						NumVfs:   1,
+						LinkType: provisioningv1.LinkTypeEthernet,
+					},
+				}
+				Expect(testClient.Create(ctx, obj)).To(MatchError(ContainSubstring("selector is not allowed in deprecated ewNicConfigurations")))
+			})
+
+			It("accepts valid dmsBlueprint and nicConfigurations combinations via CEL", func() {
+				// dmsBlueprint with networkBay (omitted linkType) and numVfs > 1 is allowed.
+				obj := getMinimalDPUFlavor(testNs.Name)
+				obj.Spec.DMSBlueprint = provisioningv1.DMSBlueprintSpec{
+					BlueprintRef: provisioningv1.BlueprintConfigMapRef{
+						Name: "spcx-blueprints-r1",
+					},
+					Profile: "ra22-SPX_Multiplane",
+				}
+				obj.Spec.NicConfigurations = []provisioningv1.NicConfiguration{
+					{
+						Selector: provisioningv1.NicSelector{
+							Role: provisioningv1.NicRoleEW,
+						},
+						NumVfs: 4,
+						NetworkBay: &provisioningv1.NetworkBaySpec{
+							Conf: "nb-conf",
+						},
+					},
+				}
+				Expect(testClient.Create(ctx, obj)).To(Succeed())
+
+				// dmsBlueprint with legacy spectrumXOptimized.enabled=false is allowed.
+				obj = getMinimalDPUFlavor(testNs.Name)
+				obj.Spec.DMSBlueprint = provisioningv1.DMSBlueprintSpec{
+					BlueprintRef: provisioningv1.BlueprintConfigMapRef{
+						Name: "spcx-blueprints-r1",
+					},
+					Profile: "ra22-SPX_Multiplane",
+				}
+				obj.Spec.EWNicConfigurations = []provisioningv1.NicConfiguration{
+					{
+						NumVfs:   1,
+						LinkType: provisioningv1.LinkTypeEthernet,
+						SpectrumXOptimized: &provisioningv1.SpectrumXOptimizedSpec{
+							Enabled: false,
+							Version: "RA2.2",
+						},
+					},
+				}
+				Expect(testClient.Create(ctx, obj)).To(Succeed())
+			})
+
+			It("enforces write-once CEL rule on spec.dmsBlueprint", func() {
+				obj := getMinimalDPUFlavor(testNs.Name)
+				Expect(testClient.Create(ctx, obj)).To(Succeed())
+
+				orig := obj.DeepCopy()
+				obj.Spec.DMSBlueprint = provisioningv1.DMSBlueprintSpec{
+					BlueprintRef: provisioningv1.BlueprintConfigMapRef{
+						Name: "spcx-blueprints-r1",
+					},
+					Profile: "ra22-SPX_Multiplane",
+				}
+				Expect(testClient.Patch(ctx, obj, client.MergeFrom(orig))).To(Succeed())
+
+				origSet := obj.DeepCopy()
+				obj.Spec.DMSBlueprint.Profile = "other-profile"
+				Expect(testClient.Patch(ctx, obj, client.MergeFrom(origSet))).To(MatchError(ContainSubstring("dmsBlueprint is immutable once set")))
+
+				cleared := origSet.DeepCopy()
+				cleared.Spec.DMSBlueprint = provisioningv1.DMSBlueprintSpec{}
+				Expect(testClient.Patch(ctx, cleared, client.MergeFrom(origSet))).To(MatchError(ContainSubstring("dmsBlueprint is immutable once set")))
+			})
+		})
 	})
 
 	Context("When checking the DPUFlavorTemplate API validations", func() {

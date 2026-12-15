@@ -42,7 +42,8 @@ spec:
               DPUFlavorSpec defines the content of DPUFlavor.
               Config-only fields (grub, sysctl, nvconfig, ovs, packages, systemdServices,
               containerdConfig, agent-applied configFiles, serviceReadiness,
-              ewNicConfigurations, dma, virtualFunctions) may be updated in place.
+              nicConfigurations, ewNicConfigurations, dma, virtualFunctions) may be
+              updated in place. dmsBlueprint is write-once (unset -> set allowed once).
               Immutable fields require a new DPUFlavor.
             properties:
               bfcfgParameters:
@@ -160,6 +161,62 @@ spec:
                       systems.
                     type: boolean
                 type: object
+              dmsBlueprint:
+                description: |-
+                  DMSBlueprint configures the DMS blueprint for this DPUFlavor (for example
+                  Spectrum-X, or future MRC/InfiniBand profiles). Instead of configuring a
+                  blueprint per NIC, dpu-agent compiles a single plan from it covering all
+                  managed NICs. Write-once on update (unset -> set allowed once).
+                properties:
+                  blueprintRef:
+                    description: |-
+                      BlueprintRef references a ConfigMap in the DPU namespace carrying the
+                      single-file blueprint YAML (default key: blueprint.yaml).
+                    properties:
+                      key:
+                        description: |-
+                          Key in ConfigMap.data containing the blueprint YAML. When omitted,
+                          dpu-agent reads "blueprint.yaml".
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                      name:
+                        description: Name of the ConfigMap in the DPU namespace.
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                    required:
+                    - name
+                    type: object
+                  parameters:
+                    additionalProperties:
+                      type: string
+                    description: |-
+                      Parameters passes blueprint-wide planner parameters (for example planes,
+                      overlay, or host-level roles such as "ew" / "ew,ns"). Must not contain
+                      deployment_mode, which dpu-agent sets via BuildOptions.Environment.
+                    type: object
+                  platformType:
+                    description: |-
+                      PlatformType is the blueprint platform type. Empty lets the library
+                      resolve it automatically.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                  profile:
+                    description: Profile is the blueprint profile name, for example
+                      ra22-SPX_Multiplane.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                required:
+                - blueprintRef
+                - profile
+                type: object
+                x-kubernetes-validations:
+                - message: parameters must not contain deployment_mode (set automatically
+                    by dpu-agent)
+                  rule: '!has(self.parameters) || !(''deployment_mode'' in self.parameters)'
               dpuMode:
                 description: |-
                   DpuMode is deprecated and no longer used by provisioning workflows.
@@ -189,9 +246,10 @@ spec:
                 description: |-
                   EWNicConfigurations lists per-NIC configuration for the E/W NICs.
                   Only the first entry is applied in this release; additional entries are
-                  ignored until a future release adds multi-NIC support. The field is
-                  modeled as a list now so the API shape does not need to change when
-                  multiple entries are supported.
+                  ignored until a future release adds multi-NIC support.
+
+                  Deprecated: use nicConfigurations (with selector.role="ew") and top-level
+                  dmsBlueprint. Kept so existing DPUFlavors stay valid.
                 items:
                   description: NicConfiguration is a set of configurations for the
                     NICs
@@ -220,9 +278,10 @@ spec:
                       properties:
                         conf:
                           description: |-
-                            Conf is the mlxconfig system configuration profile name. The daemon resolves
-                            the profile parameters for the device's detected Network Bay ASIC and manages
-                            them through the regular mlxconfig validation and apply flow.
+                            Conf is the mlxconfig system configuration profile name. The daemon
+                            resolves the profile parameters for the device's detected Network Bay
+                            ASIC and manages them through the regular mlxconfig validation and
+                            apply flow.
                           type: string
                       required:
                       - conf
@@ -233,6 +292,8 @@ spec:
                     rawNvConfig:
                       description: List of arbitrary nv config parameters
                       items:
+                        description: NvConfigParam defines a native mlxconfig parameter
+                          assignment.
                         properties:
                           name:
                             description: Name of the arbitrary nvconfig parameter
@@ -247,11 +308,28 @@ spec:
                         - value
                         type: object
                       type: array
+                    selector:
+                      description: |-
+                        Selector identifies which NICs this entry applies to. Required under
+                        nicConfigurations; disallowed under deprecated ewNicConfigurations.
+                      properties:
+                        role:
+                          description: |-
+                            Role selects NICs by traffic plane. Only "ew" is supported in this
+                            release.
+                          enum:
+                          - ew
+                          type: string
+                      required:
+                      - role
+                      type: object
                     spectrumXOptimized:
                       description: |-
-                        Spectrum-X optimization settings. Works only with linkType==Ethernet &&
-                        numVfs==1. RawNvConfig parameters, if provided, are merged as overrides
-                        on top of Spectrum-X calculated params.
+                        Legacy Spectrum-X optimization settings kept only for deprecated
+                        ewNicConfigurations (disallowed in nicConfigurations; use top-level
+                        dmsBlueprint). Works only with linkType==Ethernet && numVfs==1.
+                        RawNvConfig parameters are merged as overrides on top of Spectrum-X
+                        calculated params.
                       properties:
                         enabled:
                           description: Optimize Spectrum X
@@ -274,6 +352,7 @@ spec:
                           - 1
                           - 2
                           - 4
+                          format: int32
                           type: integer
                         overlay:
                           default: none
@@ -285,9 +364,9 @@ spec:
                           - none
                           type: string
                         version:
-                          description: Version of the Spectrum-X architecture to optimize
-                            for. Should match the name of the config map with Spectrum-X
-                            profile
+                          description: |-
+                            Version of the Spectrum-X architecture to optimize for. Should match the
+                            name of the config map with Spectrum-X profile
                           type: string
                       required:
                       - enabled
@@ -323,6 +402,10 @@ spec:
                 maxItems: 16
                 type: array
                 x-kubernetes-list-type: atomic
+                x-kubernetes-validations:
+                - message: selector is not allowed in deprecated ewNicConfigurations;
+                    use nicConfigurations
+                  rule: self.all(c, !has(c.selector))
               grub:
                 description: Grub contains the grub configuration for the DPUFlavor.
                 properties:
@@ -409,6 +492,173 @@ spec:
                   - portNumber
                   type: object
                 type: array
+              nicConfigurations:
+                description: |-
+                  NicConfigurations lists per-NIC configuration and NV overrides applied
+                  on top of the blueprint plan. Replaces ewNicConfigurations. In this
+                  release only selector.role="ew" is supported.
+                items:
+                  description: NicConfiguration is a set of configurations for the
+                    NICs
+                  properties:
+                    force:
+                      default: false
+                      description: |-
+                        Force passes `--force` to mlxconfig set commands. When set, the daemon
+                        applies the nv config batch and set_system_conf with --force, letting
+                        mlxconfig accept a batch it would otherwise refuse due to implicit
+                        parameter dependencies.
+                      type: boolean
+                    linkType:
+                      description: |-
+                        LinkType to be configured, Ethernet|Infiniband. Required unless
+                        networkBay is configured; for Network Bay the link type is governed by
+                        the system configuration and must not be set.
+                      enum:
+                      - Ethernet
+                      - Infiniband
+                      type: string
+                    networkBay:
+                      description: |-
+                        NetworkBay configures a ConnectX-9 Network Bay card (per-ASIC
+                        set_system_conf). Allowed only for ConnectX-9 (nicType 1025).
+                      properties:
+                        conf:
+                          description: |-
+                            Conf is the mlxconfig system configuration profile name. The daemon
+                            resolves the profile parameters for the device's detected Network Bay
+                            ASIC and manages them through the regular mlxconfig validation and
+                            apply flow.
+                          type: string
+                      required:
+                      - conf
+                      type: object
+                    numVfs:
+                      description: Number of VFs to be configured
+                      type: integer
+                    rawNvConfig:
+                      description: List of arbitrary nv config parameters
+                      items:
+                        description: NvConfigParam defines a native mlxconfig parameter
+                          assignment.
+                        properties:
+                          name:
+                            description: Name of the arbitrary nvconfig parameter
+                            maxLength: 64
+                            type: string
+                          value:
+                            description: Value of the arbitrary nvconfig parameter
+                            maxLength: 128
+                            type: string
+                        required:
+                        - name
+                        - value
+                        type: object
+                      type: array
+                    selector:
+                      description: |-
+                        Selector identifies which NICs this entry applies to. Required under
+                        nicConfigurations; disallowed under deprecated ewNicConfigurations.
+                      properties:
+                        role:
+                          description: |-
+                            Role selects NICs by traffic plane. Only "ew" is supported in this
+                            release.
+                          enum:
+                          - ew
+                          type: string
+                      required:
+                      - role
+                      type: object
+                    spectrumXOptimized:
+                      description: |-
+                        Legacy Spectrum-X optimization settings kept only for deprecated
+                        ewNicConfigurations (disallowed in nicConfigurations; use top-level
+                        dmsBlueprint). Works only with linkType==Ethernet && numVfs==1.
+                        RawNvConfig parameters are merged as overrides on top of Spectrum-X
+                        calculated params.
+                      properties:
+                        enabled:
+                          description: Optimize Spectrum X
+                          type: boolean
+                        multiplaneMode:
+                          default: none
+                          description: |-
+                            Multiplane mode to be configured
+                            Can be "none", "swplb", "hwplb", or "uniplane"
+                          enum:
+                          - none
+                          - swplb
+                          - hwplb
+                          - uniplane
+                          type: string
+                        numberOfPlanes:
+                          default: 1
+                          description: Number of planes to be configured
+                          enum:
+                          - 1
+                          - 2
+                          - 4
+                          format: int32
+                          type: integer
+                        overlay:
+                          default: none
+                          description: |-
+                            Overlay mode to be configured
+                            Can be "l3" or "none"
+                          enum:
+                          - l3
+                          - none
+                          type: string
+                        version:
+                          description: |-
+                            Version of the Spectrum-X architecture to optimize for. Should match the
+                            name of the config map with Spectrum-X profile
+                          type: string
+                      required:
+                      - enabled
+                      - version
+                      type: object
+                      x-kubernetes-validations:
+                      - message: when MultiplaneMode is none, numberOfPlanes must
+                          be 1
+                        rule: '!has(self.multiplaneMode) || !has(self.numberOfPlanes)
+                          || self.multiplaneMode != ''none'' || self.numberOfPlanes
+                          == 1'
+                      - message: when MultiplaneMode is not none, numberOfPlanes must
+                          not be 1
+                        rule: '!has(self.multiplaneMode) || !has(self.numberOfPlanes)
+                          || self.multiplaneMode == ''none'' || self.numberOfPlanes
+                          != 1'
+                  required:
+                  - numVfs
+                  type: object
+                  x-kubernetes-validations:
+                  - message: spectrumXOptimized can be enabled only when linkType=='Ethernet'
+                      (or unset for Network Bay) and numVfs==1
+                    rule: '!(has(self.spectrumXOptimized) && self.spectrumXOptimized.enabled)
+                      || ((!has(self.linkType) || self.linkType == ''Ethernet'') &&
+                      self.numVfs == 1)'
+                  - message: linkType is required unless networkBay is configured
+                    rule: has(self.networkBay) || has(self.linkType)
+                  - message: linkType must not be set when networkBay is configured
+                      (the Network Bay link type is governed by the system configuration)
+                    rule: '!has(self.networkBay) || !has(self.linkType)'
+                  - message: networkBay.conf must not be empty
+                    rule: '!has(self.networkBay) || self.networkBay.conf != ""'
+                maxItems: 16
+                type: array
+                x-kubernetes-list-type: atomic
+                x-kubernetes-validations:
+                - message: selector is required for each nicConfigurations entry
+                  rule: self.all(c, has(c.selector))
+                - message: spectrumXOptimized is not allowed in nicConfigurations;
+                    use top-level dmsBlueprint
+                  rule: self.all(c, !has(c.spectrumXOptimized))
+                - message: at most one nicConfigurations entry with selector.role=='ew'
+                    is supported
+                  rule: size(self.filter(c, has(c.selector) && c.selector.role ==
+                    'ew')) <= 1
               nvconfig:
                 description: |-
                   NVConfig contains the device-specific configuration (firmware settings,
@@ -769,6 +1019,25 @@ spec:
             - message: scalableFunctions is immutable
               rule: '(has(self.scalableFunctions) ? self.scalableFunctions : []) ==
                 (has(oldSelf.scalableFunctions) ? oldSelf.scalableFunctions : [])'
+            - message: dmsBlueprint is immutable once set
+              rule: '!has(oldSelf.dmsBlueprint) || (has(self.dmsBlueprint) && self.dmsBlueprint
+                == oldSelf.dmsBlueprint)'
+            - message: nicConfigurations and deprecated ewNicConfigurations are mutually
+                exclusive
+              rule: '!(has(self.nicConfigurations) && size(self.nicConfigurations)
+                > 0 && has(self.ewNicConfigurations) && size(self.ewNicConfigurations)
+                > 0)'
+            - message: 'dmsBlueprint and ewNicConfigurations[].spectrumXOptimized
+                (enabled: true) are mutually exclusive'
+              rule: '!has(self.dmsBlueprint) || !has(self.ewNicConfigurations) ||
+                !self.ewNicConfigurations.exists(c, has(c.spectrumXOptimized) && c.spectrumXOptimized.enabled)'
+            - message: when dmsBlueprint is set, E/W NIC configurations require linkType=='Ethernet'
+                (or unset with networkBay)
+              rule: '!has(self.dmsBlueprint) || ((!has(self.nicConfigurations) ||
+                self.nicConfigurations.filter(c, has(c.selector) && c.selector.role
+                == ''ew'').all(c, !has(c.linkType) || c.linkType == ''Ethernet''))
+                && (!has(self.ewNicConfigurations) || self.ewNicConfigurations.all(c,
+                !has(c.linkType) || c.linkType == ''Ethernet'')))'
         type: object
     served: true
     storage: true

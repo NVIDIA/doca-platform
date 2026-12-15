@@ -2379,6 +2379,24 @@ _Appears in:_
 | `bluefieldSoftwareVersions` _object (keys:string, values:[BluefieldDeviceVersions](#bluefielddeviceversions))_ | BluefieldSoftwareVersions maps each PSID to the firmware versions from<br />that device's PLDM bundle. Keys are matched case-insensitively against<br />the BMC-reported DPUDevice PSID. The BlueField4CMX package is recorded<br />under the key "CMX", because that BMC reports no PSID. |  | Optional: \{\} <br /> |
 
 
+#### BlueprintConfigMapRef
+
+
+
+BlueprintConfigMapRef references a ConfigMap key in the DPU namespace
+containing the single-file blueprint YAML.
+
+
+
+_Appears in:_
+- [DMSBlueprintSpec](#dmsblueprintspec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `name` _string_ | Name of the ConfigMap in the DPU namespace. |  | MaxLength: 253 <br />MinLength: 1 <br />Required: \{\} <br /> |
+| `key` _string_ | Key in ConfigMap.data containing the blueprint YAML. When omitted,<br />dpu-agent reads "blueprint.yaml". |  | MaxLength: 253 <br />MinLength: 1 <br />Optional: \{\} <br /> |
+
+
 #### CertificateStatus
 
 
@@ -2566,6 +2584,25 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `ip` _string_ | IP address in IPv4 format. |  | Format: ipv4 <br /> |
 | `port` _integer_ | Port number. |  | Minimum: 1 <br /> |
+
+
+#### DMSBlueprintSpec
+
+
+
+DMSBlueprintSpec configures the DMS blueprint for a DPUFlavor.
+
+
+
+_Appears in:_
+- [DPUFlavorSpec](#dpuflavorspec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `blueprintRef` _[BlueprintConfigMapRef](#blueprintconfigmapref)_ | BlueprintRef references a ConfigMap in the DPU namespace carrying the<br />single-file blueprint YAML (default key: blueprint.yaml). |  | Required: \{\} <br /> |
+| `profile` _string_ | Profile is the blueprint profile name, for example ra22-SPX_Multiplane. |  | MaxLength: 253 <br />MinLength: 1 <br />Required: \{\} <br /> |
+| `platformType` _string_ | PlatformType is the blueprint platform type. Empty lets the library<br />resolve it automatically. |  | MaxLength: 253 <br />MinLength: 1 <br />Optional: \{\} <br /> |
+| `parameters` _object (keys:string, values:string)_ | Parameters passes blueprint-wide planner parameters (for example planes,<br />overlay, or host-level roles such as "ew" / "ew,ns"). Must not contain<br />deployment_mode, which dpu-agent sets via BuildOptions.Environment. |  | Optional: \{\} <br /> |
 
 
 #### DPU
@@ -3044,7 +3081,8 @@ _Appears in:_
 DPUFlavorSpec defines the content of DPUFlavor.
 Config-only fields (grub, sysctl, nvconfig, ovs, packages, systemdServices,
 containerdConfig, agent-applied configFiles, serviceReadiness,
-ewNicConfigurations, dma, virtualFunctions) may be updated in place.
+nicConfigurations, ewNicConfigurations, dma, virtualFunctions) may be
+updated in place. dmsBlueprint is write-once (unset -> set allowed once).
 Immutable fields require a new DPUFlavor.
 
 
@@ -3070,7 +3108,9 @@ _Appears in:_
 | `systemReservedResources` _[ResourceList](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.34/#resourcelist-v1-core)_ | SystemReservedResources indicates the resources that are consumed by<br />the system (OS, OVS, DPF system etc) and are not made available for<br />DPUServices to consume. DPUServices can consume the difference between<br />DPUResources and SystemReservedResources. This field must not be<br />specified if dpuResources are not specified. |  | Optional: \{\} <br /> |
 | `dpuMode` _[DpuModeType](#dpumodetype)_ | DpuMode is deprecated and no longer used by provisioning workflows.<br />Deployment mode is sourced from DPFOperatorConfig and exposed on<br />DPU.status.deploymentMode. |  | Enum: [dpu zero-trust nic] <br />Optional: \{\} <br /> |
 | `hostNetworkInterfaceConfigs` _[NetworkInterfaceConfig](#networkinterfaceconfig) array_ | HostNetworkInterfaceConfigs contains the configuration for the host-side<br />network interfaces. |  | Optional: \{\} <br /> |
-| `ewNicConfigurations` _[NicConfiguration](#nicconfiguration) array_ | EWNicConfigurations lists per-NIC configuration for the E/W NICs.<br />Only the first entry is applied in this release; additional entries are<br />ignored until a future release adds multi-NIC support. The field is<br />modeled as a list now so the API shape does not need to change when<br />multiple entries are supported. |  | MaxItems: 16 <br />Optional: \{\} <br /> |
+| `dmsBlueprint` _[DMSBlueprintSpec](#dmsblueprintspec)_ | DMSBlueprint configures the DMS blueprint for this DPUFlavor (for example<br />Spectrum-X, or future MRC/InfiniBand profiles). Instead of configuring a<br />blueprint per NIC, dpu-agent compiles a single plan from it covering all<br />managed NICs. Write-once on update (unset -> set allowed once). |  | Optional: \{\} <br /> |
+| `nicConfigurations` _[NicConfiguration](#nicconfiguration) array_ | NicConfigurations lists per-NIC configuration and NV overrides applied<br />on top of the blueprint plan. Replaces ewNicConfigurations. In this<br />release only selector.role="ew" is supported. |  | MaxItems: 16 <br />Optional: \{\} <br /> |
+| `ewNicConfigurations` _[NicConfiguration](#nicconfiguration) array_ | EWNicConfigurations lists per-NIC configuration for the E/W NICs.<br />Only the first entry is applied in this release; additional entries are<br />ignored until a future release adds multi-NIC support.<br />Deprecated: use nicConfigurations (with selector.role="ew") and top-level<br />dmsBlueprint. Kept so existing DPUFlavors stay valid. |  | MaxItems: 16 <br />Optional: \{\} <br /> |
 | `serviceReadiness` _[ServiceReadiness](#servicereadiness)_ | serviceReadiness configures the Service Readiness phase. |  | Optional: \{\} <br /> |
 
 
@@ -3991,6 +4031,24 @@ _Appears in:_
 | `nodeSelector` _object (keys:string, values:string)_ | NodeSelector is used to specify a subnet of control plane nodes to<br />deploy keepalived instances.<br />Note: keepalived instances are always deployed on control plane nodes |  | Optional: \{\} <br /> |
 
 
+#### LinkType
+
+_Underlying type:_ _string_
+
+LinkType describes the link type (Ethernet or Infiniband).
+
+_Validation:_
+- Enum: [Ethernet Infiniband]
+
+_Appears in:_
+- [NicConfiguration](#nicconfiguration)
+
+| Field | Description |
+| --- | --- |
+| `Ethernet` | LinkTypeEthernet configures Ethernet link type.<br /> |
+| `Infiniband` | LinkTypeInfiniband configures Infiniband link type.<br /> |
+
+
 #### NVConfig
 
 
@@ -4008,6 +4066,22 @@ _Appears in:_
 | `device` _string_ | Device is the device to which the configuration applies. If not<br />specified, the configuration applies to all. Supported values: "*"<br />(wildcard for all devices), "p0"/"P0" (port 0), "p1"/"P1" (port 1).<br />Case-insensitive. |  | Enum: [* p0 p1 P0 P1] <br />Optional: \{\} <br /> |
 | `parameters` _string array_ | Parameters are the parameters to be set for the device.<br />DELAY_HOST_OS_INIT=ENABLE_USER (0x3) holds the host at UEFI and is<br />rejected by the DPU agent outside zero-trust, where the agent needs the<br />host to reach the kube-apiserver. |  | MaxItems: 64 <br />MinItems: 1 <br />items:MaxLength: 200 <br />items:Pattern: `^[^=\s]+=[^\s]*$` <br />Optional: \{\} <br /> |
 | `force` _boolean_ | force applies the parameters with `mlxconfig --force` and skips the<br />`mlxconfig q` filter, so parameters firmware does not yet expose are<br />applied now instead of deferred to a later reboot. Required when a<br />parameter is gated behind another parameter in the same batch. Requires<br />DOCA 3.5.0 or later; on an older DOCA version the operation fails.<br />`--force` skips validation for the whole batch, so an invalid value is<br />applied silently. Ignored under<br />`spec.hostNetworkInterfaceConfigs[].nvconfig`. |  | Optional: \{\} <br /> |
+
+
+#### NetworkBaySpec
+
+
+
+NetworkBaySpec configures a ConnectX-9 Network Bay card.
+
+
+
+_Appears in:_
+- [NicConfiguration](#nicconfiguration)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `conf` _string_ | Conf is the mlxconfig system configuration profile name. The daemon<br />resolves the profile parameters for the device's detected Network Bay<br />ASIC and manages them through the regular mlxconfig validation and<br />apply flow. |  | Required: \{\} <br /> |
 
 
 #### NetworkInterfaceConfig
@@ -4042,12 +4116,49 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
+| `selector` _[NicSelector](#nicselector)_ | Selector identifies which NICs this entry applies to. Required under<br />nicConfigurations; disallowed under deprecated ewNicConfigurations. |  | Optional: \{\} <br /> |
 | `numVfs` _integer_ | Number of VFs to be configured |  | Required: \{\} <br /> |
-| `linkType` _[LinkTypeEnum](https://github.com/Mellanox/nic-configuration-operator/blob/main/docs/api-reference.md#linktypeenum-string-alias)_ | LinkType to be configured, Ethernet\|Infiniband. Required unless<br />networkBay is configured; for Network Bay the link type is governed by<br />the system configuration and must not be set. |  | Enum: [Ethernet Infiniband] <br />Optional: \{\} <br /> |
-| `spectrumXOptimized` _[SpectrumXOptimizedSpec](https://github.com/Mellanox/nic-configuration-operator/blob/main/docs/api-reference.md#spectrumxoptimizedspec)_ | Spectrum-X optimization settings. Works only with linkType==Ethernet &&<br />numVfs==1. RawNvConfig parameters, if provided, are merged as overrides<br />on top of Spectrum-X calculated params. |  |  |
-| `rawNvConfig` _[NvConfigParam](https://github.com/Mellanox/nic-configuration-operator/blob/main/docs/api-reference.md#nvconfigparam) array_ | List of arbitrary nv config parameters |  |  |
-| `networkBay` _[NetworkBaySpec](https://github.com/Mellanox/nic-configuration-operator/blob/main/docs/api-reference.md#networkbayspec)_ | NetworkBay configures a ConnectX-9 Network Bay card (per-ASIC<br />set_system_conf). Allowed only for ConnectX-9 (nicType 1025). |  | Optional: \{\} <br /> |
+| `linkType` _[LinkType](#linktype)_ | LinkType to be configured, Ethernet\|Infiniband. Required unless<br />networkBay is configured; for Network Bay the link type is governed by<br />the system configuration and must not be set. |  | Enum: [Ethernet Infiniband] <br />Optional: \{\} <br /> |
+| `spectrumXOptimized` _[SpectrumXOptimizedSpec](#spectrumxoptimizedspec)_ | Legacy Spectrum-X optimization settings kept only for deprecated<br />ewNicConfigurations (disallowed in nicConfigurations; use top-level<br />dmsBlueprint). Works only with linkType==Ethernet && numVfs==1.<br />RawNvConfig parameters are merged as overrides on top of Spectrum-X<br />calculated params. |  | Optional: \{\} <br /> |
+| `rawNvConfig` _[NvConfigParam](#nvconfigparam) array_ | List of arbitrary nv config parameters |  | Optional: \{\} <br /> |
+| `networkBay` _[NetworkBaySpec](#networkbayspec)_ | NetworkBay configures a ConnectX-9 Network Bay card (per-ASIC<br />set_system_conf). Allowed only for ConnectX-9 (nicType 1025). |  | Optional: \{\} <br /> |
 | `force` _boolean_ | Force passes `--force` to mlxconfig set commands. When set, the daemon<br />applies the nv config batch and set_system_conf with --force, letting<br />mlxconfig accept a batch it would otherwise refuse due to implicit<br />parameter dependencies. | false | Optional: \{\} <br /> |
+
+
+#### NicRole
+
+_Underlying type:_ _string_
+
+NicRole identifies the traffic plane of a NIC configuration entry.
+
+_Validation:_
+- Enum: [ew]
+
+_Appears in:_
+- [NicSelector](#nicselector)
+
+| Field | Description |
+| --- | --- |
+| `ew` | NicRoleEW selects east-west NICs (ConnectX-9).<br /> |
+
+
+#### NicSelector
+
+
+
+NicSelector selects which NICs a NicConfiguration entry applies to.
+Modeled as a struct so future releases can add N/S and device-level
+matchers (such as netdevs, pciAddresses, or deviceType) without breaking
+the API.
+
+
+
+_Appears in:_
+- [NicConfiguration](#nicconfiguration)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `role` _[NicRole](#nicrole)_ | Role selects NICs by traffic plane. Only "ew" is supported in this<br />release. |  | Enum: [ew] <br />Required: \{\} <br /> |
 
 
 #### NodeEffect
@@ -4109,6 +4220,23 @@ _Appears in:_
 _Appears in:_
 - [NodeRebootMethod](#noderebootmethod)
 
+
+
+#### NvConfigParam
+
+
+
+NvConfigParam defines a native mlxconfig parameter assignment.
+
+
+
+_Appears in:_
+- [NicConfiguration](#nicconfiguration)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `name` _string_ | Name of the arbitrary nvconfig parameter |  | MaxLength: 64 <br />Required: \{\} <br /> |
+| `value` _string_ | Value of the arbitrary nvconfig parameter |  | MaxLength: 128 <br />Required: \{\} <br /> |
 
 
 #### ObservedSecretKeyRef
@@ -4437,6 +4565,28 @@ _Appears in:_
 | --- | --- |
 | `DPUServiceCriticalPodsReady` | GateDPUServiceCriticalPodsReady waits for<br />DPU.status.operationalConditions[DPUServiceCriticalPodsReady] == True.<br /> |
 | `OperationalReady` | GateOperationalReady waits for<br />DPU.status.operationalConditions[OperationalReady] == True.<br /> |
+
+
+#### SpectrumXOptimizedSpec
+
+
+
+SpectrumXOptimizedSpec enables legacy NCO Spectrum-X specific optimizations.
+
+Deprecated: use top-level DPUFlavorSpec.DMSBlueprint.
+
+
+
+_Appears in:_
+- [NicConfiguration](#nicconfiguration)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `enabled` _boolean_ | Optimize Spectrum X |  | Required: \{\} <br /> |
+| `version` _string_ | Version of the Spectrum-X architecture to optimize for. Should match the<br />name of the config map with Spectrum-X profile |  | Required: \{\} <br /> |
+| `overlay` _string_ | Overlay mode to be configured<br />Can be "l3" or "none" | none | Enum: [l3 none] <br />Optional: \{\} <br /> |
+| `multiplaneMode` _string_ | Multiplane mode to be configured<br />Can be "none", "swplb", "hwplb", or "uniplane" | none | Enum: [none swplb hwplb uniplane] <br />Optional: \{\} <br /> |
+| `numberOfPlanes` _integer_ | Number of planes to be configured | 1 | Enum: [1 2 4] <br />Optional: \{\} <br /> |
 
 
 #### SpiffeStatus

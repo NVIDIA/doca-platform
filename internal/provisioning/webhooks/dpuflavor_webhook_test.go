@@ -22,7 +22,6 @@ import (
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	cutil "github.com/nvidia/doca-platform/internal/provisioning/controllers/util"
 
-	nicconfigv1alpha1 "github.com/Mellanox/nic-configuration-operator/api/v1alpha1"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
@@ -32,6 +31,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 var _ = Describe("DPUFlavor", func() {
@@ -385,10 +385,12 @@ var _ = Describe("DPUFlavor", func() {
 			err := k8sClient.Create(ctx, obj)
 			Expect(err).NotTo(HaveOccurred())
 
-			obj.Spec.EWNicConfigurations = []provisioningv1.NicConfiguration{{
-				NumVfs:   1,
-				LinkType: nicconfigv1alpha1.LinkTypeEnum("Ethernet"),
-			}}
+			obj.Spec.EWNicConfigurations = []provisioningv1.NicConfiguration{
+				{
+					NumVfs:   1,
+					LinkType: provisioningv1.LinkTypeEthernet,
+				},
+			}
 			err = k8sClient.Update(ctx, obj)
 			Expect(err).NotTo(HaveOccurred())
 
@@ -397,6 +399,91 @@ var _ = Describe("DPUFlavor", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(objFetched.Spec.EWNicConfigurations).To(HaveLen(1))
 			Expect(objFetched.Spec.EWNicConfigurations[0].NumVfs).To(Equal(1))
+		})
+
+		It("spec.nicConfigurations is mutable", func() {
+			obj := createObj("obj-nic-configs")
+			err := k8sClient.Create(ctx, obj)
+			Expect(err).NotTo(HaveOccurred())
+
+			orig := obj.DeepCopy()
+			obj.Spec.NicConfigurations = []provisioningv1.NicConfiguration{
+				{
+					Selector: provisioningv1.NicSelector{
+						Role: provisioningv1.NicRoleEW,
+					},
+					NumVfs:   4,
+					LinkType: provisioningv1.LinkTypeEthernet,
+				},
+			}
+			err = k8sClient.Patch(ctx, obj, client.MergeFrom(orig))
+			Expect(err).NotTo(HaveOccurred())
+
+			objFetched := &provisioningv1.DPUFlavor{}
+			err = k8sClient.Get(ctx, getObjKey(obj), objFetched)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(objFetched.Spec.NicConfigurations).To(HaveLen(1))
+			Expect(objFetched.Spec.NicConfigurations[0].NumVfs).To(Equal(4))
+		})
+
+		It("spec.dmsBlueprint is write-once and supports in-place upgrade from spectrumXOptimized", func() {
+			obj := createObj("obj-dmsblueprint-write-once")
+			obj.Spec.EWNicConfigurations = []provisioningv1.NicConfiguration{
+				{
+					NumVfs:   1,
+					LinkType: provisioningv1.LinkTypeEthernet,
+					SpectrumXOptimized: &provisioningv1.SpectrumXOptimizedSpec{
+						Enabled: true,
+						Version: "RA2.2",
+					},
+				},
+			}
+			err := k8sClient.Create(ctx, obj)
+			Expect(err).NotTo(HaveOccurred())
+
+			// One-time unset -> set transition while migrating from ewNicConfigurations to nicConfigurations.
+			orig := obj.DeepCopy()
+			obj.Spec.EWNicConfigurations = nil
+			obj.Spec.DMSBlueprint = provisioningv1.DMSBlueprintSpec{
+				BlueprintRef: provisioningv1.BlueprintConfigMapRef{
+					Name: "spcx-blueprints-r1",
+				},
+				Profile: "ra22-SPX_Multiplane",
+				Parameters: map[string]string{
+					"planes": "2",
+				},
+			}
+			obj.Spec.NicConfigurations = []provisioningv1.NicConfiguration{
+				{
+					Selector: provisioningv1.NicSelector{
+						Role: provisioningv1.NicRoleEW,
+					},
+					NumVfs:   4,
+					LinkType: provisioningv1.LinkTypeEthernet,
+				},
+			}
+			err = k8sClient.Patch(ctx, obj, client.MergeFrom(orig))
+			Expect(err).NotTo(HaveOccurred())
+
+			objFetched := &provisioningv1.DPUFlavor{}
+			err = k8sClient.Get(ctx, getObjKey(obj), objFetched)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(objFetched.Spec.DMSBlueprint.IsZero()).To(BeFalse())
+			Expect(objFetched.Spec.DMSBlueprint.BlueprintRef.Key).To(BeEmpty())
+
+			// Subsequent update to dmsBlueprint must be rejected.
+			origFetched := objFetched.DeepCopy()
+			objFetched.Spec.DMSBlueprint.Parameters["planes"] = "4"
+			err = k8sClient.Patch(ctx, objFetched, client.MergeFrom(origFetched))
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("dmsBlueprint is immutable once set"))
+
+			// Clearing dmsBlueprint must also be rejected.
+			objFetched = origFetched.DeepCopy()
+			objFetched.Spec.DMSBlueprint = provisioningv1.DMSBlueprintSpec{}
+			err = k8sClient.Patch(ctx, objFetched, client.MergeFrom(origFetched))
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("dmsBlueprint is immutable once set"))
 		})
 
 		It("spec.dma is mutable", func() {
@@ -1312,6 +1399,155 @@ spec:
 			_, err := webhook.ValidateUpdate(ctx, old, updated)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("type=agent-applied with operation=append"))
+		})
+
+		It("ValidateCreate emits deprecation warnings for ewNicConfigurations and spectrumXOptimized", func() {
+			webhook := &DPUFlavor{}
+			obj := &provisioningv1.DPUFlavor{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "legacy-ew-flavor",
+					Namespace: "default",
+				},
+				Spec: provisioningv1.DPUFlavorSpec{
+					EWNicConfigurations: []provisioningv1.NicConfiguration{
+						{
+							NumVfs:   1,
+							LinkType: provisioningv1.LinkTypeEthernet,
+							SpectrumXOptimized: &provisioningv1.SpectrumXOptimizedSpec{
+								Enabled: true,
+								Version: "RA2.2",
+							},
+						},
+					},
+				},
+			}
+
+			warnings, err := webhook.ValidateCreate(ctx, obj)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(warnings).To(ContainElement(ContainSubstring("spec.ewNicConfigurations is deprecated")))
+			Expect(warnings).To(ContainElement(ContainSubstring("spectrumXOptimized is deprecated")))
+		})
+
+		It("ValidateCreate rejects blank dmsBlueprint fields, deployment_mode parameter, and blank rawNvConfig name", func() {
+			webhook := &DPUFlavor{}
+
+			blankName := &provisioningv1.DPUFlavor{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "blank-bp-name",
+					Namespace: "default",
+				},
+				Spec: provisioningv1.DPUFlavorSpec{
+					DMSBlueprint: provisioningv1.DMSBlueprintSpec{
+						BlueprintRef: provisioningv1.BlueprintConfigMapRef{
+							Name: "   ",
+						},
+						Profile: "ra22-SPX_Multiplane",
+					},
+				},
+			}
+			_, err := webhook.ValidateCreate(ctx, blankName)
+			Expect(err).To(MatchError(ContainSubstring("blueprintRef.name must not be blank")))
+
+			blankKey := blankName.DeepCopy()
+			blankKey.Spec.DMSBlueprint.BlueprintRef.Name = "spcx-blueprints-r1"
+			blankKey.Spec.DMSBlueprint.BlueprintRef.Key = "   "
+			_, err = webhook.ValidateCreate(ctx, blankKey)
+			Expect(err).To(MatchError(ContainSubstring("blueprintRef.key must not be blank")))
+
+			blankProfile := blankName.DeepCopy()
+			blankProfile.Spec.DMSBlueprint.BlueprintRef.Name = "spcx-blueprints-r1"
+			blankProfile.Spec.DMSBlueprint.Profile = "  "
+			_, err = webhook.ValidateCreate(ctx, blankProfile)
+			Expect(err).To(MatchError(ContainSubstring("profile must not be blank")))
+
+			blankPlatform := blankProfile.DeepCopy()
+			blankPlatform.Spec.DMSBlueprint.Profile = "ra22-SPX_Multiplane"
+			blankPlatform.Spec.DMSBlueprint.PlatformType = "   "
+			_, err = webhook.ValidateCreate(ctx, blankPlatform)
+			Expect(err).To(MatchError(ContainSubstring("platformType must not be blank")))
+
+			reservedParam := blankProfile.DeepCopy()
+			reservedParam.Spec.DMSBlueprint.Profile = "ra22-SPX_Multiplane"
+			reservedParam.Spec.DMSBlueprint.Parameters = map[string]string{
+				"deployment_mode": "bare-metal",
+			}
+			_, err = webhook.ValidateCreate(ctx, reservedParam)
+			Expect(err).To(MatchError(ContainSubstring("deployment_mode")))
+
+			blankRaw := &provisioningv1.DPUFlavor{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "blank-raw-param",
+					Namespace: "default",
+				},
+				Spec: provisioningv1.DPUFlavorSpec{
+					NicConfigurations: []provisioningv1.NicConfiguration{
+						{
+							Selector: provisioningv1.NicSelector{
+								Role: provisioningv1.NicRoleEW,
+							},
+							NumVfs:   1,
+							LinkType: provisioningv1.LinkTypeEthernet,
+							RawNvConfig: []provisioningv1.NvConfigParam{
+								{
+									Name:  "   ",
+									Value: "1",
+								},
+							},
+						},
+					},
+				},
+			}
+			_, err = webhook.ValidateCreate(ctx, blankRaw)
+			Expect(err).To(MatchError(ContainSubstring("nicConfigurations[0].rawNvConfig[0].name must not be blank")))
+
+			blankLegacyRaw := &provisioningv1.DPUFlavor{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "blank-legacy-raw-param",
+					Namespace: "default",
+				},
+				Spec: provisioningv1.DPUFlavorSpec{
+					EWNicConfigurations: []provisioningv1.NicConfiguration{
+						{
+							NumVfs:   1,
+							LinkType: provisioningv1.LinkTypeEthernet,
+							RawNvConfig: []provisioningv1.NvConfigParam{
+								{
+									Name:  "   ",
+									Value: "1",
+								},
+							},
+						},
+					},
+				},
+			}
+			_, err = webhook.ValidateCreate(ctx, blankLegacyRaw)
+			Expect(err).To(MatchError(ContainSubstring("ewNicConfigurations[0].rawNvConfig[0].name must not be blank")))
+		})
+
+		It("ValidateUpdate enforces write-once semantics on dmsBlueprint", func() {
+			webhook := &DPUFlavor{}
+			old := &provisioningv1.DPUFlavor{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "bp-write-once-unit",
+					Namespace: "default",
+				},
+			}
+			withBP := old.DeepCopy()
+			withBP.Spec.DMSBlueprint = provisioningv1.DMSBlueprintSpec{
+				BlueprintRef: provisioningv1.BlueprintConfigMapRef{
+					Name: "spcx-blueprints-r1",
+				},
+				Profile: "ra22-SPX_Multiplane",
+			}
+
+			warnings, err := webhook.ValidateUpdate(ctx, old, withBP)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(warnings).To(BeEmpty())
+
+			changed := withBP.DeepCopy()
+			changed.Spec.DMSBlueprint.Profile = "other-profile"
+			_, err = webhook.ValidateUpdate(ctx, withBP, changed)
+			Expect(err).To(MatchError(ContainSubstring("dmsBlueprint is immutable once set")))
 		})
 	})
 })
