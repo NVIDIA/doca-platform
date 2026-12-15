@@ -89,19 +89,50 @@ spec:
 
 Hostless DPUs do not have a host node for DPF to drain, taint, or run host-side actions on. For this reason, `customAction`, custom scripts, and external node-effect workflows are not recommended for hostless provisioning.
 
+# DPUFlavor NVConfig and Virtual Functions
+
+Do not reuse a hosted `DPUFlavor` that sets the global `NUM_OF_VFS` NVConfig parameter on a hostless DPU:
+
+* In DPU mode (`INTERNAL_CPU_MODEL=1`) with default per-function VF settings (`PF_NUM_OF_VF_VALID=0`), the global `NUM_OF_VFS` parameter applies only to host PFs. Because a hostless DPU has no external host PFs, firmware keeps `NUM_OF_VFS` at `current=0` across resets, causing `dpu-agent` to exhaust its reboot sequence limit in `DPU Config`.
+* **If DPU-side VFs are not needed (SF-only workloads):** omit `NUM_OF_VFS` from `spec.nvconfig`.
+* **If DPU-side VFs are needed (on the DPU ECPF):** enable per-function VF limits in `spec.nvconfig` with `force: true`, `SRIOV_EN=1`, `PF_NUM_OF_VF_VALID=1`, and `PF_NUM_OF_VF=<count>`, and declare the VF pools in `spec.virtualFunctions` (alongside explicit `spec.scalableFunctions` if SFs are also used). See [Configure DPU Virtual Functions](dpu-virtual-functions.md) and the [DPUFlavor API reference](../developer-guides/api/dpuflavor.md#nvconfig-parameters-for-virtual-functions).
+
+```yaml
+spec:
+  nvconfig:
+    - device: "*"
+      force: true
+      parameters:
+        - SRIOV_EN=1
+        - PF_NUM_OF_VF_VALID=1
+        - PF_NUM_OF_VF=8
+  virtualFunctions:
+    - count: 8
+      device: "*"
+      poolName: bf_vf
+```
+
+# Service Chains and Host PF Interfaces
+
+Because a hostless DPU has no external host, host PF representor interfaces (`interfaceType: pf`, such as `pf0hpf` and `pf1hpf`) do not exist on the DPU eswitch:
+
+* Do not reference host PF interfaces in `DPUDeployment` `spec.serviceChains` targeting hostless DPUs.
+* If hosted and hostless DPUs share the same cluster, add a `nodeSelector` to host-PF `DPUServiceInterface` resources so they are not reconciled on hostless DPU nodes.
+
 # Reboot Behavior
 
 Hostless reboot handling is different from the usual zero-trust flow.
 
 In the normal zero-trust flow, the environment may need to coordinate host-side actions or external reboot handling. In hostless DPU provisioning, DPF owns the DPU reboot workflow:
 
-* The DPU agent reports `HostlessDPUReboot`.
-* The DPU controller moves the DPU to the rebooting phase.
-* The Redfish reboot handler triggers a DPU ARM restart through Redfish.
-* The controller waits for the DPU OS to report running and for the DPU agent to report a fresh startup before continuing provisioning.
+* The DPU agent runs its normal reboot-method discovery and reports a standard reboot method (`PowerCycle`, `SystemReboot`, `SystemLevelReset`, `FirmwareReset`, `DPUWarmReboot`, or `NoAction`), subject to the standard reboot sequence limit of 5.
+* `NoAction` continues provisioning. `FirmwareReset` and `DPUWarmReboot` are applied by the DPU itself while staying in `DPU Config`.
+* For `PowerCycle`, `SystemReboot`, and `SystemLevelReset`, the DPU controller moves the DPU to the `Rebooting` phase.
+* In `Rebooting`, the Redfish reboot handler resets the hostless DPU SoC/NIC using the BMC Redfish `Oem/Nvidia/SOC.ForceReset` action, regardless of which host-reboot method the agent reported.
+* The controller waits for the DPU OS to report running (`OsIsRunning`) and for the DPU agent to report a fresh startup before continuing provisioning.
 
 Users do not need to integrate a custom reboot script, external reboot controller, or host-side reboot mechanism for this flow.
 
 # Summary
 
-Use hostless DPU provisioning when a DPU is managed directly through Redfish without a host-side node or host agent. Deploy DPF in zero-trust mode, keep `skipDPUNodeDiscovery: true`, avoid `DPUDiscovery`, create labeled `DPUDevice` objects manually, and use `nodeEffect.noEffect`.
+Use hostless DPU provisioning when a DPU is managed directly through Redfish without a host-side node or host agent. Deploy DPF in zero-trust mode, keep `skipDPUNodeDiscovery: true`, avoid `DPUDiscovery`, create labeled `DPUDevice` objects manually, use `nodeEffect.noEffect`, omit global `NUM_OF_VFS` from hostless `DPUFlavor`s (using `PF_NUM_OF_VF_VALID=1` and `PF_NUM_OF_VF` with `force: true` when DPU-side VFs are required), and avoid host PF interfaces (`pf0hpf`/`pf1hpf`) in hostless service chains.
