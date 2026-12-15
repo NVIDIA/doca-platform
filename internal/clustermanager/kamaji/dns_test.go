@@ -274,7 +274,7 @@ var _ = Describe("Kamaji Handler - DPU cluster DNS Service", func() {
 		dpfOperatorConfig := createDPFOperatorConfig(testNS.Name)
 		createHostCoreDNS(dpuCluster, dpfOperatorConfig.Namespace, 30012, 30013, 1)
 		tcp.Spec.NetworkProfile.ServiceCIDRs = nil
-		tcp.Spec.NetworkProfile.ServiceCIDR = "172.16.0.0/16"
+		tcp.Spec.NetworkProfile.ServiceCIDR = "172.16.0.0/16" //nolint:staticcheck // SA1019: exercises the deprecated-field fallback
 
 		reconcileDNS()
 

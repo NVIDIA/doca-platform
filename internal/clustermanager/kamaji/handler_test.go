@@ -22,6 +22,7 @@ import (
 	operatorv1 "github.com/nvidia/doca-platform/api/operator/v1alpha1"
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	"github.com/nvidia/doca-platform/internal/operator/inventory"
+	cutil "github.com/nvidia/doca-platform/internal/provisioning/controllers/util"
 	testutils "github.com/nvidia/doca-platform/test/utils"
 	kamajiv1 "github.com/nvidia/doca-platform/third_party/forked/github.com/clastix/kamaji/api/v1alpha1"
 
@@ -1003,6 +1004,8 @@ var _ = Describe("Kamaji Handler - TenantControlPlane Creation", func() {
 			By("Verifying controller-manager profiling parameter")
 			Expect(tcp.Spec.ControlPlane.Deployment.ExtraArgs.ControllerManager).To(ContainElement("--profiling=false"))
 
+			By("Verifying controller-manager binds to the IPv4 wildcard")
+			Expect(tcp.Spec.ControlPlane.Deployment.ExtraArgs.ControllerManager).To(ContainElement("--bind-address=0.0.0.0"))
 		})
 
 		It("should create TenantControlPlane with correct kube-scheduler ExtraArgs", func() {
@@ -1031,6 +1034,8 @@ var _ = Describe("Kamaji Handler - TenantControlPlane Creation", func() {
 			By("Verifying scheduler profiling parameter")
 			Expect(tcp.Spec.ControlPlane.Deployment.ExtraArgs.Scheduler).To(ContainElement("--profiling=false"))
 
+			By("Verifying scheduler binds to the IPv4 wildcard")
+			Expect(tcp.Spec.ControlPlane.Deployment.ExtraArgs.Scheduler).To(ContainElement("--bind-address=0.0.0.0"))
 		})
 
 		It("should use the default DataStore when spec.dataStore is unset", func() {
@@ -1090,8 +1095,8 @@ var _ = Describe("Kamaji Handler - TenantControlPlane Creation", func() {
 			By("Verifying all ExtraArgs components are present")
 			Expect(tcp.Spec.ControlPlane.Deployment.ExtraArgs).NotTo(BeNil())
 			Expect(tcp.Spec.ControlPlane.Deployment.ExtraArgs.APIServer).To(HaveLen(7))
-			Expect(tcp.Spec.ControlPlane.Deployment.ExtraArgs.ControllerManager).To(HaveLen(1))
-			Expect(tcp.Spec.ControlPlane.Deployment.ExtraArgs.Scheduler).To(HaveLen(1))
+			Expect(tcp.Spec.ControlPlane.Deployment.ExtraArgs.ControllerManager).To(HaveLen(2))
+			Expect(tcp.Spec.ControlPlane.Deployment.ExtraArgs.Scheduler).To(HaveLen(2))
 
 			By("Verifying profiling is disabled for all components")
 			Expect(tcp.Spec.ControlPlane.Deployment.ExtraArgs.APIServer).To(ContainElement("--profiling=false"))
@@ -1237,6 +1242,84 @@ var _ = Describe("Kamaji Handler - CoreDNS addon", func() {
 		Expect(got.ResourceVersion).To(Equal(resourceVersionBefore))
 	})
 })
+
+var _ = Describe("Kamaji Handler - TenantControlPlane upgrade", func() {
+	var (
+		testNS  *corev1.Namespace
+		handler *clusterHandler
+	)
+
+	BeforeEach(func() {
+		testNS = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "testns-"}}
+		Expect(k8sClient.Create(ctx, testNS)).To(Succeed())
+		DeferCleanup(k8sClient.Delete, ctx, testNS)
+
+		handler = &clusterHandler{
+			Client: k8sClient,
+			Scheme: scheme.Scheme,
+		}
+	})
+
+	upgradeTCP := func(controllerManagerArgs, schedulerArgs []string) *kamajiv1.ControlPlaneExtraArgs {
+		dpuCluster := &provisioningv1.DPUCluster{
+			ObjectMeta: metav1.ObjectMeta{Name: "legacy-cluster", Namespace: testNS.Name},
+			Spec: provisioningv1.DPUClusterSpec{
+				Type:     string(provisioningv1.KamajiCluster),
+				MaxNodes: 100,
+			},
+		}
+		Expect(k8sClient.Create(ctx, dpuCluster)).To(Succeed())
+		DeferCleanup(testutils.CleanupAndWait, ctx, k8sClient, dpuCluster)
+
+		tcp, err := expectedTenantControlPlane(dpuCluster, scheme.Scheme, int32(30443), inventory.DefaultFlannelPodCIDR)
+		Expect(err).NotTo(HaveOccurred())
+		tcp.Spec.Kubernetes.Version = "v1.34.1"
+		tcp.Spec.ControlPlane.Deployment.ExtraArgs.ControllerManager = controllerManagerArgs
+		tcp.Spec.ControlPlane.Deployment.ExtraArgs.Scheduler = schedulerArgs
+		Expect(k8sClient.Create(ctx, tcp)).To(Succeed())
+		DeferCleanup(k8sClient.Delete, ctx, tcp)
+		apiServerArgs := tcp.Spec.ControlPlane.Deployment.ExtraArgs.APIServer
+
+		nn := types.NamespacedName{Name: tcp.Name, Namespace: tcp.Namespace}
+		Expect(handler.upgradeTenantControlPlane(ctx, nn)).To(Succeed())
+
+		got := &kamajiv1.TenantControlPlane{}
+		Expect(k8sClient.Get(ctx, nn, got)).To(Succeed())
+		Expect(got.Spec.Kubernetes.Version).To(Equal(cutil.KubernetesVersion))
+		extraArgs := got.Spec.ControlPlane.Deployment.ExtraArgs
+		Expect(extraArgs).NotTo(BeNil())
+		Expect(extraArgs.APIServer).To(Equal(apiServerArgs))
+		return extraArgs
+	}
+
+	It("should enforce an IPv4 bind address without losing unrelated component arguments", func() {
+		extraArgs := upgradeTCP([]string{"--profiling=false"}, []string{"--profiling=false", "--bind-address=::"})
+
+		Expect(extraArgs.ControllerManager).To(Equal([]string{"--profiling=false", "--bind-address=0.0.0.0"}))
+		Expect(extraArgs.Scheduler).To(Equal([]string{"--profiling=false", "--bind-address=0.0.0.0"}))
+	})
+
+	It("should add the IPv4 bind address when component arguments are missing", func() {
+		extraArgs := upgradeTCP(nil, nil)
+
+		Expect(extraArgs.ControllerManager).To(Equal([]string{"--bind-address=0.0.0.0"}))
+		Expect(extraArgs.Scheduler).To(Equal([]string{"--bind-address=0.0.0.0"}))
+	})
+})
+
+var _ = DescribeTable("withIPv4BindAddress",
+	func(args, want []string) {
+		Expect(withIPv4BindAddress(args)).To(Equal(want))
+	},
+	Entry("adds the bind address to nil arguments",
+		nil, []string{"--bind-address=0.0.0.0"}),
+	Entry("replaces the IPv6 bind address and preserves other arguments in order",
+		[]string{"--a", "--bind-address=::", "--b"}, []string{"--a", "--b", "--bind-address=0.0.0.0"}),
+	Entry("drops the bare bind address flag",
+		[]string{"--bind-address", "--bind-address-extra=true"}, []string{"--bind-address-extra=true", "--bind-address=0.0.0.0"}),
+	Entry("keeps arguments that already end with the IPv4 bind address",
+		[]string{"--a", "--bind-address=0.0.0.0"}, []string{"--a", "--bind-address=0.0.0.0"}),
+)
 
 var _ = Describe("Kamaji Handler - pod CIDR", func() {
 	var (

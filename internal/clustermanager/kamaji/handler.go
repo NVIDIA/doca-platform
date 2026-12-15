@@ -76,6 +76,7 @@ const (
 	kubernetesNodeRoleMaster       = "node-role.kubernetes.io/master"
 	kubernetesNodeRoleControlPlane = "node-role.kubernetes.io/control-plane"
 	kamajiFieldOwner               = "kamaji-cluster-manager"
+	bindAddressFlag                = "--bind-address"
 
 	// serviceCIDR is the Service range every DPU cluster is created with. The DNS Service the DPU
 	// cluster resolves against derives its ClusterIP from it.
@@ -526,6 +527,16 @@ func (cm *clusterHandler) upgradeTenantControlPlane(ctx context.Context, nn type
 			}
 		}
 
+		// Control planes created before the bind address override would otherwise come up
+		// with Kamaji's "::" default after the upgrade.
+		extraArgs := latest.Spec.ControlPlane.Deployment.ExtraArgs
+		if extraArgs == nil {
+			extraArgs = &kamajiv1.ControlPlaneExtraArgs{}
+			latest.Spec.ControlPlane.Deployment.ExtraArgs = extraArgs
+		}
+		extraArgs.ControllerManager = withIPv4BindAddress(extraArgs.ControllerManager)
+		extraArgs.Scheduler = withIPv4BindAddress(extraArgs.Scheduler)
+
 		// Clear managedFields to avoid conflicts with server-side apply
 		latest.SetManagedFields(nil)
 		latest.SetGroupVersionKind(kamajiv1.GroupVersion.WithKind("TenantControlPlane"))
@@ -533,6 +544,21 @@ func (cm *clusterHandler) upgradeTenantControlPlane(ctx context.Context, nn type
 		// Apply the update
 		return cm.Client.Patch(ctx, latest, client.Apply, client.FieldOwner(kamajiFieldOwner), client.ForceOwnership)
 	})
+}
+
+// withIPv4BindAddress returns args with any --bind-address replaced by the IPv4 wildcard. Kamaji
+// defaults --bind-address of kube-controller-manager and kube-scheduler to "::", which fails on
+// hosts that boot with ipv6.disable=1. Keep the IPv4 wildcard until IPv6 DPU clusters are
+// supported.
+func withIPv4BindAddress(args []string) []string {
+	out := make([]string, 0, len(args)+1)
+	for _, arg := range args {
+		if arg == bindAddressFlag || strings.HasPrefix(arg, bindAddressFlag+"=") {
+			continue
+		}
+		out = append(out, arg)
+	}
+	return append(out, bindAddressFlag+"=0.0.0.0")
 }
 
 // getFlannelPodCIDR returns the Pod range DPU clusters are created with. It has to be the range
@@ -1098,12 +1124,12 @@ func expectedTenantControlPlane(dc *provisioningv1.DPUCluster, scheme *runtime.S
 							"--request-timeout=120s",
 							"--admission-control-config-file=/etc/kubernetes/eventratelimit/eventratelimit.yaml",
 						},
-						ControllerManager: []string{
+						ControllerManager: withIPv4BindAddress([]string{
 							"--profiling=false",
-						},
-						Scheduler: []string{
+						}),
+						Scheduler: withIPv4BindAddress([]string{
 							"--profiling=false",
-						},
+						}),
 					},
 					// Add volumes for audit policy and eventratelimit
 					AdditionalVolumes: []corev1.Volume{

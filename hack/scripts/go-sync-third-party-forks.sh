@@ -36,7 +36,7 @@ function sync_clastix_kamaji() {
 	upstream_dir="${PWD}/tmp-upstream"
 	trap 'rm -rf "${upstream_dir}"' EXIT
 
-	TARGET_COMMIT="5e576071f010baa587f8de9027b66324dcea7af5" # this is tag 26.6.4-edge
+	TARGET_COMMIT="c99acc0adde9f85b0cb1bdc0117c11677fda1020" # this is tag 26.10.4-edge
 
 	# cleanup old files
 	rm -rf api internal "${upstream_dir}"

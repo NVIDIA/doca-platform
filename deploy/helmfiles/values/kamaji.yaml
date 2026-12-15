@@ -79,5 +79,5 @@ kamaji-etcd:
     name: default
 image:
   repository: ghcr.io/nvidia/kamaji
-  tag: v1.36.0-26.6.4
+  tag: v1.37.0-26.10.4
   pullPolicy: Always

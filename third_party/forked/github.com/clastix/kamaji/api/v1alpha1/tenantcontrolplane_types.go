@@ -31,10 +31,17 @@ type NetworkProfileSpec struct {
 	// Address where API server will be exposed.
 	// In the case of LoadBalancer Service, this can be empty in order to use the exposed IP provided by the cloud controller manager.
 	Address string `json:"address,omitempty"`
-	// AdvertiseAddress is the address advertised to tenant-side consumers (workers, konnectivity).
-	// When set, the management address is used for CAPI and status reporting, while this address
-	// is used for kubeadm ControlPlaneEndpoint, cluster-info, and admin.conf.
-	// Both addresses are included in the API server certificate SANs.
+	// AdvertiseAddress is the IP address advertised to tenant-side consumers (workers, konnectivity).
+	// It is passed to the API server's --advertise-address flag and used for the kubeadm
+	// ControlPlaneEndpoint, cluster-info, and admin.conf; when set, the management address is used
+	// for CAPI and status reporting. Both addresses are included in the API server certificate SANs.
+	//
+	// This must be an IP address, not a DNS name: --advertise-address and the in-tenant "kubernetes"
+	// Service endpoints only accept IPs. To expose the control plane under a hostname, point a DNS
+	// record at a stable VIP and add the hostname to networkProfile.certSANs; for L7/hostname exposure
+	// see spec.controlPlane.ingress / spec.controlPlane.gateway (mind the TLS-passthrough caveats for
+	// client-certificate authentication).
+	//+kubebuilder:validation:XValidation:rule="self == '' || isIP(self)",message="advertiseAddress must be a valid IP address"
 	AdvertiseAddress string `json:"advertiseAddress,omitempty"`
 	// The default domain name used for DNS resolution within the cluster.
 	//+kubebuilder:default="cluster.local"
@@ -51,6 +58,7 @@ type NetworkProfileSpec struct {
 	// Use this field to add additional hostnames when exposing the Tenant Control Plane with third solutions.
 	CertSANs []string `json:"certSANs,omitempty"`
 	// CIDR for Kubernetes Services: if empty, defaulted to 10.96.0.0/16.
+	//
 	// Deprecated: use ServiceCIDRs instead.
 	//+kubebuilder:default="10.96.0.0/16"
 	//+kubebuilder:validation:Optional
@@ -63,8 +71,10 @@ type NetworkProfileSpec struct {
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=2
 	// +kubebuilder:validation:XValidation:rule="self.all(x, isCIDR(x))",message="all serviceCidrs entries must be valid CIDRs"
+	// +kubebuilder:validation:XValidation:rule="size(self) < 2 || cidr(self[0]).ip().family() != cidr(self[1]).ip().family()",message="serviceCidrs must not contain two CIDRs of the same IP family"
 	ServiceCIDRs []string `json:"serviceCidrs,omitempty"`
 	// CIDR for Kubernetes Pods: if empty, defaulted to 10.244.0.0/16.
+	//
 	// Deprecated: use PodCIDRs instead.
 	//+kubebuilder:default="10.244.0.0/16"
 	//+kubebuilder:validation:Optional
@@ -77,6 +87,7 @@ type NetworkProfileSpec struct {
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=2
 	// +kubebuilder:validation:XValidation:rule="self.all(x, isCIDR(x))",message="all podCidrs entries must be valid CIDRs"
+	// +kubebuilder:validation:XValidation:rule="size(self) < 2 || cidr(self[0]).ip().family() != cidr(self[1]).ip().family()",message="podCidrs must not contain two CIDRs of the same IP family"
 	PodCIDRs []string `json:"podCidrs,omitempty"`
 	// The DNS Service for internal resolution, it must match the Service CIDR.
 	// In case of an empty value, it is automatically computed according to the Service CIDR, e.g.:
@@ -109,7 +120,9 @@ type KubeletSpec struct {
 	// Default to InternalIP, ExternalIP, Hostname.
 	//+kubebuilder:default={"InternalIP","ExternalIP","Hostname"}
 	//+kubebuilder:validation:MinItems=1
-	//+listType=set
+	//+kubebuilder:validation:MaxItems=5
+	//+kubebuilder:validation:XValidation:rule="self.all(x, self.exists_one(y, y == x))",message="preferredAddressTypes entries must be unique"
+	//+listType=atomic
 	PreferredAddressTypes []KubeletPreferredAddressType `json:"preferredAddressTypes,omitempty"`
 	// CGroupFS defines the cgroup driver for Kubelet
 	// https://kubernetes.io/docs/tasks/administer-cluster/kubeadm/configure-cgroup-driver/
@@ -240,7 +253,7 @@ type ProbeSet struct {
 type ControlPlaneProbes struct {
 	// Liveness defines default parameters for liveness probes of all Control Plane components.
 	Liveness *ProbeSpec `json:"liveness,omitempty"`
-	// Readiness defines default parameters for the readiness probe of kube-apiserver.
+	// Readiness defines default parameters for readiness probes of all Control Plane components.
 	Readiness *ProbeSpec `json:"readiness,omitempty"`
 	// Startup defines default parameters for startup probes of all Control Plane components.
 	Startup *ProbeSpec `json:"startup,omitempty"`
@@ -320,6 +333,8 @@ type DeploymentSpec struct {
 	//+kubebuilder:default="default"
 	// ServiceAccountName allows to specify the service account to be mounted to the pods of the Control plane deployment
 	ServiceAccountName string `json:"serviceAccountName,omitempty"`
+	// AutomountServiceAccountToken allows to enable the automatic mounting of the service account token to the pods of the Control plane deployment
+	AutomountServiceAccountToken *bool `json:"automountServiceAccountToken,omitempty"`
 	// ContainerSecurityContexts allows to specify the security context for the individual control plane components.
 	ContainerSecurityContexts *ControlPlaneContainerSecurityContexts `json:"containerSecurityContexts,omitempty"`
 	// PodSecurityContext allows to specify the security context for the control plane pod.
@@ -334,10 +349,17 @@ type AdditionalVolumeMounts struct {
 }
 
 // ControlPlaneExtraArgs allows specifying additional arguments to the Control Plane components.
+// Extra arguments are applied last and override the defaults Kamaji sets.
 type ControlPlaneExtraArgs struct {
-	APIServer         []string `json:"apiServer,omitempty"`
+	APIServer []string `json:"apiServer,omitempty"`
+	// ControllerManager extra args. Kamaji sets --bind-address to the IPv6 wildcard "::"
+	// (which also serves IPv4 on a dual-stack pod); on hosts with IPv6 disabled in the
+	// kernel, override it to "0.0.0.0" here.
 	ControllerManager []string `json:"controllerManager,omitempty"`
-	Scheduler         []string `json:"scheduler,omitempty"`
+	// Scheduler extra args. Kamaji sets --bind-address to the IPv6 wildcard "::"
+	// (which also serves IPv4 on a dual-stack pod); on hosts with IPv6 disabled in the
+	// kernel, override it to "0.0.0.0" here.
+	Scheduler []string `json:"scheduler,omitempty"`
 	// Available only if Kamaji is running using Kine as backing storage.
 	Kine []string `json:"kine,omitempty"`
 }
@@ -349,6 +371,33 @@ type ServiceSpec struct {
 	AdditionalPorts []AdditionalPort `json:"additionalPorts,omitempty"`
 	// ServiceType allows specifying how to expose the Tenant Control Plane.
 	ServiceType ServiceType `json:"serviceType"`
+	// AllocateLoadBalancerNodePorts defines whether NodePorts are automatically allocated
+	// for the Service when serviceType is LoadBalancer. It maps directly to the Service's
+	// spec.allocateLoadBalancerNodePorts. When nil, the Kubernetes default (true) applies,
+	// preserving existing behaviour. Set to false to expose the Tenant Control Plane only
+	// via the LoadBalancer IP and ClusterIP, without a per-node NodePort. This field is only
+	// valid when serviceType is LoadBalancer; setting it with any other serviceType is
+	// rejected by validation.
+	//+optional
+	AllocateLoadBalancerNodePorts *bool `json:"allocateLoadBalancerNodePorts,omitempty"`
+	// IPFamilyPolicy maps directly to the generated Service's spec.ipFamilyPolicy.
+	// When nil, the management cluster default applies, preserving existing behaviour.
+	// PreferDualStack and RequireDualStack describe a dual-stack Service and expect
+	// two entries in ipFamilies; a RequireDualStack policy that cannot be satisfied
+	// (for example with a single family) is rejected by the API server and surfaces
+	// as a reconcile error.
+	//+optional
+	//+kubebuilder:validation:Enum=SingleStack;PreferDualStack;RequireDualStack
+	IPFamilyPolicy *corev1.IPFamilyPolicy `json:"ipFamilyPolicy,omitempty"`
+	// IPFamilies maps directly to the generated Service's spec.ipFamilies. Order is
+	// significant: the first entry is the primary family. When empty, the management
+	// cluster default applies. A Service's IP families cannot be reduced or swapped
+	// after creation (only a single-stack Service may be upgraded to dual-stack);
+	// forbidden transitions are rejected by the API server and surface as a reconcile error.
+	//+optional
+	//+kubebuilder:validation:MaxItems=2
+	//+kubebuilder:validation:items:Enum=IPv4;IPv6
+	IPFamilies []corev1.IPFamily `json:"ipFamilies,omitempty"`
 }
 
 // AddonSpec defines the spec for every addon.
@@ -426,6 +475,16 @@ type KonnectivityAgentSpec struct {
 	// Must be 0 if Mode is DaemonSet.
 	//+kubebuilder:validation:Optional
 	Replicas *int32 `json:"replicas,omitempty"`
+	// Resources define the amount of CPU and memory to allocate to the Konnectivity agent.
+	//
+	// When unset the agent container declares no requests or limits, which places
+	// its Pod in the BestEffort QoS class. Since the agent tolerates all taints and
+	// commonly runs alongside the cluster's heaviest workloads, BestEffort makes it
+	// the first candidate for CPU starvation and eviction on a busy node, degrading
+	// the very tunnel that `kubectl exec`, `kubectl logs` and `kubectl port-forward`
+	// depend on. Setting requests here promotes the agent to Burstable so it is
+	// scheduled with a guaranteed share of CPU.
+	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
 }
 
 // KonnectivitySpec defines the spec for Konnectivity.
@@ -476,7 +535,10 @@ type DataStoreOverride struct {
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.dataStoreUsername) || has(self.dataStoreUsername)", message="unsetting the dataStoreUsername is not supported"
 // +kubebuilder:validation:XValidation:rule="!has(self.networkProfile.loadBalancerSourceRanges) || (size(self.networkProfile.loadBalancerSourceRanges) == 0 || self.controlPlane.service.serviceType == 'LoadBalancer')", message="LoadBalancer source ranges are supported only with LoadBalancer service type"
 // +kubebuilder:validation:XValidation:rule="!has(self.networkProfile.loadBalancerClass) || self.controlPlane.service.serviceType == 'LoadBalancer'", message="LoadBalancerClass is supported only with LoadBalancer service type"
+// +kubebuilder:validation:XValidation:rule="!has(self.controlPlane.service.allocateLoadBalancerNodePorts) || self.controlPlane.service.serviceType == 'LoadBalancer'", message="allocateLoadBalancerNodePorts is supported only with LoadBalancer service type"
 // +kubebuilder:validation:XValidation:rule="self.controlPlane.service.serviceType != 'LoadBalancer' || (oldSelf.controlPlane.service.serviceType != 'LoadBalancer' && self.controlPlane.service.serviceType == 'LoadBalancer') || has(self.networkProfile.loadBalancerClass) == has(oldSelf.networkProfile.loadBalancerClass)",message="LoadBalancerClass cannot be set or unset at runtime"
+// +kubebuilder:validation:XValidation:rule="!has(self.controlPlane.service.ipFamilyPolicy) || self.controlPlane.service.ipFamilyPolicy != 'SingleStack' || !has(self.controlPlane.service.ipFamilies) || size(self.controlPlane.service.ipFamilies) <= 1", message="ipFamilies must contain at most one entry when ipFamilyPolicy is SingleStack"
+// +kubebuilder:validation:XValidation:rule="!has(self.controlPlane.service.ipFamilies) || size(self.controlPlane.service.ipFamilies) < 2 || self.controlPlane.service.ipFamilies[0] != self.controlPlane.service.ipFamilies[1]", message="ipFamilies entries must be unique"
 
 type TenantControlPlaneSpec struct {
 	// WritePermissions allows to select which operations (create, delete, update) must be blocked:

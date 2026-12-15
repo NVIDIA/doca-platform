@@ -179,7 +179,7 @@ func serviceCIDRFromNetworkProfile(networkProfile kamajiv1.NetworkProfileSpec) s
 		return networkProfile.ServiceCIDRs[0]
 	}
 	// TenantControlPlanes created before DPF set the plural field only carry the singular one.
-	return networkProfile.ServiceCIDR
+	return networkProfile.ServiceCIDR //nolint:staticcheck // SA1019: fallback for TenantControlPlanes that only carry the deprecated field
 }
 
 // dnsIPFromServiceCIDR returns the DNS Service IP for a service CIDR, the same address kubeadm
