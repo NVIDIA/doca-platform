@@ -53,6 +53,7 @@ func (a *accessor) createConnection(ctx context.Context, opts *Options) (client.
 	restConfig, err := NewConfig(opts.hostClient, dpucluster).restConfig(ctx,
 		ClientOptionUserAgent{UserAgent: opts.userAgent},
 		ClientOptionTimeout{Timeout: opts.timeout},
+		ClientOptionInClusterEndpoint{Enabled: opts.inClusterEndpoint},
 	)
 	if err != nil {
 		return nil, nil, nil, err

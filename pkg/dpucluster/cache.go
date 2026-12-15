@@ -65,8 +65,7 @@ type GetWatcherCallback func(ctx context.Context, c client.Client, cluster clien
 type GetIndexerCallback func(ctx context.Context, cache cache.Cache) error
 
 type Options struct {
-	// hostClient is the client for the host cluster. It is used to fetch the
-	// kubeconfig secret.
+	// hostClient reads kubeconfigs and API Services from the management cluster.
 	hostClient client.Reader
 
 	// getWatcherCallbacks is a list of functions that are called when a client for a dpu cluster is created.
@@ -113,6 +112,16 @@ type Options struct {
 
 type Option interface {
 	Apply(options *Options)
+}
+
+// OptionInClusterEndpoint enables Kamaji API Services for a management-cluster cache.
+type OptionInClusterEndpoint struct {
+	Enabled bool
+}
+
+// Apply sets whether the remote cache uses the Kamaji Service endpoint.
+func (o OptionInClusterEndpoint) Apply(options *Options) {
+	options.inClusterEndpoint = o.Enabled
 }
 
 // OptionScheme is the scheme used for the client and the cache.

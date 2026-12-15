@@ -22,6 +22,8 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"fmt"
+	"net"
+	"strconv"
 	"strings"
 	"time"
 
@@ -40,10 +42,11 @@ import (
 // ClientOptions holds the options for the client.
 type ClientOptions struct {
 	// rest config options
-	timeout       time.Duration
-	userAgent     string
-	updateHost    string
-	skipVerifyTLS bool
+	timeout           time.Duration
+	userAgent         string
+	updateHost        string
+	skipVerifyTLS     bool
+	inClusterEndpoint bool
 
 	// client options
 	// scheme is the scheme used for the client.
@@ -59,6 +62,18 @@ func (co *ClientOptions) apply(opts []ClientOption) *ClientOptions {
 
 type ClientOption interface {
 	Apply(options *ClientOptions)
+}
+
+// ClientOptionInClusterEndpoint enables connecting to Kamaji API servers through
+// their internal Service address instead of the kubeconfig URL.
+// Static endpoints and exported kubeconfigs are unchanged.
+type ClientOptionInClusterEndpoint struct {
+	Enabled bool
+}
+
+// Apply sets whether the client uses the Kamaji Service endpoint.
+func (o ClientOptionInClusterEndpoint) Apply(options *ClientOptions) {
+	options.inClusterEndpoint = o.Enabled
 }
 
 // ClientOptionConfigHost overrides the host used for the REST config.
@@ -106,23 +121,25 @@ func (o ClientOptionScheme) Apply(options *ClientOptions) {
 	options.scheme = o.Scheme
 }
 
-// Config hold the cluster configuration.
-// It provides methods to get the client, clientset, and rest config for the cluster.
+// Config loads a DPU cluster's kubeconfig and creates tenant clients.
 type Config struct {
 	// Cluster is the DPU cluster for which the config is being fetched.
 	Cluster *provisioningv1.DPUCluster
-	// hostClient is the client for the host cluster. It is used to fetch the kubeconfig secret.
-	hostClient      client.Reader
-	kubeconfig      *clientcmdv1.Config
-	kubeconfigBytes []byte
-	clientConfig    clientcmd.OverridingClientConfig
+	// hostClient reads kubeconfigs and API Services from the management cluster.
+	hostClient           client.Reader
+	kubeconfig           *clientcmdv1.Config
+	kubeconfigBytes      []byte
+	clientConfig         clientcmd.OverridingClientConfig
+	defaultClientOptions []ClientOption
 }
 
-// NewConfig returns a new Config.
-func NewConfig(c client.Reader, cluster *provisioningv1.DPUCluster) *Config {
+// NewConfig returns a tenant configuration. Defaults apply to Client and
+// Clientset; per-call options take precedence. Exported kubeconfigs are unchanged.
+func NewConfig(c client.Reader, cluster *provisioningv1.DPUCluster, opts ...ClientOption) *Config {
 	return &Config{
-		Cluster:    cluster,
-		hostClient: c,
+		Cluster:              cluster,
+		hostClient:           c,
+		defaultClientOptions: opts,
 	}
 }
 
@@ -132,7 +149,7 @@ func (cc *Config) ClusterNamespaceName() string {
 
 // restConfig returns the rest config for the cluster.
 func (cc *Config) restConfig(ctx context.Context, opts ...ClientOption) (*rest.Config, error) {
-	options := (&ClientOptions{}).apply(opts)
+	options := (&ClientOptions{}).apply(cc.defaultClientOptions).apply(opts)
 
 	_, err := cc.Kubeconfig(ctx)
 	if err != nil {
@@ -145,6 +162,13 @@ func (cc *Config) restConfig(ctx context.Context, opts ...ClientOption) (*rest.C
 	}
 
 	makeOptions(restConfig, options)
+	if options.inClusterEndpoint && options.updateHost == "" {
+		server, err := cc.InClusterServer(ctx)
+		if err != nil {
+			return nil, err
+		}
+		restConfig.Host = server
+	}
 
 	return restConfig, nil
 }
@@ -235,7 +259,27 @@ func hashCert(cert *x509.Certificate) string {
 	return "sha256:" + strings.ToLower(hex.EncodeToString(spkiHash[:]))
 }
 
-// Server returns the server cluster.
+// InClusterServer returns the Kamaji API Service endpoint, or the configured
+// endpoint for static clusters.
+func (cc *Config) InClusterServer(ctx context.Context) (string, error) {
+	if cc.Cluster.Spec.Type != string(provisioningv1.KamajiCluster) {
+		return cc.Server(ctx)
+	}
+	service := &corev1.Service{}
+	key := client.ObjectKeyFromObject(cc.Cluster)
+	if err := cc.hostClient.Get(ctx, key, service); err != nil {
+		return "", fmt.Errorf("get Kamaji API Service %s: %w", key, err)
+	}
+	for _, port := range service.Spec.Ports {
+		if port.Name == "kube-apiserver" && port.Protocol == corev1.ProtocolTCP && port.Port > 0 {
+			host := fmt.Sprintf("%s.%s.svc", service.Name, service.Namespace)
+			return "https://" + net.JoinHostPort(host, strconv.Itoa(int(port.Port))), nil
+		}
+	}
+	return "", fmt.Errorf("no TCP kube-apiserver port in Kamaji API Service %s", key)
+}
+
+// Server returns the configured kubeconfig endpoint used for DPU joins.
 func (cc *Config) Server(ctx context.Context) (string, error) {
 	if cc.clientConfig == nil {
 		if err := cc.getClientConfig(ctx); err != nil {
@@ -279,7 +323,7 @@ func (cc *Config) Client(ctx context.Context, opts ...ClientOption) (client.Clie
 		return nil, err
 	}
 
-	options := (&ClientOptions{}).apply(opts)
+	options := (&ClientOptions{}).apply(cc.defaultClientOptions).apply(opts)
 
 	newClient, err := client.New(restConfig, client.Options{Scheme: options.scheme})
 	if err != nil {
