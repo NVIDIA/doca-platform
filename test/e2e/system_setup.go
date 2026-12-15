@@ -1007,13 +1007,19 @@ func VerifyDPUClusterWithNodes(ctx context.Context, input ProvisionDPUClustersIn
 		} else {
 			logDPURebootRequests(rebootingDPUs.Items, tracker)
 		}
-		g.Expect(nodes.Items).To(HaveLen(expectedDPUs), "DPU cluster has %d/%d nodes.%s",
-			len(nodes.Items), expectedDPUs, describeUnreadyDPUs(rebootingDPUs.Items))
+		g.Expect(nodes.Items).To(HaveLen(expectedDPUs), "%s",
+			dpuProvisionFailure(len(nodes.Items), rebootingDPUs.Items))
 	}).WithTimeout(provisioningTimeout).WithPolling(1 * time.Second).Should(Succeed())
 
-	// Verify DPUs are ready
+	// Verify DPUs are ready. The timeout text names the node count, phase, and false condition
+	// from the same DPU list the assertion checked.
 	Eventually(func(g Gomega) {
-		g.Expect(verifyExpectedDPUsToBeReady(ctx, tracker, input, expectedDPUs)).To(Succeed())
+		nodes := &corev1.NodeList{}
+		g.Expect(dpuClusterClient[0].List(ctx, nodes)).ToNot(HaveOccurred())
+		dpus := &provisioningv1.DPUList{}
+		g.Expect(input.client.List(ctx, dpus)).ToNot(HaveOccurred())
+		err := dpusReady(tracker, dpus.Items, expectedDPUs)
+		g.Expect(err).To(Succeed(), "%s", dpuProvisionFailure(len(nodes.Items), dpus.Items))
 	}).WithTimeout(20 * time.Minute).Should(Succeed())
 
 	VerifyDPUObjectSizes(ctx, input.client, expectedDPUs)
@@ -1024,10 +1030,16 @@ func verifyExpectedDPUsToBeReady(ctx context.Context, tracker *ByTracker, input 
 	if err := input.client.List(ctx, dpus); err != nil {
 		return err
 	}
-	if len(dpus.Items) != expectedDPUs {
-		return fmt.Errorf("expected %d DPUs, got %d", expectedDPUs, len(dpus.Items))
+	return dpusReady(tracker, dpus.Items, expectedDPUs)
+}
+
+// dpusReady reports an error unless the list has expectedDPUs entries and every DPU phase is Ready.
+// A nil tracker skips the per-DPU trace line.
+func dpusReady(tracker *ByTracker, dpus []provisioningv1.DPU, expectedDPUs int) error {
+	if len(dpus) != expectedDPUs {
+		return fmt.Errorf("expected %d DPUs, got %d", expectedDPUs, len(dpus))
 	}
-	for _, dpu := range dpus.Items {
+	for _, dpu := range dpus {
 		dpuStatusKey := fmt.Sprintf("%s/%v", dpu.Name, dpu.Status.Phase)
 		if tracker != nil {
 			tracker.By(dpuStatusKey, "DPU %s dpu.Status.Phase=%v", dpu.Name, dpu.Status.Phase)
@@ -1138,10 +1150,51 @@ func logDPURebootRequests(dpus []provisioningv1.DPU, tracker *ByTracker) {
 	}
 }
 
+// dpuProvisionFailure is the Gomega description for a DPU provisioning timeout.
+// It names the observed node count, the phase, and a condition only when that
+// condition is False. An empty list says that no DPU was observed.
+// Pass it as the "%s" description so a "%" in a DPU message is not treated as a format verb.
+func dpuProvisionFailure(observedNodes int, dpus []provisioningv1.DPU) string {
+	if len(dpus) == 0 {
+		return fmt.Sprintf("observed node count %d; no DPU was observed", observedNodes)
+	}
+	phase := string(provisioningv1.DPUReady)
+	conditionText := "no false condition was observed"
+	for i := range dpus {
+		dpu := &dpus[i]
+		if dpu.Status.Phase == provisioningv1.DPUReady {
+			continue
+		}
+		phase = string(dpu.Status.Phase)
+		if blocking := firstFalseCondition(dpu); blocking.Status == metav1.ConditionFalse {
+			conditionText = fmt.Sprintf("condition %s is False", blocking.Type)
+		}
+		break
+	}
+	return fmt.Sprintf("observed node count %d; DPU phase %s; %s%s",
+		observedNodes, phase, conditionText, describeUnreadyDPUs(dpus))
+}
+
+// firstFalseCondition returns the condition that is still blocking the DPU.
+// Unknown means pending and is skipped. Ready and Provisioned only say that the DPU is not
+// there yet, so they are skipped. Ready is returned only when it is False.
+func firstFalseCondition(dpu *provisioningv1.DPU) metav1.Condition {
+	for _, c := range dpu.Status.Conditions {
+		if c.Status == metav1.ConditionFalse && c.Type != string(provisioningv1.DPUCondReady) &&
+			c.Type != string(provisioningv1.DPUCondProvisioned) {
+			return c
+		}
+	}
+	if ready := meta.FindStatusCondition(dpu.Status.Conditions, string(provisioningv1.DPUCondReady)); ready != nil &&
+		ready.Status == metav1.ConditionFalse {
+		return *ready
+	}
+	return metav1.Condition{Type: "-", Reason: "NoFalseCondition"}
+}
+
 // describeUnreadyDPUs returns one line per non-ready DPU naming the condition blocking provisioning, so a
-// failed assertion carries the cause instead of only a count. The blocking condition is the first one with
-// Status=False (Unknown means pending and is skipped). Ready and Provisioned only say that the DPU is not
-// there yet, so they are skipped; the Ready condition is the fallback.
+// failed assertion carries the cause instead of only a count. The blocking condition comes from
+// firstFalseCondition. When there is none, the Ready condition is shown as the fallback.
 func describeUnreadyDPUs(dpus []provisioningv1.DPU) string {
 	var sb strings.Builder
 	for i := range dpus {
@@ -1149,13 +1202,9 @@ func describeUnreadyDPUs(dpus []provisioningv1.DPU) string {
 		if dpu.Status.Phase == provisioningv1.DPUReady {
 			continue
 		}
-		blocking := metav1.Condition{Type: "-", Reason: "NoFalseCondition"}
-		for _, c := range dpu.Status.Conditions {
-			if c.Status == metav1.ConditionFalse && c.Type != string(provisioningv1.DPUCondReady) && c.Type != string(provisioningv1.DPUCondProvisioned) {
-				blocking = c
-				break
-			}
-		}
+		blocking := firstFalseCondition(dpu)
+		// The headline names only a False condition. The detail line still shows Ready
+		// when it is Unknown or True, so the observed status is not dropped.
 		if blocking.Type == "-" {
 			if ready := meta.FindStatusCondition(dpu.Status.Conditions, string(provisioningv1.DPUCondReady)); ready != nil {
 				blocking = *ready
