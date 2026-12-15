@@ -8,6 +8,10 @@ image:
 
 imagePullSecrets: []
 
+# -- Whether status.hostIP is IPv6. DPF provisioning registers IPv6 first
+# for IPv6 and DualStack DPUs.
+kubeletIPv6: false
+
 resources:
   limits:
     cpu: 200m

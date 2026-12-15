@@ -141,6 +141,7 @@ func Test_fromDPUService_GenerateManifests(t *testing.T) {
 	otelVariables.DisableSystemComponents[operatorv1.OpenTelemetryCollectorName] = false
 	otelMetricsCACert := "-----BEGIN CERTIFICATE-----\nbWV0cmljcw==\n-----END CERTIFICATE-----\n"
 	otelVariables.OpenTelemetryCollector = OpenTelemetryCollectorVariables{
+		KubeletIPv6: true,
 		Logging: OpenTelemetryCollectorGenericVariables{
 			Endpoint:  "https://otel.example.com:4317",
 			Transport: "grpc",
@@ -154,7 +155,8 @@ func Test_fromDPUService_GenerateManifests(t *testing.T) {
 	}
 	valuesWithOtelVariables := initialValuesObject.DeepCopy()
 	valuesWithOtelVariables.Object[operatorv1.OpenTelemetryCollectorName.String()] = map[string]interface{}{
-		"enabled": true,
+		"enabled":     true,
+		"kubeletIPv6": true,
 		"logging": map[string]interface{}{
 			"endpoint":  "https://otel.example.com:4317",
 			"transport": "grpc",

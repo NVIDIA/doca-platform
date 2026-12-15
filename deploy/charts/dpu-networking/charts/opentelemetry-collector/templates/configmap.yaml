@@ -11,6 +11,10 @@
 {{- if eq .Values.tracing.transport "grpc" }}
 {{- $tracesExporter = "otlp/traces" }}
 {{- end }}
+{{- $kubeletHost := "${env:K8S_NODE_IP}" }}
+{{- if .Values.kubeletIPv6 }}
+{{- $kubeletHost = printf "[%s]" $kubeletHost }}
+{{- end }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -29,7 +33,7 @@ data:
 {{- else }}
     extensions:
       health_check:
-        endpoint: 0.0.0.0:13133
+        endpoint: ":13133"
     receivers:
       filelog/pods:
         include:
@@ -54,14 +58,14 @@ data:
       otlp:
         protocols:
           grpc:
-            endpoint: 0.0.0.0:4317
+            endpoint: ":4317"
           http:
-            endpoint: 0.0.0.0:4318
+            endpoint: ":4318"
 
       kubeletstats:
         collection_interval: 30s
         auth_type: serviceAccount
-        endpoint: "https://${env:K8S_NODE_IP}:10250"
+        endpoint: {{ printf "https://%s:10250" $kubeletHost | quote }}
         insecure_skip_verify: true
         metric_groups: [container, pod, node]
 

@@ -294,12 +294,12 @@ type TracingVariables struct {
 	RolloutTimeout *time.Duration
 }
 
-// OpenTelemetryCollectorVariables holds the OTLP export destinations of the DPU cluster
-// opentelemetry-collector. Tracing is also where the sfc-controller on the DPUs exports its spans.
+// OpenTelemetryCollectorVariables holds DPU collector destinations and the kubelet address family.
 type OpenTelemetryCollectorVariables struct {
-	Metrics OpenTelemetryCollectorGenericVariables
-	Logging OpenTelemetryCollectorGenericVariables
-	Tracing OpenTelemetryCollectorGenericVariables
+	KubeletIPv6 bool
+	Metrics     OpenTelemetryCollectorGenericVariables
+	Logging     OpenTelemetryCollectorGenericVariables
+	Tracing     OpenTelemetryCollectorGenericVariables
 }
 
 // KataContainersVariables holds variables specific to the Kata Containers component.
@@ -638,6 +638,9 @@ func setAdditionalConfigs(variables Variables, config *operatorv1.DPFOperatorCon
 }
 
 func setMonitoringConfigs(variables Variables, config *operatorv1.DPFOperatorConfig) Variables {
+	policy := config.Spec.Networking.GetIPFamilyPolicy()
+	// Provisioning registers IPv6 as the primary node IP for these policies.
+	variables.OpenTelemetryCollector.KubeletIPv6 = policy == operatorv1.IPFamilyPolicyIPv6 || policy == operatorv1.IPFamilyPolicyDualStack
 	if !config.MonitoringEnabled() {
 		variables.DisableSystemComponents[operatorv1.NodeProblemDetectorName] = true
 		variables.DisableSystemComponents[operatorv1.KubeStateMetricsName] = true

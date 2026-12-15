@@ -32,6 +32,45 @@ import (
 
 const testDigest = "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
 
+// TestOpenTelemetryKubeletFamily checks policy-to-kubelet family mapping.
+func TestOpenTelemetryKubeletFamily(t *testing.T) {
+	for _, tt := range []struct {
+		policy operatorv1.IPFamilyPolicy
+		ipv6   bool
+	}{
+		{
+			policy: "",
+			ipv6:   false,
+		},
+		{
+			policy: operatorv1.IPFamilyPolicyIPv4,
+			ipv6:   false,
+		},
+		{
+			policy: operatorv1.IPFamilyPolicyIPv6,
+			ipv6:   true,
+		},
+		{
+			policy: operatorv1.IPFamilyPolicyDualStack,
+			ipv6:   true,
+		},
+	} {
+		t.Run(string(tt.policy), func(t *testing.T) {
+			config := &operatorv1.DPFOperatorConfig{
+				Spec: operatorv1.DPFOperatorConfigSpec{
+					Networking: &operatorv1.Networking{
+						IPFamilyPolicy: tt.policy,
+					},
+				},
+			}
+			variables := setMonitoringConfigs(Variables{
+				DisableSystemComponents: map[operatorv1.ComponentName]bool{},
+			}, config)
+			NewWithT(t).Expect(variables.OpenTelemetryCollector.KubeletIPv6).To(Equal(tt.ipv6))
+		})
+	}
+}
+
 func Test_imageWithDefaultTag(t *testing.T) {
 	tests := []struct {
 		name         string

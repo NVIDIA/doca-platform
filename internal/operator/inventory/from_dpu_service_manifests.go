@@ -385,6 +385,9 @@ func nvipamEdits(vars Variables) ([]StructuredEdit, error) {
 
 func openTelemetryCollectorEdits(vars Variables) ([]StructuredEdit, error) {
 	edits := []StructuredEdit{}
+	if vars.OpenTelemetryCollector.KubeletIPv6 {
+		edits = append(edits, dpuServiceAddValueEdit(true, operatorv1.OpenTelemetryCollectorName.String(), "kubeletIPv6"))
+	}
 
 	if vars.OpenTelemetryCollector.Logging.Endpoint != "" {
 		edits = append(edits, dpuServiceAddValueEdit(vars.OpenTelemetryCollector.Logging.Endpoint,
