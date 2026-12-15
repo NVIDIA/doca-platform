@@ -25,6 +25,7 @@ import (
 	"github.com/nvidia/doca-platform/internal/utils"
 	"github.com/nvidia/doca-platform/pkg/conditions"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -33,7 +34,12 @@ import (
 type resolvedInterface struct {
 	spec      interfaceEntrySpec
 	condition string
-	ready     func() (bool, string)
+	// representorSource names the interface in the message of the RepresentorsPresent condition.
+	representorSource string
+	ready             func() (bool, string)
+	// representorPresent returns the RepresentorPresent condition of the interface, or nil if it does not
+	// report the condition.
+	representorPresent func() *metav1.Condition
 }
 
 // isSFCNodeShard reports whether nsi is the SFC-typed NodeServiceInterfaces shard owned by node in the central NSI namespace.
@@ -102,9 +108,11 @@ func (r *ServiceChainReconciler) getInterfaceCandidates(ctx context.Context, nam
 			}
 			matchedNSI = true
 			nsiCandidates = append(nsiCandidates, resolvedInterface{
-				spec:      entry,
-				condition: entry.Name,
-				ready:     func() (bool, string) { return isNSIEntryReady(nsi, entry) },
+				spec:               entry,
+				condition:          entry.Name,
+				representorSource:  utils.NSIEntrySourceName(nsi.Name, entry.Name),
+				ready:              func() (bool, string) { return isNSIEntryReady(nsi, entry) },
+				representorPresent: func() *metav1.Condition { return nsi.EntryRepresentorPresent(entry) },
 			})
 		}
 		if matchedNSI {
@@ -120,16 +128,22 @@ func (r *ServiceChainReconciler) getInterfaceCandidates(ctx context.Context, nam
 	candidates := make([]resolvedInterface, 0, len(sil))
 	for _, si := range sil {
 		candidates = append(candidates, resolvedInterface{
-			spec:      si,
-			condition: si.Namespace + "/" + si.Name,
-			ready:     func() (bool, string) { return isValidateServiceInterface(si) },
+			spec:               si,
+			condition:          si.Namespace + "/" + si.Name,
+			representorSource:  fmt.Sprintf("ServiceInterface %s/%s", si.Namespace, si.Name),
+			ready:              func() (bool, string) { return isValidateServiceInterface(si) },
+			representorPresent: func() *metav1.Condition { return conditions.Get(si, dpuservicev1.RepresentorPresent) },
 		})
 	}
 
 	return candidates, nil
 }
 
+// errNoInterfaceMatches is returned by getSingleInterfaceCandidate if no interface matches the labels.
+var errNoInterfaceMatches = errors.New("no matching serviceInterface")
+
 // getSingleInterfaceCandidate resolves exactly one matching interface, erroring if none or more than one match.
+// The error wraps errNoInterfaceMatches if none matches.
 func (r *ServiceChainReconciler) getSingleInterfaceCandidate(ctx context.Context, namespace string, nsi *dpuservicev1.NodeServiceInterfaces, lbls map[string]string) (*resolvedInterface, error) {
 	candidates, err := r.getInterfaceCandidates(ctx, namespace, nsi, lbls)
 	if err != nil {
@@ -137,7 +151,7 @@ func (r *ServiceChainReconciler) getSingleInterfaceCandidate(ctx context.Context
 	}
 
 	if len(candidates) == 0 {
-		return nil, fmt.Errorf("no serviceInterface in namespace(%s) matching labels(%v) on node(%s) found", namespace, lbls, r.NodeName)
+		return nil, fmt.Errorf("no serviceInterface in namespace(%s) matching labels(%v) on node(%s) found: %w", namespace, lbls, r.NodeName, errNoInterfaceMatches)
 	}
 	if len(candidates) > 1 {
 		return nil, fmt.Errorf("expected only one serviceInterface in namespace(%s) to match labels(%v) on node(%s). found %d",

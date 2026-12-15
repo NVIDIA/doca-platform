@@ -49,6 +49,7 @@ var (
 		conditions.TypeReady,
 		ConditionServiceInterfacesReconciled,
 		ConditionServiceInterfacesReady,
+		ConditionRepresentorsPresent,
 	}
 )
 

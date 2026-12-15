@@ -258,20 +258,21 @@ func reconcileReadinessOfObjectsInDPUCluster(
 	return unreadyObjsNN, nil
 }
 
-// updateSummary updates the status conditions in the object.
+// updateSummary updates the status conditions in the object. The summaryOpts are passed to conditions.SetSummary.
 func updateSummary(
 	ctx context.Context,
 	r serviceSetReconciler,
 	k8sClient client.Client,
 	objReadyCondition conditions.ConditionType,
 	serviceSet client.Object,
+	summaryOpts ...conditions.SetSummaryOption,
 ) error {
 	objAsGetSet, ok := serviceSet.(conditions.GetSet)
 	if !ok {
 		return fmt.Errorf("error while converting object to conditions.GetSet")
 	}
 
-	defer conditions.SetSummary(objAsGetSet)
+	defer conditions.SetSummary(objAsGetSet, summaryOpts...)
 	unreadyObjs, err := reconcileReadinessOfObjectsInDPUCluster(ctx, r, k8sClient, serviceSet)
 	if err != nil {
 		conditions.AddFalse(

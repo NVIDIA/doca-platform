@@ -114,6 +114,7 @@ var (
 	ServiceChainConditions = []conditions.ConditionType{
 		conditions.TypeReady,
 		ServiceChainReconciled,
+		ConditionRepresentorsPresent,
 	}
 )
 

@@ -63,6 +63,10 @@ const (
 	ServiceInterfaceSetControllerName = "service-interface-set-controller"
 	nodeFieldKey                      = "spec.node"
 
+	// representorsNotCheckedMessage is the message of the RepresentorsPresent condition of a VPC set. Its
+	// interfaces are connected by the VPC provisioner, which does not report whether their representors exist.
+	representorsNotCheckedMessage = "The representor of an interface with a virtualNetwork is not checked."
+
 	// nsiNodeLabel is stamped on every NodeServiceInterfaces object to record the node
 	// it belongs to, enabling label-based lookup independent of the object name.
 	nsiNodeLabel = dpuservicev1.SvcDpuGroupName + "/node"
@@ -130,7 +134,13 @@ func (r *ServiceInterfaceSetReconciler) Reconcile(ctx context.Context, req ctrl.
 		if mode == interfaceModeNSI {
 			summaryErr = r.updateSummaryNSI(ctx, serviceInterfaceSet)
 		} else {
-			summaryErr = updateSummary(ctx, r, r.Client, dpuservicev1.ConditionServiceInterfacesReady, serviceInterfaceSet)
+			summaryErr = updateSummary(ctx, r, r.Client, dpuservicev1.ConditionServiceInterfacesReady, serviceInterfaceSet,
+				conditions.ExcludeFromSummary(dpuservicev1.ConditionRepresentorsPresent))
+			// Only a VPC set stays in legacy mode, see ensureInterfaceMode. Its representors are not checked,
+			// see updateSummaryNSI. Any other set gets here only before its mode is set.
+			if serviceInterfaceSet.Spec.Template.Spec.GetVirtualNetworkName() != "" {
+				conditions.AddUnknown(serviceInterfaceSet, dpuservicev1.ConditionRepresentorsPresent, conditions.ReasonPending, representorsNotCheckedMessage)
+			}
 		}
 		if summaryErr != nil {
 			reterr = kerrors.NewAggregate([]error{reterr, summaryErr})
@@ -656,18 +666,28 @@ func listNSIEntriesForServiceInterfaceSet(ctx context.Context, c client.Reader, 
 	return owned, nil
 }
 
-// updateSummaryNSI computes ServiceInterfaceSet readiness from per-entry NSI status conditions.
+// updateSummaryNSI computes ServiceInterfaceSet readiness from per-entry NSI status conditions. It also reports
+// in RepresentorsPresent whether the representors of the entries exist, which does not affect readiness. The
+// representors of a VPC set are not checked.
 func (r *ServiceInterfaceSetReconciler) updateSummaryNSI(ctx context.Context, set *dpuservicev1.ServiceInterfaceSet) error {
-	defer conditions.SetSummary(set)
+	defer conditions.SetSummary(set, conditions.ExcludeFromSummary(dpuservicev1.ConditionRepresentorsPresent))
 
+	// The interfaces of a VPC set are connected by the VPC provisioner, which does not report whether their
+	// representors exist.
+	isVPCSet := set.Spec.Template.Spec.GetVirtualNetworkName() != ""
+
+	var representors utils.RepresentorsPresentSummary
 	interfaceEntries, err := listNSIEntriesForServiceInterfaceSet(ctx, r.Client, set)
 	if err != nil {
-		conditions.AddFalse(
-			set,
-			dpuservicev1.ConditionServiceInterfacesReady,
-			conditions.ReasonPending,
-			conditions.ConditionMessage(fmt.Sprintf("Error getting NSI entries: %s", err)),
-		)
+		message := conditions.ConditionMessage(fmt.Sprintf("Error getting NSI entries: %s", err))
+		conditions.AddFalse(set, dpuservicev1.ConditionServiceInterfacesReady, conditions.ReasonPending, message)
+		if isVPCSet {
+			// Unknown for a VPC set, also if its entries cannot be read: nothing reports whether its
+			// representors exist.
+			conditions.AddUnknown(set, dpuservicev1.ConditionRepresentorsPresent, conditions.ReasonPending, representorsNotCheckedMessage)
+		} else {
+			representors.SetCondition(set, utils.RepresentorsScopeInterfaces, err)
+		}
 		return err
 	}
 
@@ -679,9 +699,17 @@ func (r *ServiceInterfaceSetReconciler) updateSummaryNSI(ctx context.Context, se
 			continue
 		}
 		entry := interfaceEntry.Entry
+		name := fmt.Sprintf("%s/%s", interfaceEntry.NSI.Name, interfaceEntry.Entry.Name)
 		if !interfaceEntry.NSI.IsEntryReady(&entry) {
-			unreadyNames = append(unreadyNames, fmt.Sprintf("%s/%s", interfaceEntry.NSI.Name, interfaceEntry.Entry.Name))
+			unreadyNames = append(unreadyNames, name)
 		}
+		representors.Add(utils.NSIEntrySourceName(interfaceEntry.NSI.Name, entry.Name), interfaceEntry.NSI.EntryRepresentorPresent(&entry))
+	}
+	if isVPCSet {
+		// Unknown for a VPC set: its entries do not report whether their representors exist.
+		conditions.AddUnknown(set, dpuservicev1.ConditionRepresentorsPresent, conditions.ReasonPending, representorsNotCheckedMessage)
+	} else {
+		representors.SetCondition(set, utils.RepresentorsScopeInterfaces, nil)
 	}
 
 	if len(unreadyNames) > 0 {

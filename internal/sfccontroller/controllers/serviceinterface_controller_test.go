@@ -23,6 +23,8 @@ import (
 
 	dpuservicev1 "github.com/nvidia/doca-platform/api/dpuservice/v1alpha1"
 	"github.com/nvidia/doca-platform/internal/utils"
+	dpfconditions "github.com/nvidia/doca-platform/pkg/conditions"
+	"github.com/nvidia/doca-platform/pkg/ecpf"
 	ecpfMock "github.com/nvidia/doca-platform/pkg/ecpf/mock"
 	"github.com/nvidia/doca-platform/pkg/ovsmodel"
 	"github.com/nvidia/doca-platform/pkg/ovsutils"
@@ -34,8 +36,10 @@ import (
 	"go.uber.org/mock/gomock"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -234,7 +238,7 @@ var _ = Describe("service interface controller", func() {
 			Expect(controllerutil.ContainsFinalizer(si, ServiceInterfaceFinalizer)).To(BeTrue())
 		})
 
-		DescribeTable("reconcile flow", func(spec dpuservicev1.ServiceInterfaceSpec, mocks func(), ready bool) {
+		DescribeTable("reconcile flow", func(spec dpuservicev1.ServiceInterfaceSpec, mocks func(), ready bool, representorPresent bool) {
 			si := &dpuservicev1.ServiceInterface{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "test-service-interface",
@@ -263,6 +267,18 @@ var _ = Describe("service interface controller", func() {
 				Name:      si.Name,
 			}, si)).To(Succeed())
 			Expect(conditions.IsReady(si)).To(Equal(ready))
+			// RepresentorPresent is only False if the representor lookup fails. A failure in OVS does not
+			// change it. None of these failures is a missing representor of a host VF.
+			condition := meta.FindStatusCondition(si.Status.Conditions, string(dpuservicev1.RepresentorPresent))
+			if representorPresent {
+				Expect(condition).To(HaveField("Status", metav1.ConditionTrue))
+			} else {
+				Expect(condition).To(And(
+					HaveField("Status", metav1.ConditionFalse),
+					HaveField("Reason", string(dpfconditions.ReasonError)),
+					HaveField("Message", representorNotCheckedMessage),
+				))
+			}
 		},
 			Entry("fail to set port external ids",
 				physicalIfaceSpec,
@@ -271,18 +287,25 @@ var _ = Describe("service interface controller", func() {
 					ovsMock.EXPECT().SetIfaceExternalIDs(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 					ovsMock.EXPECT().SetPortExternalIDs(gomock.Any(), gomock.Any(), gomock.Any()).
 						Return(errors.New("failed to set port external ids"))
-				}, false),
+				}, false, true),
 			Entry("failed to add interface",
 				physicalIfaceSpec,
 				func() {
 					ovsMock.EXPECT().AddPort(gomock.Any(), gomock.Any()).
 						Return(errors.New("failed to add port"))
-				}, false),
+				}, false, true),
 			Entry("failed to get port name",
 				pfIfaceSpec,
 				func() {
 					ecpfManagerMock.EXPECT().GetRepresentorForPFServiceInterface(gomock.Any()).Return("", fmt.Errorf("failed to get port name"))
-				}, false),
+				}, false, false),
+			Entry("failed to add interface after the representor was found",
+				pfIfaceSpec,
+				func() {
+					ecpfManagerMock.EXPECT().GetRepresentorForPFServiceInterface(gomock.Any()).Return("pf0hpf", nil)
+					ovsMock.EXPECT().AddPort(gomock.Any(), gomock.Any()).
+						Return(errors.New("failed to add port"))
+				}, false, true),
 			Entry("success pf interface",
 				pfIfaceSpec,
 				func() {
@@ -294,7 +317,7 @@ var _ = Describe("service interface controller", func() {
 						gomock.Eq(map[string]string{ovsutils.DPFIDKey: client.ObjectKeyFromObject(si).String()}),
 					).Return(nil)
 					ovsMock.EXPECT().SetPortExternalIDs(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
-				}, true),
+				}, true, true),
 			Entry("success vf interface",
 				vfIfaceSpec,
 				func() {
@@ -306,14 +329,14 @@ var _ = Describe("service interface controller", func() {
 						gomock.Eq(map[string]string{ovsutils.DPFIDKey: client.ObjectKeyFromObject(si).String()}),
 					).Return(nil)
 					ovsMock.EXPECT().SetPortExternalIDs(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
-				}, true),
+				}, true, true),
 			Entry("fail to set inteface external ids",
 				physicalIfaceSpec,
 				func() {
 					ovsMock.EXPECT().AddPort(gomock.Any(), gomock.Any()).Return(nil)
 					ovsMock.EXPECT().SetIfaceExternalIDs(gomock.Any(), gomock.Any(), gomock.Any()).
 						Return(errors.New("failed to set external ids"))
-				}, false),
+				}, false, true),
 			Entry("success patch interface",
 				patchIfaceSpec,
 				func() {
@@ -329,13 +352,13 @@ var _ = Describe("service interface controller", func() {
 						Return(nil)
 					ovsMock.EXPECT().SetIfaceExternalIDs(gomock.Any(), gomock.Any(), gomock.Eq(map[string]string{"dpf-id": client.ObjectKeyFromObject(si).String()})).
 						Return(nil)
-				}, true),
+				}, true, true),
 			Entry("failed to add patch port",
 				patchIfaceSpec,
 				func() {
 					ovsMock.EXPECT().AddPort(gomock.Any(), gomock.Any()).
 						Return(errors.New("failed to add patch port"))
-				}, false),
+				}, false, true),
 			Entry("failed to add second port",
 				patchIfaceSpec,
 				func() {
@@ -343,7 +366,7 @@ var _ = Describe("service interface controller", func() {
 						Return(nil)
 					ovsMock.EXPECT().AddPort(gomock.Any(), gomock.Any()).
 						Return(errors.New("failed to add port"))
-				}, false),
+				}, false, true),
 			Entry("failed to set first peer option for patch interface",
 				patchIfaceSpec,
 				func() {
@@ -353,7 +376,7 @@ var _ = Describe("service interface controller", func() {
 						Return(nil)
 					ovsMock.EXPECT().SetIfaceOptions(gomock.Any(), gomock.Any(), gomock.Any()).
 						Return(errors.New("failed to set interface options"))
-				}, false),
+				}, false, true),
 			Entry("failed to set second peer option for patch interface",
 				patchIfaceSpec,
 				func() {
@@ -365,7 +388,7 @@ var _ = Describe("service interface controller", func() {
 						Return(nil)
 					ovsMock.EXPECT().SetIfaceOptions(gomock.Any(), gomock.Any(), gomock.Any()).
 						Return(errors.New("failed to set interface options"))
-				}, false),
+				}, false, true),
 			Entry("failed to set interface external ids",
 				patchIfaceSpec,
 				func() {
@@ -379,7 +402,7 @@ var _ = Describe("service interface controller", func() {
 						Return(nil)
 					ovsMock.EXPECT().SetIfaceExternalIDs(gomock.Any(), gomock.Any(), gomock.Any()).
 						Return(errors.New("failed to set interface external ids"))
-				}, false),
+				}, false, true),
 			Entry("success patch interface with peer external IDs",
 				patchIfaceSpecWithPeerExternalIDs,
 				func() {
@@ -399,7 +422,7 @@ var _ = Describe("service interface controller", func() {
 						"another-key": "another-value",
 					})).
 						Return(nil)
-				}, true),
+				}, true, true),
 			Entry("success patch interface with empty PeerExternalIDs map",
 				patchIfaceSpecWithEmptyPeerExternalIDs,
 				func() {
@@ -412,7 +435,7 @@ var _ = Describe("service interface controller", func() {
 					ovsMock.EXPECT().SetIfaceExternalIDs(gomock.Any(), gomock.Any(), gomock.Eq(map[string]string{"dpf-id": client.ObjectKeyFromObject(si).String()})).
 						Return(nil)
 				},
-				true),
+				true, true),
 			Entry("failed to set peer external ids",
 				patchIfaceSpecWithPeerExternalIDs,
 				func() {
@@ -428,23 +451,23 @@ var _ = Describe("service interface controller", func() {
 						Return(nil)
 					ovsMock.EXPECT().SetIfaceExternalIDs(gomock.Any(), gomock.Any(), gomock.Any()).
 						Return(errors.New("failed to set peer external ids"))
-				}, false),
+				}, false, true),
 			Entry("reject patch interface when user sets dpf-id in peer external IDs",
 				patchIfaceSpecWithReservedDPFID,
 				func() {},
-				false),
+				false, true),
 			Entry("reject patch interface when user sets empty dpf-id in peer external IDs",
 				patchIfaceSpecWithEmptyDPFID,
 				func() {},
-				false),
+				false, true),
 			Entry("nothing to do for vlan type interface",
 				vlanIfaceSpec,
 				func() {},
-				true),
+				true, true),
 			Entry("nothing to do for service type interface",
 				serviceIfaceSpec,
 				func() {},
-				true),
+				true, true),
 			Entry("success ovn interface",
 				ovnIfaceSpec,
 				func() {
@@ -454,14 +477,111 @@ var _ = Describe("service interface controller", func() {
 					ovsMock.EXPECT().SetIfaceOptions(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 					ovsMock.EXPECT().SetIfaceExternalIDs(gomock.Any(), gomock.Any(), gomock.Eq(map[string]string{ovsutils.DPFIDKey: client.ObjectKeyFromObject(si).String()})).
 						Return(nil)
-				}, true),
+				}, true, true),
 			Entry("failed to add ovn patch port",
 				ovnIfaceSpec,
 				func() {
 					ovsMock.EXPECT().AddPort(gomock.Any(), gomock.Any()).
 						Return(errors.New("failed to add ovn patch port"))
-				}, false),
+				}, false, true),
 		)
+	})
+
+	Context("reconcile a VF whose representor does not exist yet", func() {
+		errMissing := fmt.Errorf("%w on ECPF candidates: 0000:03:00.0", ecpf.ErrRepresentorNotFound)
+
+		It("explains the missing host VF and reports it in RepresentorPresent", func() {
+			ecpfManagerMock.EXPECT().GetRepresentorForVFServiceInterface(gomock.Any()).Return("", errMissing)
+
+			spec := *vfIfaceSpec.DeepCopy()
+			si := &dpuservicev1.ServiceInterface{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-service-interface", Namespace: ns.Name},
+				Spec:       spec,
+			}
+			controllerutil.AddFinalizer(si, ServiceInterfaceFinalizer)
+			Expect(testClient.Create(ctx, si)).To(Succeed())
+			cleanupObjects = append(cleanupObjects, si)
+
+			req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(si)}
+			_, err := sir.Reconcile(ctx, req)
+			Expect(err).To(Succeed())
+			Expect(testClient.Get(ctx, req.NamespacedName, si)).To(Succeed())
+			Expect(conditions.IsReady(si)).To(BeFalse())
+			Expect(meta.FindStatusCondition(si.Status.Conditions, string(dpuservicev1.ServiceInterfaceReconciled))).To(And(
+				HaveField("Status", metav1.ConditionFalse),
+				HaveField("Reason", string(dpfconditions.ReasonError)),
+				HaveField("Message", "Error occurred: "+hostVFMissingMessage(si.GetVF())),
+			))
+			Expect(meta.FindStatusCondition(si.Status.Conditions, string(dpuservicev1.RepresentorPresent))).To(And(
+				HaveField("Status", metav1.ConditionFalse),
+				HaveField("Reason", string(dpfconditions.ReasonPending)),
+				HaveField("Message", hostVFMissingMessage(si.GetVF())),
+			))
+		})
+
+		It("sets RepresentorPresent and Ready once the representor exists", func() {
+			ecpfManagerMock.EXPECT().GetRepresentorForVFServiceInterface(gomock.Any()).Return("", errMissing)
+			spec := *vfIfaceSpec.DeepCopy()
+			si := &dpuservicev1.ServiceInterface{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-service-interface", Namespace: ns.Name},
+				Spec:       spec,
+			}
+			controllerutil.AddFinalizer(si, ServiceInterfaceFinalizer)
+			Expect(testClient.Create(ctx, si)).To(Succeed())
+			cleanupObjects = append(cleanupObjects, si)
+
+			req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(si)}
+			_, err := sir.Reconcile(ctx, req)
+			Expect(err).To(Succeed())
+			Expect(testClient.Get(ctx, req.NamespacedName, si)).To(Succeed())
+
+			ecpfManagerMock.EXPECT().GetRepresentorForVFServiceInterface(gomock.Any()).Return("pf1vf2", nil)
+			ovsMock.EXPECT().AddPort(gomock.Any(), gomock.Any()).Return(nil)
+			ovsMock.EXPECT().SetIfaceExternalIDs(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+			ovsMock.EXPECT().SetPortExternalIDs(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+			_, err = sir.Reconcile(ctx, req)
+			Expect(err).To(Succeed())
+
+			Expect(testClient.Get(ctx, req.NamespacedName, si)).To(Succeed())
+			// RepresentorPresent is not part of the Ready summary, but all conditions are True here.
+			Expect(conditions.IsReady(si)).To(BeTrue())
+			Expect(meta.FindStatusCondition(si.Status.Conditions, string(dpuservicev1.RepresentorPresent))).To(And(
+				HaveField("Status", metav1.ConditionTrue),
+				HaveField("Reason", string(dpfconditions.ReasonSuccess)),
+				HaveField("Message", BeEmpty()),
+			))
+		})
+
+		It("reports the error itself for a VF of the DPU itself, which the host does not create", func() {
+			ecpfManagerMock.EXPECT().GetRepresentorForVFServiceInterface(gomock.Any()).Return("", errMissing)
+
+			spec := *vfIfaceSpec.DeepCopy()
+			spec.VF.NICSelector = &dpuservicev1.NICSelectorSpec{
+				Type:             dpuservicev1.NICSelectorTypeDPU,
+				ControllerNumber: ptr.To[int32](0),
+			}
+			si := &dpuservicev1.ServiceInterface{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-service-interface", Namespace: ns.Name},
+				Spec:       spec,
+			}
+			controllerutil.AddFinalizer(si, ServiceInterfaceFinalizer)
+			Expect(testClient.Create(ctx, si)).To(Succeed())
+			cleanupObjects = append(cleanupObjects, si)
+
+			req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(si)}
+			_, err := sir.Reconcile(ctx, req)
+			Expect(err).To(Succeed())
+			Expect(testClient.Get(ctx, req.NamespacedName, si)).To(Succeed())
+			Expect(meta.FindStatusCondition(si.Status.Conditions, string(dpuservicev1.ServiceInterfaceReconciled))).To(And(
+				HaveField("Status", metav1.ConditionFalse),
+				HaveField("Message", ContainSubstring("no representor found")),
+			))
+			Expect(meta.FindStatusCondition(si.Status.Conditions, string(dpuservicev1.RepresentorPresent))).To(And(
+				HaveField("Status", metav1.ConditionFalse),
+				HaveField("Reason", string(dpfconditions.ReasonError)),
+				HaveField("Message", representorNotFoundMessage),
+			))
+		})
 	})
 
 	It("reconcile non existing object - consider as deleted", func() {

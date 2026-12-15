@@ -133,6 +133,40 @@ spec:
             vfID: 0
 ```
 
+### Example: ServiceInterface of type vf for a host VF that is created later
+
+The representor of a host VF only exists on the DPU once the VF is created on the host. This can be long after the
+DPU is provisioned, for example if a tenant creates the VFs. Until then the interface is not Ready, and a
+`DPUServiceChain` that uses it is not Ready either.
+
+The condition `RepresentorsPresent` of the `DPUServiceInterface` tells whether the representors exist. It is `False`
+with the reason `Pending` while the representor of a host VF does not exist. The condition is not part of the `Ready`
+summary.
+
+```yaml
+status:
+  conditions:
+    - type: Ready
+      status: "False"
+      reason: Pending
+    - type: RepresentorsPresent
+      status: "False"
+      reason: Pending
+      message: |-
+        A VF representor does not exist yet in the DPU clusters:
+        * Cluster: dpf-operator-system/dpu-cplane-tenant1
+          ServiceInterfaceSet: dpf-operator-system/vf10
+        It appears once the VF is created on the host.
+```
+
+* A `DPUServiceChain` has the condition `RepresentorsPresent` as well, for the interfaces that its ports use.
+* `RepresentorsPresent` is `False` with the reason `Error` while a representor does not exist that is not the one of a
+  host VF, and while the lookup of a representor fails, because it is not known then whether the representor exists.
+  Another failure of an interface does not change the condition. It is reported in `Ready`.
+* `RepresentorsPresent` is `Unknown` while it is not reported. This is the case during an upgrade until the DPU
+  clusters run the new version, and if the feature gate `NSIPathForSFC` is disabled.
+* The representor of an interface with a `virtualNetwork` is not checked. `RepresentorsPresent` is `Unknown` for it.
+
 ### Example: ServiceInterface of type service
 
 A service interface represents the Scalable Function (SF) that a `DPUService` consumes. The `serviceID` must match

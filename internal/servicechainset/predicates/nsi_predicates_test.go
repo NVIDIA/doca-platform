@@ -23,6 +23,7 @@ import (
 	dpuservicev1 "github.com/nvidia/doca-platform/api/dpuservice/v1alpha1"
 	"github.com/nvidia/doca-platform/pkg/conditions"
 
+	. "github.com/onsi/gomega"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/event"
@@ -164,6 +165,50 @@ func TestChangedNSIEntries(t *testing.T) {
 			if got := (NSIPredicate{}).Update(event.UpdateEvent{ObjectOld: tt.old, ObjectNew: tt.new}); got != (len(tt.want) > 0) {
 				t.Errorf("NSIPredicate.Update() = %v, want %v", got, len(tt.want) > 0)
 			}
+		})
+	}
+}
+
+// TestNSIPredicateUpdateRepresentorPresent checks that the ServiceInterfaceSet is reconciled when the
+// RepresentorPresent condition of an entry changes while its Ready condition stays the same.
+func TestNSIPredicateUpdateRepresentorPresent(t *testing.T) {
+	ready := metav1.Condition{Type: string(conditions.TypeReady), Status: metav1.ConditionTrue, Reason: string(conditions.ReasonSuccess)}
+	representorPresent := func(status metav1.ConditionStatus, reason conditions.ConditionReason, message string) metav1.Condition {
+		return metav1.Condition{Type: string(dpuservicev1.RepresentorPresent), Status: status, Reason: string(reason), Message: message}
+	}
+	nsi := func(conds ...metav1.Condition) *dpuservicev1.NodeServiceInterfaces {
+		return &dpuservicev1.NodeServiceInterfaces{
+			Status: dpuservicev1.NodeServiceInterfacesStatus{
+				InterfaceStatuses: []dpuservicev1.InterfaceEntryStatus{{Name: "entry", ObservedSpecHash: "hash", Conditions: conds}},
+			},
+		}
+	}
+
+	missing := representorPresent(metav1.ConditionFalse, conditions.ReasonPending, "missing")
+	failed := representorPresent(metav1.ConditionFalse, conditions.ReasonError, "failed")
+	present := representorPresent(metav1.ConditionTrue, conditions.ReasonSuccess, "")
+
+	tests := []struct {
+		name     string
+		old, new *dpuservicev1.NodeServiceInterfaces
+		want     bool
+	}{
+		{name: "condition unchanged", old: nsi(ready, missing), new: nsi(ready, missing), want: false},
+		{
+			name: "only the message changed",
+			old:  nsi(ready, missing),
+			new:  nsi(ready, representorPresent(metav1.ConditionFalse, conditions.ReasonPending, "still missing")),
+			want: false,
+		},
+		{name: "condition added", old: nsi(ready), new: nsi(ready, present), want: true},
+		{name: "condition removed", old: nsi(ready, present), new: nsi(ready), want: true},
+		{name: "status changed", old: nsi(ready, missing), new: nsi(ready, present), want: true},
+		{name: "reason changed", old: nsi(ready, missing), new: nsi(ready, failed), want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			g.Expect(NSIPredicate{}.Update(event.UpdateEvent{ObjectOld: tt.old, ObjectNew: tt.new})).To(Equal(tt.want))
 		})
 	}
 }

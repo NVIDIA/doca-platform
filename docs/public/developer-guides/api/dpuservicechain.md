@@ -304,6 +304,15 @@ remain `Ready=False` or flip between `Ready` and `Pending`.
 * Check for stale `ServiceInterface` objects from previous deployments before
   applying a new `DPUServiceChain`.
 
+# Host VFs that are created later
+
+The representor of a host VF only exists on the DPU once the VF is created on the host. The condition
+`RepresentorsPresent` of the `DPUServiceChain` tells whether the representors of the interfaces that its ports use
+exist. It is `False` with the reason `Pending` while the representor of a host VF does not exist. The condition is
+not part of the `Ready` summary.
+
+See [`DPUServiceInterface`](dpuserviceinterface.md) for the same condition on the interface and for an example.
+
 # Additional fields
 
 ## DPUClusterSelector

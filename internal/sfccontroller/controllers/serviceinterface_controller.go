@@ -346,7 +346,9 @@ func AddInterfacesToOvs(
 	portName, err := FigureOutName(ctx, ecpfManager, spec)
 	if err != nil {
 		log.Error(err, "failed to get port name")
-		return err
+		// Only the lookup of a representor fails here. Mark the error, so that the RepresentorPresent condition
+		// can tell it from a failure in OVS.
+		return &representorLookupError{err: err}
 	}
 	if portName == "" {
 		return nil
@@ -361,6 +363,21 @@ func AddInterfacesToOvs(
 		return err
 	}
 	return nil
+}
+
+// representorLookupError is the error of AddInterfacesToOvs if the lookup of the representor of the interface
+// failed. Every other error of AddInterfacesToOvs is a failure in OVS, which happens after the lookup found the
+// representor, or for an interface type that has no representor lookup.
+type representorLookupError struct {
+	err error
+}
+
+func (e *representorLookupError) Error() string {
+	return e.err.Error()
+}
+
+func (e *representorLookupError) Unwrap() error {
+	return e.err
 }
 
 // addOVNPatchPort creates the SFC<->OVN bridge patch port pair for an OVN interface entry.
@@ -607,7 +624,8 @@ func (r *ServiceInterfaceReconciler) Reconcile(ctx context.Context, req ctrl.Req
 	defer func() {
 		log.Info("Patching")
 
-		conditions.SetSummary(serviceInterface)
+		// RepresentorPresent reports a fact and is not part of the Ready summary.
+		conditions.SetSummary(serviceInterface, conditions.ExcludeFromSummary(dpuservicev1.RepresentorPresent))
 		if err := patcher.Patch(ctx, serviceInterface,
 			patch.WithFieldOwner(ServiceInterfaceController),
 			patch.WithStatusObservedGeneration{},
@@ -631,8 +649,13 @@ func (r *ServiceInterfaceReconciler) Reconcile(ctx context.Context, req ctrl.Req
 	reconciled := serviceInterface.Status.ObservedGeneration == serviceInterface.Generation &&
 		conditions.IsTrue(serviceInterface, dpuservicev1.ServiceInterfaceReconciled)
 	err := addInterfacesToOvsTraced(ctx, r.OVS, r.ECPFManager, serviceInterface, req.NamespacedName.String(), reconciled)
+	setRepresentorPresentCondition(serviceInterface, serviceInterface, err)
 	if err != nil {
 		log.Info("failed to add AddInterfacesToOvs")
+		if isHostVFMissing(serviceInterface, err) {
+			// The lookup error lists every ECPF candidate. Tell what is missing instead.
+			err = errors.New(hostVFMissingMessage(serviceInterface.GetVF()))
+		}
 		setFalseServiceInterfaceReconciledCondition(err, serviceInterface)
 		tracing.Fail(ctx, err)
 		return requeueError()

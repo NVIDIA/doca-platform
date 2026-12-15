@@ -35,6 +35,7 @@ import (
 	"go.uber.org/mock/gomock"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/types"
@@ -679,7 +680,7 @@ var _ = Describe("service chain controller port resolution", func() {
 		fakeClient := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(siControl, siSubject).Build()
 		scr := &ServiceChainReconciler{Client: fakeClient, NodeName: testNodeName, OVS: ovsMock}
 
-		ports, errs := scr.buildChainPorts(ctx, sc, nil)
+		ports, errs := scr.buildChainPorts(ctx, sc, nil, &utils.RepresentorsPresentSummary{})
 		Expect(errs).To(BeEmpty())
 		Expect(ports).To(Equal([][]string{{"10", "20"}}))
 	})
@@ -689,7 +690,7 @@ var _ = Describe("service chain controller port resolution", func() {
 		fakeClient := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(siControl).Build()
 		scr := &ServiceChainReconciler{Client: fakeClient, NodeName: testNodeName, OVS: ovsMock}
 
-		ports, errs := scr.buildChainPorts(ctx, sc, nil)
+		ports, errs := scr.buildChainPorts(ctx, sc, nil, &utils.RepresentorsPresentSummary{})
 		Expect(errs).To(HaveLen(1))
 		Expect(errs[0]).To(MatchError(ContainSubstring("no serviceInterface")))
 		Expect(ports).To(Equal([][]string{{"10"}}))
@@ -704,7 +705,7 @@ var _ = Describe("service chain controller port resolution", func() {
 		fakeClient := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(siControl, siSubject).Build()
 		scr := &ServiceChainReconciler{Client: fakeClient, NodeName: testNodeName, OVS: ovsMock}
 
-		ports, errs := scr.buildChainPorts(ctx, sc, nil)
+		ports, errs := scr.buildChainPorts(ctx, sc, nil, &utils.RepresentorsPresentSummary{})
 		Expect(errs).To(HaveLen(1))
 		Expect(errs[0]).To(MatchError(ContainSubstring("is not ready")))
 		Expect(ports).To(Equal([][]string{{"10"}}))
@@ -721,14 +722,14 @@ var _ = Describe("service chain controller port resolution", func() {
 		fakeClient := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(siControl, siSubject).Build()
 		scr := &ServiceChainReconciler{Client: fakeClient, NodeName: testNodeName, OVS: ovsMock}
 
-		ports, errs := scr.buildChainPorts(ctx, sc, nil)
+		ports, errs := scr.buildChainPorts(ctx, sc, nil, &utils.RepresentorsPresentSummary{})
 		Expect(errs).To(BeEmpty())
 		Expect(ports).To(Equal([][]string{{"10", "20"}}))
 
 		By("rebinding the ServiceInterface to a different OVS port")
 		*subjectOfport = 30
 
-		ports, errs = scr.buildChainPorts(ctx, sc, nil)
+		ports, errs = scr.buildChainPorts(ctx, sc, nil, &utils.RepresentorsPresentSummary{})
 		Expect(errs).To(BeEmpty())
 		Expect(ports).To(Equal([][]string{{"10", "30"}}), "buildChainPorts must not cache stale resolutions")
 	})
@@ -748,7 +749,7 @@ var _ = Describe("service chain controller port resolution", func() {
 		fakeClient := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(siControl, siSubject).Build()
 		scr := &ServiceChainReconciler{Client: fakeClient, NodeName: testNodeName, OVS: ovsMock}
 
-		ports, errs := scr.buildChainPorts(ctx, sc, nil)
+		ports, errs := scr.buildChainPorts(ctx, sc, nil, &utils.RepresentorsPresentSummary{})
 		Expect(errs).To(BeEmpty())
 		Expect(ports).To(Equal([][]string{{"10"}, {"20"}}), "each switch must keep its own ports slice, not a single flattened list")
 	})
@@ -762,7 +763,7 @@ var _ = Describe("service chain controller port resolution", func() {
 		fakeClient := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(siControl, dupA, dupB).Build()
 		scr := &ServiceChainReconciler{Client: fakeClient, NodeName: testNodeName, OVS: ovsMock}
 
-		ports, errs := scr.buildChainPorts(ctx, sc, nil)
+		ports, errs := scr.buildChainPorts(ctx, sc, nil, &utils.RepresentorsPresentSummary{})
 		Expect(errs).To(HaveLen(1))
 		Expect(errs[0]).To(MatchError(ContainSubstring("expected only one serviceInterface")))
 		Expect(ports).To(Equal([][]string{{"10"}}))
@@ -778,7 +779,7 @@ var _ = Describe("service chain controller port resolution", func() {
 		fakeClient := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(siControl, siSubject).Build()
 		scr := &ServiceChainReconciler{Client: fakeClient, NodeName: testNodeName, OVS: ovsMock}
 
-		ports, errs := scr.buildChainPorts(ctx, sc, nil)
+		ports, errs := scr.buildChainPorts(ctx, sc, nil, &utils.RepresentorsPresentSummary{})
 		Expect(errs).To(HaveLen(1))
 		Expect(errs[0]).To(MatchError(ContainSubstring("failed to find matching interface")))
 		Expect(ports).To(Equal([][]string{{"10"}}))
@@ -834,7 +835,7 @@ var _ = Describe("service chain controller port resolution", func() {
 			Build()
 		scr := &ServiceChainReconciler{Client: fakeClient, NodeName: testNodeName, OVS: ovsMock}
 
-		ports, errs := scr.buildChainPorts(ctx, sc, nil)
+		ports, errs := scr.buildChainPorts(ctx, sc, nil, &utils.RepresentorsPresentSummary{})
 		Expect(errs).To(BeEmpty())
 		Expect(ports).To(Equal([][]string{{"10", "42"}}))
 	})
@@ -847,7 +848,7 @@ var _ = Describe("service chain controller port resolution", func() {
 		fakeClient := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(siControl).Build()
 		scr := &ServiceChainReconciler{Client: fakeClient, NodeName: testNodeName, OVS: ovsMock}
 
-		ports, errs := scr.buildChainPorts(ctx, sc, nsi)
+		ports, errs := scr.buildChainPorts(ctx, sc, nsi, &utils.RepresentorsPresentSummary{})
 		Expect(errs).To(BeEmpty())
 		Expect(ports).To(Equal([][]string{{"10", "20"}}))
 	})
@@ -862,7 +863,7 @@ var _ = Describe("service chain controller port resolution", func() {
 		fakeClient := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(siControl).Build()
 		scr := &ServiceChainReconciler{Client: fakeClient, NodeName: testNodeName, OVS: ovsMock}
 
-		ports, errs := scr.buildChainPorts(ctx, sc, nsi)
+		ports, errs := scr.buildChainPorts(ctx, sc, nsi, &utils.RepresentorsPresentSummary{})
 		Expect(errs).To(BeEmpty())
 		Expect(ports).To(Equal([][]string{{"10", "20"}}))
 	})
@@ -880,7 +881,7 @@ var _ = Describe("service chain controller port resolution", func() {
 		fakeClient := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(siControl, legacySubject).Build()
 		scr := &ServiceChainReconciler{Client: fakeClient, NodeName: testNodeName, OVS: ovsMock}
 
-		ports, errs := scr.buildChainPorts(ctx, sc, nsi)
+		ports, errs := scr.buildChainPorts(ctx, sc, nsi, &utils.RepresentorsPresentSummary{})
 		Expect(errs).To(BeEmpty())
 		Expect(ports).To(Equal([][]string{{"10", "20"}}), "a terminating NSI entry must not suppress a still-active legacy ServiceInterface")
 	})
@@ -898,7 +899,7 @@ var _ = Describe("service chain controller port resolution", func() {
 		fakeClient := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(siControl, siSubject).Build()
 		scr := &ServiceChainReconciler{Client: fakeClient, NodeName: testNodeName, OVS: ovsMock}
 
-		ports, errs := scr.buildChainPorts(ctx, sc, nsi)
+		ports, errs := scr.buildChainPorts(ctx, sc, nsi, &utils.RepresentorsPresentSummary{})
 		Expect(errs).To(BeEmpty())
 		Expect(ports).To(Equal([][]string{{"10", "30"}}), "the NSI entry must win, the legacy ServiceInterface must be ignored")
 	})
@@ -911,11 +912,144 @@ var _ = Describe("service chain controller port resolution", func() {
 		fakeClient := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(siControl).Build()
 		scr := &ServiceChainReconciler{Client: fakeClient, NodeName: testNodeName, OVS: ovsMock}
 
-		ports, errs := scr.buildChainPorts(ctx, sc, nsi)
+		ports, errs := scr.buildChainPorts(ctx, sc, nsi, &utils.RepresentorsPresentSummary{})
 		Expect(errs).To(HaveLen(1))
 		Expect(errs[0]).To(MatchError(ContainSubstring("is not ready")))
 		Expect(errs[0]).To(MatchError(ContainSubstring("underlying OVS error for testing")))
 		Expect(ports).To(Equal([][]string{{"10"}}))
+	})
+
+	DescribeTable("reports in RepresentorsPresent whether the representors of the interfaces of the ports exist",
+		func(prepare func(nsi *dpuservicev1.NodeServiceInterfaces, entryName string), status metav1.ConditionStatus, reason conditions.ConditionReason, message string) {
+			// The control port uses a legacy ServiceInterface, the subject port an NSI entry.
+			entry := newNSIEntry(subjectLabels, 2)
+			nsi := newSFCNodeServiceInterfaces(entry)
+			registerNSIOVSLookup(entry, "test-iface-subject-nsi", ptr.To(30))
+			conditions.AddTrue(siControl, dpuservicev1.RepresentorPresent)
+			conditions.AddTrue(nsi.GetEntryStatus(entry.Name), dpuservicev1.RepresentorPresent)
+			prepare(nsi, entry.Name)
+
+			fakeClient := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(siControl).Build()
+			scr := &ServiceChainReconciler{Client: fakeClient, NodeName: testNodeName, OVS: ovsMock}
+
+			// The condition does not depend on whether the ports could be resolved.
+			var representors utils.RepresentorsPresentSummary
+			_, _ = scr.buildChainPorts(ctx, sc, nsi, &representors)
+			representors.SetCondition(sc, utils.RepresentorsScopeInterfaces, nil)
+			Expect(conditions.Get(sc, dpuservicev1.ConditionRepresentorsPresent)).To(And(
+				HaveField("Status", status),
+				HaveField("Reason", string(reason)),
+				HaveField("Message", message),
+			))
+		},
+		Entry("True if the representors of all interfaces exist",
+			func(*dpuservicev1.NodeServiceInterfaces, string) {},
+			metav1.ConditionTrue, conditions.ReasonSuccess, ""),
+		Entry("False with the reason Pending if the representor of a host VF does not exist",
+			func(nsi *dpuservicev1.NodeServiceInterfaces, entryName string) {
+				setNSIEntryNotReady(nsi, entryName)
+				conditions.AddFalse(nsi.GetEntryStatus(entryName), dpuservicev1.RepresentorPresent, conditions.ReasonPending, "missing for testing")
+			},
+			metav1.ConditionFalse, conditions.ReasonPending,
+			"A VF representor does not exist yet for the interfaces:\n* NodeServiceInterfaces test-nsi, entry default_nsi-entry-subject\nIt appears once the VF is created on the host."),
+		Entry("False with the reason Error if an interface failed for another reason",
+			func(nsi *dpuservicev1.NodeServiceInterfaces, entryName string) {
+				setNSIEntryNotReady(nsi, entryName)
+				conditions.AddFalse(nsi.GetEntryStatus(entryName), dpuservicev1.RepresentorPresent, conditions.ReasonError, "not checked for testing")
+			},
+			metav1.ConditionFalse, conditions.ReasonError,
+			"Representor check failed for the interfaces:\n* NodeServiceInterfaces test-nsi, entry default_nsi-entry-subject"),
+		Entry("Unknown if an NSI entry does not report the condition",
+			func(nsi *dpuservicev1.NodeServiceInterfaces, entryName string) {
+				meta.RemoveStatusCondition(&nsi.FindInterfaceEntryStatus(entryName).Conditions, string(dpuservicev1.RepresentorPresent))
+			},
+			metav1.ConditionUnknown, conditions.ReasonPending,
+			"Whether the representors exist is not reported for the interfaces:\n* NodeServiceInterfaces test-nsi, entry default_nsi-entry-subject"),
+		Entry("Unknown if a legacy ServiceInterface does not report the condition",
+			func(*dpuservicev1.NodeServiceInterfaces, string) {
+				meta.RemoveStatusCondition(&siControl.Status.Conditions, string(dpuservicev1.RepresentorPresent))
+			},
+			metav1.ConditionUnknown, conditions.ReasonPending,
+			"Whether the representors exist is not reported for the interfaces:\n* ServiceInterface default/test-service-interface-control"),
+		Entry("Unknown if a port has no interface",
+			func(nsi *dpuservicev1.NodeServiceInterfaces, _ string) {
+				nsi.Spec.Interfaces[0].Terminating = true
+			},
+			metav1.ConditionUnknown, conditions.ReasonPending,
+			"Whether the representors exist is not reported for the interfaces:\n* interface with the labels svc.dpu.nvidia.com/interface=subject"),
+		Entry("False with the reason Error if more than one interface matches a port",
+			func(nsi *dpuservicev1.NodeServiceInterfaces, _ string) {
+				second := nsi.Spec.Interfaces[0]
+				second.Name = "default_nsi-entry-subject-2"
+				nsi.Spec.Interfaces = append(nsi.Spec.Interfaces, second)
+			},
+			metav1.ConditionFalse, conditions.ReasonError,
+			"Representor check failed for the interfaces:\n* interface with the labels svc.dpu.nvidia.com/interface=subject"),
+	)
+
+	It("reports RepresentorsPresent as False with the reason Error if the legacy ServiceInterfaces cannot be read", func() {
+		fakeClient := fake.NewClientBuilder().
+			WithScheme(scheme.Scheme).
+			WithInterceptorFuncs(interceptor.Funcs{
+				List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+					if _, ok := list.(*dpuservicev1.ServiceInterfaceList); ok {
+						return errors.New("list failed for testing")
+					}
+					return c.List(ctx, list, opts...)
+				},
+			}).
+			Build()
+		scr := &ServiceChainReconciler{Client: fakeClient, NodeName: testNodeName, OVS: ovsMock}
+
+		var representors utils.RepresentorsPresentSummary
+		_, errs := scr.buildChainPorts(ctx, sc, nil, &representors)
+		Expect(errs).NotTo(BeEmpty())
+		representors.SetCondition(sc, utils.RepresentorsScopeInterfaces, nil)
+		Expect(conditions.Get(sc, dpuservicev1.ConditionRepresentorsPresent)).To(And(
+			HaveField("Status", metav1.ConditionFalse),
+			HaveField("Reason", string(conditions.ReasonError)),
+			HaveField("Message", HavePrefix("Representor check failed for the interfaces:\n* interface with the labels ")),
+		))
+	})
+
+	It("reports RepresentorsPresent as False with the reason Error if the NodeServiceInterfaces cannot be read, instead of keeping the value of the last reconcile", func() {
+		featuregatetesting.SetFeatureGateDuringTest(GinkgoT(), features.MutableGates, features.NSIPathForSFC, true)
+
+		serviceChain := &dpuservicev1.ServiceChain{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:       "chain",
+				Namespace:  "default",
+				Finalizers: []string{ServiceChainFinalizer},
+			},
+		}
+		// The value of the last reconcile.
+		conditions.AddTrue(serviceChain, dpuservicev1.ConditionRepresentorsPresent)
+
+		fakeClient := fake.NewClientBuilder().
+			WithScheme(scheme.Scheme).
+			WithObjects(serviceChain).
+			WithStatusSubresource(serviceChain).
+			WithInterceptorFuncs(interceptor.Funcs{
+				List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+					if _, ok := list.(*dpuservicev1.NodeServiceInterfacesList); ok {
+						return errors.New("list failed for testing")
+					}
+					return c.List(ctx, list, opts...)
+				},
+			}).
+			Build()
+		scr := &ServiceChainReconciler{Client: fakeClient, NodeName: "node"}
+
+		_, err := scr.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(serviceChain)})
+		Expect(err).To(MatchError(ContainSubstring("list failed for testing")))
+
+		got := &dpuservicev1.ServiceChain{}
+		Expect(fakeClient.Get(ctx, client.ObjectKeyFromObject(serviceChain), got)).To(Succeed())
+		Expect(conditions.Get(got, dpuservicev1.ConditionRepresentorsPresent)).To(And(
+			HaveField("Status", metav1.ConditionFalse),
+			HaveField("Reason", string(conditions.ReasonError)),
+			HaveField("Message", "Error occurred: list failed for testing"),
+		))
 	})
 
 	It("drops a Terminating NSI entry, without affecting other ports", func() {
@@ -926,7 +1060,7 @@ var _ = Describe("service chain controller port resolution", func() {
 		fakeClient := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(siControl).Build()
 		scr := &ServiceChainReconciler{Client: fakeClient, NodeName: testNodeName, OVS: ovsMock}
 
-		ports, errs := scr.buildChainPorts(ctx, sc, nsi)
+		ports, errs := scr.buildChainPorts(ctx, sc, nsi, &utils.RepresentorsPresentSummary{})
 		Expect(errs).To(HaveLen(1))
 		Expect(errs[0]).To(MatchError(ContainSubstring("no serviceInterface")))
 		Expect(ports).To(Equal([][]string{{"10"}}))
@@ -980,7 +1114,7 @@ var _ = Describe("service chain controller port resolution", func() {
 			Build()
 		scr := &ServiceChainReconciler{Client: fakeClient, NodeName: testNodeName, OVS: ovsMock}
 
-		ports, errs := scr.buildChainPorts(ctx, sc, nsi)
+		ports, errs := scr.buildChainPorts(ctx, sc, nsi, &utils.RepresentorsPresentSummary{})
 		Expect(errs).To(BeEmpty())
 		Expect(ports).To(Equal([][]string{{"10", "42"}}))
 	})
@@ -1195,6 +1329,14 @@ var _ = Describe("service chain controller", func() {
 				LastTransitionTime: metav1.Now(),
 				ObservedGeneration: siList.Items[0].Generation,
 			},
+			{
+				Type:               string(dpuservicev1.RepresentorPresent),
+				Status:             metav1.ConditionFalse,
+				Reason:             "Error",
+				Message:            "dummy representor message",
+				LastTransitionTime: metav1.Now(),
+				ObservedGeneration: siList.Items[0].Generation,
+			},
 		}
 
 		Expect(testClient.Status().Update(testCtx, &siList.Items[0])).To(Succeed())
@@ -1230,7 +1372,11 @@ var _ = Describe("service chain controller", func() {
 				HaveField("Type", string(dpuservicev1.ServiceChainReconciled)),
 				HaveField("Status", metav1.ConditionFalse),
 				HaveField("Reason", "Error"),
-				HaveField("Message", ContainSubstring("dummy error message")),
+				// RepresentorPresent is not part of Ready, so its message is not repeated here.
+				HaveField("Message", And(
+					ContainSubstring("dummy error message"),
+					Not(ContainSubstring("dummy representor message")),
+				)),
 			)))
 			g.Expect(sc.GetConditions()).To(ContainElement(And(
 				HaveField("Type", string(conditions.TypeReady)),

@@ -47,6 +47,7 @@ var (
 		conditions.TypeReady,
 		ConditionServiceChainsReconciled,
 		ConditionServiceChainsReady,
+		ConditionRepresentorsPresent,
 	}
 )
 

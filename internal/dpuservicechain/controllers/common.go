@@ -18,6 +18,7 @@ package controllers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	dpuservicev1 "github.com/nvidia/doca-platform/api/dpuservice/v1alpha1"
@@ -73,6 +74,17 @@ type objectsInDPUClustersReconciler interface {
 	getUnreadyObjects(objects []unstructured.Unstructured) ([]types.NamespacedName, error)
 	// registerKindToWatcher is the method which starts watching the objects in the DPU clusters.
 	registerKindToWatcher(ctx context.Context, dpuClusterKey types.NamespacedName) error
+}
+
+// objectsInDPUClusterObserver can be implemented by an objectsInDPUClustersReconciler that reports more about the
+// objects in the DPU clusters than their readiness.
+type objectsInDPUClusterObserver interface {
+	// observeObjectsInDPUCluster is the method called by the reconcileReadinessOfObjectsInDPUClusters function with
+	// the objects that exist in a particular cluster, after getUnreadyObjects.
+	observeObjectsInDPUCluster(dpuCluster *provisioningv1.DPUCluster, objects []unstructured.Unstructured) error
+	// observeObjectsNotFoundInDPUCluster is the method called by the reconcileReadinessOfObjectsInDPUClusters function
+	// with the error of a DPU cluster in which an object does not exist.
+	observeObjectsNotFoundInDPUCluster(dpuCluster *provisioningv1.DPUCluster, err error)
 }
 
 // longOperationError is an error returned by the functions below that indicates that an event should be requeued. This
@@ -262,16 +274,23 @@ func reconcileReadinessOfObjectsInDPUClusters(ctx context.Context,
 		return nil, err
 	}
 
+	// A DPU cluster whose objects cannot be read does not keep the other DPU clusters from being read, so that an
+	// objectsInDPUClusterObserver observes all the objects that can be read.
+	var errs []error
 	unreadyObjsNN := []namespacedNameInCluster{}
 	for _, dpuClusterConfig := range targetDPUClusterConfigs {
 		unreadyObjs, err := getUnreadyObjectsInDPUCluster(ctx, r, dpuClusterConfig, dpuServiceObject)
 		if err != nil {
-			return nil, err
+			errs = append(errs, err)
+			continue
 		}
 		for _, unreadyObj := range unreadyObjs {
 			unreadyObjsNN = append(unreadyObjsNN, namespacedNameInCluster{Object: unreadyObj, Cluster: *dpuClusterConfig.Cluster})
 		}
 
+	}
+	if len(errs) > 0 {
+		return nil, kerrors.NewAggregate(errs)
 	}
 	return unreadyObjsNN, nil
 }
@@ -287,17 +306,47 @@ func getUnreadyObjectsInDPUCluster(ctx context.Context, r objectsInDPUClustersRe
 	}
 	objs, err := r.getObjectsInDPUCluster(ctx, dpuClusterClient, dpuServiceObject)
 	if err != nil {
+		if observer, ok := r.(objectsInDPUClusterObserver); ok && apierrors.IsNotFound(err) {
+			observer.observeObjectsNotFoundInDPUCluster(dpuClusterConfig.Cluster, err)
+		}
 		return nil, err
 	}
 	unreadyObjs, err := r.getUnreadyObjects(objs)
 	if err != nil {
 		return nil, err
 	}
+	if observer, ok := r.(objectsInDPUClusterObserver); ok {
+		if err := observer.observeObjectsInDPUCluster(dpuClusterConfig.Cluster, objs); err != nil {
+			return nil, err
+		}
+	}
 	tracing.AddAttributes(ctx, attribute.Int("objects.count", len(objs)), attribute.Int("objects.unready", len(unreadyObjs)))
 	return unreadyObjs, nil
 }
 
-// updateSummary updates the status conditions in the object.
+// updateSummaryWithRepresentorsPresent calls updateSummary and sets the RepresentorsPresent condition from the
+// objects that it reads from the DPU clusters. RepresentorsPresent reports a fact and is not part of the Ready
+// summary. If the objects cannot be read, RepresentorsPresent is False with the reason Error. A DPU cluster in
+// which an object does not exist yet counts as a DPU cluster that does not report whether the representors exist.
+func updateSummaryWithRepresentorsPresent(ctx context.Context,
+	r objectsInDPUClustersReconciler,
+	k8sClient client.Client,
+	objReadyCondition conditions.ConditionType,
+	dpuServiceObject dpuservicev1.DPUServiceObject,
+) error {
+	observer := &representorsPresentObserver{objectsInDPUClustersReconciler: r}
+	err := updateSummary(ctx, observer, k8sClient, objReadyCondition, dpuServiceObject,
+		conditions.ExcludeFromSummary(dpuservicev1.ConditionRepresentorsPresent))
+
+	objAsGetSet, ok := dpuServiceObject.(conditions.GetSet)
+	if !ok {
+		return err
+	}
+	observer.setCondition(objAsGetSet, err)
+	return err
+}
+
+// updateSummary updates the status conditions in the object. The summaryOpts are passed to conditions.SetSummary.
 //
 //nolint:unparam
 func updateSummary(ctx context.Context,
@@ -305,6 +354,7 @@ func updateSummary(ctx context.Context,
 	k8sClient client.Client,
 	objReadyCondition conditions.ConditionType,
 	dpuServiceObject dpuservicev1.DPUServiceObject,
+	summaryOpts ...conditions.SetSummaryOption,
 ) error {
 
 	objAsGetSet, ok := dpuServiceObject.(conditions.GetSet)
@@ -312,7 +362,7 @@ func updateSummary(ctx context.Context,
 		return fmt.Errorf("error while converting object to conditions.GetSet")
 	}
 
-	defer conditions.SetSummary(objAsGetSet)
+	defer conditions.SetSummary(objAsGetSet, summaryOpts...)
 	unreadyObjs, err := reconcileReadinessOfObjectsInDPUClusters(ctx, r, k8sClient, dpuServiceObject)
 	if err != nil {
 		conditions.AddFalse(
@@ -344,6 +394,57 @@ func updateSummary(ctx context.Context,
 	}
 
 	return nil
+}
+
+// representorsPresentObserver wraps an objectsInDPUClustersReconciler for a single reconcile. While updateSummary
+// reads the objects from the DPU clusters, it collects their RepresentorsPresent conditions.
+type representorsPresentObserver struct {
+	objectsInDPUClustersReconciler
+	representors utils.RepresentorsPresentSummary
+	// objectsNotFound are the errors of the DPU clusters in which an object does not exist.
+	objectsNotFound []error
+}
+
+var _ objectsInDPUClusterObserver = &representorsPresentObserver{}
+
+// observeObjectsInDPUCluster records the RepresentorsPresent condition of the objects of a DPU cluster, under the
+// name of the DPU cluster and of the object. An object does not have the condition while its
+// servicechainset-controller runs an older version.
+func (o *representorsPresentObserver) observeObjectsInDPUCluster(dpuCluster *provisioningv1.DPUCluster, objects []unstructured.Unstructured) error {
+	for _, obj := range objects {
+		name := fmt.Sprintf("Cluster: %s\n  %s: %s", client.ObjectKeyFromObject(dpuCluster), obj.GetKind(), client.ObjectKeyFromObject(&obj))
+		condition, err := utils.RepresentorsPresentConditionFromUnstructured(obj)
+		if err != nil {
+			return err
+		}
+		o.representors.Add(name, condition)
+	}
+	return nil
+}
+
+// observeObjectsNotFoundInDPUCluster records a DPU cluster in which an object does not exist as a source that does
+// not report whether the representors exist.
+func (o *representorsPresentObserver) observeObjectsNotFoundInDPUCluster(dpuCluster *provisioningv1.DPUCluster, err error) {
+	o.objectsNotFound = append(o.objectsNotFound, err)
+	o.representors.Add(fmt.Sprintf("Cluster: %s", client.ObjectKeyFromObject(dpuCluster)), nil)
+}
+
+// setCondition sets the RepresentorsPresent condition of obj from the observed objects. The err is the error of
+// reading the objects from the DPU clusters. An object is not created yet in a DPU cluster on the first reconcile.
+// That is not a failed read, so only the other errors make the condition False with the reason Error.
+func (o *representorsPresentObserver) setCondition(obj conditions.GetSet, err error) {
+	readErr := kerrors.FilterOut(err, o.isObjectsNotFound)
+	o.representors.SetCondition(obj, utils.RepresentorsScopeDPUClusters, readErr)
+}
+
+// isObjectsNotFound returns true if err is the error of a DPU cluster in which an object does not exist.
+func (o *representorsPresentObserver) isObjectsNotFound(err error) bool {
+	for _, notFoundErr := range o.objectsNotFound {
+		if errors.Is(err, notFoundErr) {
+			return true
+		}
+	}
+	return false
 }
 
 // deleteObjectsInDPUCluster deletes objects in the given DPUCluster and returns the amount of objects that still exist

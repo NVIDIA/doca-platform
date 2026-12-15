@@ -123,6 +123,7 @@ var (
 	ServiceInterfaceConditions = []conditions.ConditionType{
 		conditions.TypeReady,
 		ServiceInterfaceReconciled,
+		RepresentorPresent,
 	}
 
 	// ServiceInterfaceVPCConditions are the vpc-controller conditions

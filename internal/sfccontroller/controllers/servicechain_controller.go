@@ -451,10 +451,11 @@ func (r *ServiceChainReconciler) deleteFlows(ctx context.Context, hashedName uin
 
 // applyFlows reconciles the chain's flows. They are applied on every reconcile, so the span is
 // marked unchanged when the chain was already reconciled for its current generation.
-func (r *ServiceChainReconciler) applyFlows(ctx context.Context, sc *dpuservicev1.ServiceChain, nsi *dpuservicev1.NodeServiceInterfaces, hashedName uint64) error {
+// It records in representors whether the representors of the interfaces of the chain's ports exist.
+func (r *ServiceChainReconciler) applyFlows(ctx context.Context, sc *dpuservicev1.ServiceChain, nsi *dpuservicev1.NodeServiceInterfaces, hashedName uint64, representors *utils.RepresentorsPresentSummary) error {
 	reconciled := sc.Status.ObservedGeneration == sc.Generation && conditions.IsTrue(sc, dpuservicev1.ServiceChainReconciled)
 	ctx, span := tracing.StartSpan(ctx, "sfc.apply-flows", attribute.Bool("flows.reconciled", reconciled))
-	err := r.reconcileFlows(ctx, sc, nsi, hashedName)
+	err := r.reconcileFlows(ctx, sc, nsi, hashedName, representors)
 	if err == nil && reconciled {
 		tracing.MarkUnchanged(ctx)
 	}
@@ -462,26 +463,39 @@ func (r *ServiceChainReconciler) applyFlows(ctx context.Context, sc *dpuservicev
 	return err
 }
 
-// resolveSwitchPort resolves port to a validated interface's OVS interface name, legacy or NSI.
-func (r *ServiceChainReconciler) resolveSwitchPort(ctx context.Context, sc *dpuservicev1.ServiceChain, nsi *dpuservicev1.NodeServiceInterfaces, port dpuservicev1.Port) (string, error) {
+// resolveSwitchPort resolves port to a validated interface's OVS interface name, legacy or NSI. It records in
+// representors whether the representor of that interface exists.
+func (r *ServiceChainReconciler) resolveSwitchPort(ctx context.Context, sc *dpuservicev1.ServiceChain, nsi *dpuservicev1.NodeServiceInterfaces, port dpuservicev1.Port, representors *utils.RepresentorsPresentSummary) (string, error) {
 	candidate, err := r.getSingleInterfaceCandidate(ctx, sc.Namespace, nsi, port.ServiceInterface.MatchLabels)
 	if err != nil {
+		source := fmt.Sprintf("interface with the labels %s", labels.Set(port.ServiceInterface.MatchLabels))
+		if errors.Is(err, errNoInterfaceMatches) {
+			// Without an interface there is nothing that reports whether the representor exists.
+			representors.Add(source, nil)
+		} else {
+			// The interfaces could not be read, or more than one matches. This is an error, not an interface
+			// that does not report yet.
+			representors.AddFailed(source)
+		}
 		return "", err
 	}
+	representors.Add(candidate.representorSource, candidate.representorPresent())
 	if isValid, reason := candidate.ready(); !isValid {
 		return "", fmt.Errorf("invalid service interface: %s", reason)
 	}
 	return r.getPortNameForInterfaceEntry(ctx, sc.Namespace, candidate.spec, candidate.condition)
 }
 
-// buildChainPorts resolves every switch's ports to OVS interface names, best-effort.
-func (r *ServiceChainReconciler) buildChainPorts(ctx context.Context, sc *dpuservicev1.ServiceChain, nsi *dpuservicev1.NodeServiceInterfaces) ([][]string, []error) {
+// buildChainPorts resolves every switch's ports to OVS interface names, best-effort. It records in
+// representors whether the representors of the interfaces of these ports exist, which does not depend on
+// whether the ports could be resolved.
+func (r *ServiceChainReconciler) buildChainPorts(ctx context.Context, sc *dpuservicev1.ServiceChain, nsi *dpuservicev1.NodeServiceInterfaces, representors *utils.RepresentorsPresentSummary) ([][]string, []error) {
 	var errs []error
 	ports := make([][]string, 0, len(sc.Spec.Switches))
 	for swPos, sw := range sc.Spec.Switches {
 		ports = append(ports, []string{})
 		for _, port := range sw.Ports {
-			intfName, err := r.resolveSwitchPort(ctx, sc, nsi, port)
+			intfName, err := r.resolveSwitchPort(ctx, sc, nsi, port, representors)
 			if err != nil {
 				errs = append(errs, err)
 			}
@@ -494,10 +508,10 @@ func (r *ServiceChainReconciler) buildChainPorts(ctx context.Context, sc *dpuser
 }
 
 // reconcileFlows builds and applies this chain's ports as OpenFlow and custom flows.
-func (r *ServiceChainReconciler) reconcileFlows(ctx context.Context, sc *dpuservicev1.ServiceChain, nsi *dpuservicev1.NodeServiceInterfaces, hashedName uint64) error {
+func (r *ServiceChainReconciler) reconcileFlows(ctx context.Context, sc *dpuservicev1.ServiceChain, nsi *dpuservicev1.NodeServiceInterfaces, hashedName uint64, representors *utils.RepresentorsPresentSummary) error {
 	// don't fail immediately, operate on best effort basis to enable partial chains
 	// to enable some of the traffic to pass
-	ports, errs := r.buildChainPorts(ctx, sc, nsi)
+	ports, errs := r.buildChainPorts(ctx, sc, nsi, representors)
 	// Applied fire-and-forget every reconcile: ovs-ofctl is idempotent, so this is harmless.
 	if err := r.SC.GenerateAndApplyOpenFlows(ctx, ports, hashedName); err != nil {
 		errs = append(errs, err)
@@ -548,7 +562,8 @@ func (r *ServiceChainReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	defer func() {
 		log.Info("Patching")
 
-		conditions.SetSummary(sc)
+		// RepresentorsPresent reports a fact and is not part of the Ready summary.
+		conditions.SetSummary(sc, conditions.ExcludeFromSummary(dpuservicev1.ConditionRepresentorsPresent))
 		if err := patcher.Patch(ctx, sc,
 			patch.WithFieldOwner(serviceChainControllerName),
 			patch.WithStatusObservedGeneration{},
@@ -577,16 +592,23 @@ func (r *ServiceChainReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		}
 	}
 
+	var representors utils.RepresentorsPresentSummary
 	var nsi *dpuservicev1.NodeServiceInterfaces
 	if features.Gates.Enabled(features.NSIPathForSFC) {
 		nsi, err = r.getSFCNodeServiceInterfaces(ctx)
 		if err != nil {
 			log.Error(err, "failed to get NodeServiceInterfaces")
+			// Without the NodeServiceInterfaces it is not known whether the representors exist.
+			representors.SetCondition(sc, utils.RepresentorsScopeInterfaces, err)
 			return ctrl.Result{}, err
 		}
 	}
 
-	if err := r.applyFlows(ctx, sc, nsi, hashedName); err != nil {
+	// RepresentorsPresent reports whether the representors of the interfaces of the ports exist, which does not
+	// depend on whether the flows could be applied.
+	err = r.applyFlows(ctx, sc, nsi, hashedName, &representors)
+	representors.SetCondition(sc, utils.RepresentorsScopeInterfaces, nil)
+	if err != nil {
 		setFalseServiceChainReconciledCondition(err, sc)
 		return ctrl.Result{}, err
 	}
@@ -708,7 +730,8 @@ func isValidateServiceInterface(si *dpuservicev1.ServiceInterface) (bool, string
 	if !conditions.IsTrue(si, conditions.TypeReady) {
 		errorMessage := ""
 		for _, condition := range si.Status.Conditions {
-			if condition.Type == string(conditions.TypeReady) {
+			// RepresentorPresent is not part of Ready: the condition that fails tells what is wrong.
+			if condition.Type == string(conditions.TypeReady) || condition.Type == string(dpuservicev1.RepresentorPresent) {
 				continue
 			}
 			if condition.Status == metav1.ConditionFalse {

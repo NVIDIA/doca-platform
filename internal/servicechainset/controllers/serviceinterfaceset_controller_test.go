@@ -715,6 +715,11 @@ var _ = Describe("ServiceInterfaceSet Controller", func() {
 					HaveField("Status", metav1.ConditionTrue),
 					HaveField("Reason", string(conditions.ReasonSuccess)),
 				),
+				And(
+					HaveField("Type", string(dpuservicev1.ConditionRepresentorsPresent)),
+					HaveField("Status", metav1.ConditionUnknown),
+					HaveField("Reason", string(conditions.ReasonPending)),
+				),
 			))
 		})
 		It("ServiceInterfaceSet has condition with Success Reason at the end of a successful reconciliation loop and underlying object ready", func() {
@@ -742,6 +747,7 @@ var _ = Describe("ServiceInterfaceSet Controller", func() {
 					Name:      nsiName(node, dpuservicev1.NSITypeSFC),
 				}, nsi)).To(Succeed())
 				setEntryReady(nsi, entryName)
+				setEntryCondition(nsi, entryName, dpuservicev1.RepresentorPresent)
 				nsi.SetGroupVersionKind(dpuservicev1.NodeServiceInterfacesGroupVersionKind)
 				nsi.SetManagedFields(nil)
 				Expect(testClient.Status().Patch(ctx, nsi, client.Apply, client.ForceOwnership, client.FieldOwner("test"))).To(Succeed())
@@ -766,6 +772,11 @@ var _ = Describe("ServiceInterfaceSet Controller", func() {
 				),
 				And(
 					HaveField("Type", string(dpuservicev1.ConditionServiceInterfacesReconciled)),
+					HaveField("Status", metav1.ConditionTrue),
+					HaveField("Reason", string(conditions.ReasonSuccess)),
+				),
+				And(
+					HaveField("Type", string(dpuservicev1.ConditionRepresentorsPresent)),
 					HaveField("Status", metav1.ConditionTrue),
 					HaveField("Reason", string(conditions.ReasonSuccess)),
 				),
@@ -821,6 +832,11 @@ var _ = Describe("ServiceInterfaceSet Controller", func() {
 					HaveField("Status", metav1.ConditionTrue),
 					HaveField("Reason", string(conditions.ReasonSuccess)),
 				),
+				And(
+					HaveField("Type", string(dpuservicev1.ConditionRepresentorsPresent)),
+					HaveField("Status", metav1.ConditionUnknown),
+					HaveField("Reason", string(conditions.ReasonPending)),
+				),
 			))
 		})
 	})
@@ -857,6 +873,11 @@ func assertServiceInterfaceSetCondition(g Gomega, testClient client.Client, serv
 		),
 		And(
 			HaveField("Type", string(dpuservicev1.ConditionServiceInterfacesReady)),
+			HaveField("Status", metav1.ConditionTrue),
+			HaveField("Reason", string(conditions.ReasonSuccess)),
+		),
+		And(
+			HaveField("Type", string(dpuservicev1.ConditionRepresentorsPresent)),
 			HaveField("Status", metav1.ConditionTrue),
 			HaveField("Reason", string(conditions.ReasonSuccess)),
 		),

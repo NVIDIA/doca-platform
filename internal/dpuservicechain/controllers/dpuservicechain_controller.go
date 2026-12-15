@@ -99,7 +99,7 @@ func (r *DPUServiceChainReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	defer func() {
 		log.Info("Patching")
 
-		if err := updateSummary(ctx, r, r.Client, dpuservicev1.ConditionServiceChainSetReady, dpuServiceChain); err != nil {
+		if err := updateSummaryWithRepresentorsPresent(ctx, r, r.Client, dpuservicev1.ConditionServiceChainSetReady, dpuServiceChain); err != nil {
 			reterr = kerrors.NewAggregate([]error{reterr, err})
 		}
 		if err := patcher.Patch(ctx, dpuServiceChain,

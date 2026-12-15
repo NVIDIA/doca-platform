@@ -100,9 +100,12 @@ func (r *ServiceChainSetReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	defer func() {
 		log.Info("Patching")
 
-		if err := updateSummary(ctx, r, r.Client, dpuservicev1.ConditionServiceChainsReady, serviceChainSet); err != nil {
+		// RepresentorsPresent reports a fact and is not part of the Ready summary.
+		if err := updateSummary(ctx, r, r.Client, dpuservicev1.ConditionServiceChainsReady, serviceChainSet,
+			conditions.ExcludeFromSummary(dpuservicev1.ConditionRepresentorsPresent)); err != nil {
 			reterr = kerrors.NewAggregate([]error{reterr, err})
 		}
+		r.updateRepresentorsPresent(ctx, serviceChainSet)
 		if err := patcher.Patch(ctx, serviceChainSet,
 			patch.WithFieldOwner(ServiceChainSetControllerName),
 			patch.WithStatusObservedGeneration{},
@@ -265,6 +268,32 @@ func (r *ServiceChainSetReconciler) createOrUpdateChild(ctx context.Context, set
 
 	log.Info("ServiceChain is created", "ServiceChain", serviceChain)
 	return nil
+}
+
+// updateRepresentorsPresent sets the RepresentorsPresent condition of the ServiceChainSet from the
+// RepresentorsPresent conditions of its ServiceChains.
+//
+// It lists the ServiceChains as typed objects, so that the list is read from the cache of the manager. A list of
+// unstructured objects, as getObjectsInDPUCluster does it, is a call to the API server.
+func (r *ServiceChainSetReconciler) updateRepresentorsPresent(ctx context.Context, serviceChainSet *dpuservicev1.ServiceChainSet) {
+	serviceChains := &dpuservicev1.ServiceChainList{}
+	err := r.List(ctx, serviceChains,
+		client.MatchingLabels{
+			ServiceChainSetNameLabel:      serviceChainSet.GetName(),
+			ServiceChainSetNamespaceLabel: serviceChainSet.GetNamespace(),
+		},
+		client.InNamespace(serviceChainSet.GetNamespace()),
+	)
+	var representors utils.RepresentorsPresentSummary
+	if err != nil {
+		representors.SetCondition(serviceChainSet, utils.RepresentorsScopeServiceChains, err)
+		return
+	}
+	for i := range serviceChains.Items {
+		serviceChain := &serviceChains.Items[i]
+		representors.Add(serviceChain.GetName(), conditions.Get(serviceChain, dpuservicev1.ConditionRepresentorsPresent))
+	}
+	representors.SetCondition(serviceChainSet, utils.RepresentorsScopeServiceChains, nil)
 }
 
 func (r *ServiceChainSetReconciler) getObjectsInDPUCluster(ctx context.Context, k8sClient client.Client, dpuObject client.Object) ([]unstructured.Unstructured, error) {

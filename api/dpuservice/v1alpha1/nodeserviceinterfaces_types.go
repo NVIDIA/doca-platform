@@ -43,6 +43,18 @@ const (
 	// released resources for a terminating entry.
 	ResourceReleased conditions.ConditionType = "ResourceReleased"
 
+	// RepresentorPresent indicates whether the representor of the interface
+	// of a NodeServiceInterfaces entry exists on the DPU. It is False with the
+	// reason Pending while the representor of a host VF does not exist, which
+	// is the case until the VF is created on the host. It is False with the
+	// reason Error while another representor does not exist, and while the
+	// lookup of the representor fails, because it is not known then whether
+	// the representor exists. It is True for an interface type that has no
+	// representor lookup, and it does not change if the entry fails after the
+	// lookup. The condition reports a fact only: whether the entry is Ready is
+	// decided separately.
+	RepresentorPresent conditions.ConditionType = "RepresentorPresent"
+
 	// NodeServiceInterfacesFinalizer is set on a NodeServiceInterfaces when it
 	// is first handled by the reconciler, and removed when this object is
 	// deleted.
@@ -124,18 +136,36 @@ func (c *NodeServiceInterfaces) IsEntryResourceReleased(entry *InterfaceEntry) b
 	return c.isEntryConditionFresh(entry, ResourceReleased)
 }
 
+// EntryRepresentorPresent returns the RepresentorPresent condition of the
+// named entry for the current entry spec. It returns nil if the entry does not
+// report the condition, or reported it for another entry spec.
+func (c *NodeServiceInterfaces) EntryRepresentorPresent(entry *InterfaceEntry) *metav1.Condition {
+	status := c.freshEntryStatus(entry)
+	if status == nil {
+		return nil
+	}
+	return meta.FindStatusCondition(status.Conditions, string(RepresentorPresent))
+}
+
 func (c *NodeServiceInterfaces) isEntryConditionFresh(entry *InterfaceEntry, conditionType conditions.ConditionType) bool {
+	status := c.freshEntryStatus(entry)
+	return status != nil && meta.IsStatusConditionTrue(status.Conditions, string(conditionType))
+}
+
+// freshEntryStatus returns the status of the named entry if it was reconciled
+// against the current entry spec, and nil otherwise.
+func (c *NodeServiceInterfaces) freshEntryStatus(entry *InterfaceEntry) *InterfaceEntryStatus {
 	if c == nil || entry == nil {
-		return false
+		return nil
 	}
 	status := c.FindInterfaceEntryStatus(entry.Name)
 	if status == nil || status.ObservedSpecHash == "" {
-		return false
+		return nil
 	}
 	if status.ObservedSpecHash != entry.SpecHash() {
-		return false
+		return nil
 	}
-	return meta.IsStatusConditionTrue(status.Conditions, string(conditionType))
+	return status
 }
 
 // NodeServiceInterfacesSpec defines the desired state of NodeServiceInterfaces.

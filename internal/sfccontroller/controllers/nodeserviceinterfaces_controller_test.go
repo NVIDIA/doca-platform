@@ -320,7 +320,10 @@ var _ = Describe("node service interfaces controller", func() {
 
 			Expect(nsi.GetEntryStatus(entry.Name)).NotTo(BeNil())
 			Expect(nsi.IsEntryReady(storedEntry)).To(Equal(ready))
+			representorPresent := nsi.EntryRepresentorPresent(storedEntry)
+			Expect(representorPresent).NotTo(BeNil())
 			if ready {
+				Expect(representorPresent.Status).To(Equal(metav1.ConditionTrue))
 				st := nsi.FindInterfaceEntryStatus(entry.Name)
 				Expect(st.ObservedSpecHash).To(Equal(storedEntry.SpecHash()))
 				readyCond := conditions.Get(nsi.GetEntryStatus(entry.Name), conditions.TypeReady)
@@ -455,6 +458,11 @@ var _ = Describe("node service interfaces controller", func() {
 				HaveField("Reason", string(conditions.ReasonError)),
 				HaveField("Message", hostVFMissingMessage(entry.VF)),
 			))
+			Expect(conditions.Get(nsi.GetEntryStatus(entry.Name), dpuservicev1.RepresentorPresent)).To(And(
+				HaveField("Status", metav1.ConditionFalse),
+				HaveField("Reason", string(conditions.ReasonPending)),
+				HaveField("Message", hostVFMissingMessage(entry.VF)),
+			))
 			// The condition of the NodeServiceInterfaces shows the same message, not the lookup error.
 			Expect(conditions.Get(nsi, dpuservicev1.NodeServiceInterfacesReconciled)).To(And(
 				HaveField("Status", metav1.ConditionFalse),
@@ -485,6 +493,11 @@ var _ = Describe("node service interfaces controller", func() {
 				HaveField("Reason", string(conditions.ReasonSuccess)),
 				HaveField("Message", BeEmpty()),
 			))
+			Expect(conditions.Get(nsi.GetEntryStatus(entry.Name), dpuservicev1.RepresentorPresent)).To(And(
+				HaveField("Status", metav1.ConditionTrue),
+				HaveField("Reason", string(conditions.ReasonSuccess)),
+				HaveField("Message", BeEmpty()),
+			))
 			Expect(conditions.IsTrue(nsi, dpuservicev1.NodeServiceInterfacesReconciled)).To(BeTrue())
 		})
 
@@ -497,8 +510,29 @@ var _ = Describe("node service interfaces controller", func() {
 				HaveField("Reason", string(conditions.ReasonError)),
 				HaveField("Message", ContainSubstring("devlink failed")),
 			))
+			// The lookup failed, so it is not known whether the representor exists.
+			Expect(conditions.Get(nsi.GetEntryStatus(entry.Name), dpuservicev1.RepresentorPresent)).To(And(
+				HaveField("Status", metav1.ConditionFalse),
+				HaveField("Reason", string(conditions.ReasonError)),
+				HaveField("Message", representorNotCheckedMessage),
+			))
 			Expect(conditions.Get(nsi, dpuservicev1.NodeServiceInterfacesReconciled)).To(
 				HaveField("Reason", string(conditions.ReasonError)))
+		})
+
+		It("keeps RepresentorPresent True when the interface fails in OVS after the representor was found", func() {
+			entry := vfEntry()
+			ecpfManagerMock.EXPECT().GetRepresentorForVFServiceInterface(gomock.Any()).Return("pf0vf3", nil)
+			ovsMock.EXPECT().AddPort(gomock.Any(), gomock.Any()).Return(errors.New("add port failed"))
+
+			nsi, _ := reconcileEntry(entry)
+			Expect(conditions.Get(nsi.GetEntryStatus(entry.Name), conditions.TypeReady)).To(And(
+				HaveField("Reason", string(conditions.ReasonError)),
+				HaveField("Message", ContainSubstring("add port failed")),
+			))
+			// The lookup found the representor. The failure in OVS is reported in Ready only.
+			Expect(conditions.Get(nsi.GetEntryStatus(entry.Name), dpuservicev1.RepresentorPresent)).To(
+				HaveField("Status", metav1.ConditionTrue))
 		})
 
 		It("reports the error itself for a PF entry, which does not depend on the host", func() {
@@ -509,6 +543,12 @@ var _ = Describe("node service interfaces controller", func() {
 			Expect(conditions.Get(nsi.GetEntryStatus(entry.Name), conditions.TypeReady)).To(And(
 				HaveField("Reason", string(conditions.ReasonError)),
 				HaveField("Message", ContainSubstring("no representor found")),
+			))
+			// Only the missing representor of a host VF is reported as Pending.
+			Expect(conditions.Get(nsi.GetEntryStatus(entry.Name), dpuservicev1.RepresentorPresent)).To(And(
+				HaveField("Status", metav1.ConditionFalse),
+				HaveField("Reason", string(conditions.ReasonError)),
+				HaveField("Message", representorNotFoundMessage),
 			))
 		})
 
@@ -525,6 +565,12 @@ var _ = Describe("node service interfaces controller", func() {
 				HaveField("Reason", string(conditions.ReasonError)),
 				HaveField("Message", ContainSubstring("no representor found")),
 			))
+			// Only the missing representor of a host VF is reported as Pending.
+			Expect(conditions.Get(nsi.GetEntryStatus(entry.Name), dpuservicev1.RepresentorPresent)).To(And(
+				HaveField("Status", metav1.ConditionFalse),
+				HaveField("Reason", string(conditions.ReasonError)),
+				HaveField("Message", representorNotFoundMessage),
+			))
 			Expect(conditions.Get(nsi, dpuservicev1.NodeServiceInterfacesReconciled)).To(
 				HaveField("Reason", string(conditions.ReasonError)))
 		})
@@ -540,10 +586,14 @@ var _ = Describe("node service interfaces controller", func() {
 			nsi, _ := reconcileEntry(entry)
 			Expect(conditions.Get(nsi.GetEntryStatus(entry.Name), conditions.TypeReady)).To(And(
 				HaveField("Reason", string(conditions.ReasonError)),
-				HaveField("Message", "The VF representor (controller 2, PF 0, VF 3) does not exist on the DPU yet. It appears once the VF is created on the host."),
+				HaveField("Message", "Representor (controller 2, PF 0, VF 3) does not exist yet."),
+			))
+			Expect(conditions.Get(nsi.GetEntryStatus(entry.Name), dpuservicev1.RepresentorPresent)).To(And(
+				HaveField("Status", metav1.ConditionFalse),
+				HaveField("Reason", string(conditions.ReasonPending)),
+				HaveField("Message", hostVFMissingMessage(entry.VF)),
 			))
 		})
-
 	})
 
 	Context("reconcile terminating entry", func() {

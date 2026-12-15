@@ -45,6 +45,14 @@ import (
 const (
 	NodeServiceInterfacesController = "nodeserviceinterfacescontroller"
 
+	// representorNotCheckedMessage is the message of the RepresentorPresent condition of an interface whose
+	// representor lookup failed.
+	representorNotCheckedMessage = "Cannot tell whether the representor exists because the lookup failed."
+
+	// representorNotFoundMessage is the message of the RepresentorPresent condition of an interface whose
+	// representor does not exist, while it is not the representor of a host VF that the host creates later.
+	representorNotFoundMessage = "Representor does not exist."
+
 	// localControllerNumber is the controller number of the DPU itself. A VF with this controller number is a VF
 	// of the DPU, any other controller number selects a VF of the host.
 	localControllerNumber = 0
@@ -152,12 +160,14 @@ func (r *NodeServiceInterfacesReconciler) reconcileEntry(ctx context.Context, ns
 		return nil
 	}
 
-	if err := addInterfacesToOvsTraced(ctx, r.OVS, r.ECPFManager, entry, entry.Name, nsi.IsEntryReady(entry)); err != nil {
+	err := addInterfacesToOvsTraced(ctx, r.OVS, r.ECPFManager, entry, entry.Name, nsi.IsEntryReady(entry))
+	setRepresentorPresentCondition(condView, entry, err)
+	if err != nil {
 		log.Error(err, "failed to reconcile interface", "entry", entry.Name)
 		message := conditions.ConditionMessage(fmt.Sprintf("Error occurred: %v", err))
 		if isHostVFMissing(entry, err) {
 			// The lookup error lists every ECPF candidate. It is logged above. The status tells what is missing
-			// and when it appears instead, in the entry and in the conditions of the NodeServiceInterfaces.
+			// instead, in the entry and in the conditions of the NodeServiceInterfaces.
 			message = conditions.ConditionMessage(hostVFMissingMessage(entry.GetVF()))
 			err = fmt.Errorf("entry %s: %s", entry.Name, message)
 		}
@@ -316,10 +326,32 @@ func (r *NodeServiceInterfacesReconciler) SetupWithManager(mgr ctrl.Manager) err
 		Complete(r)
 }
 
+// setRepresentorPresentCondition sets the RepresentorPresent condition of obj from the result of connecting the
+// interface of entry. The condition is only False for a problem with the representor: a failure in OVS does not
+// change it, and is reported in the condition that tells whether the interface is reconciled.
+func setRepresentorPresentCondition(obj conditions.GetSet, entry interfaceEntrySpec, err error) {
+	var lookupErr *representorLookupError
+	switch {
+	case !errors.As(err, &lookupErr):
+		// The interface is connected, or it failed in OVS. In both cases the lookup found the representor, or
+		// the interface type has no representor lookup.
+		conditions.AddTrue(obj, dpuservicev1.RepresentorPresent)
+	case isHostVFMissing(entry, err):
+		conditions.AddFalse(obj, dpuservicev1.RepresentorPresent, conditions.ReasonPending, conditions.ConditionMessage(hostVFMissingMessage(entry.GetVF())))
+	case errors.Is(err, ecpf.ErrRepresentorNotFound):
+		// The lookup worked and found no representor. Nothing creates it later, so this is an error.
+		conditions.AddFalse(obj, dpuservicev1.RepresentorPresent, conditions.ReasonError, representorNotFoundMessage)
+	default:
+		// The lookup itself failed, so it does not tell whether the representor exists.
+		conditions.AddFalse(obj, dpuservicev1.RepresentorPresent, conditions.ReasonError, representorNotCheckedMessage)
+	}
+}
+
 // isHostInterface reports whether entry depends on the host, which is the case for a host VF.
 // Only a VF of the host is created later, by the host. A VF of the DPU itself is created by the DPF agent
 // at the end of the provisioning and at every reboot.
-func isHostInterface(entry *dpuservicev1.InterfaceEntry) bool {
+// The entry is a NodeServiceInterfaces entry or a legacy ServiceInterface.
+func isHostInterface(entry interfaceEntrySpec) bool {
 	if entry.GetInterfaceType() != dpuservicev1.InterfaceTypeVF {
 		return false
 	}
@@ -327,16 +359,17 @@ func isHostInterface(entry *dpuservicev1.InterfaceEntry) bool {
 	return vf != nil && vf.NICSelector.GetControllerNumber() != localControllerNumber
 }
 
-// hostVFMissingMessage returns the message of the Ready condition of a host VF entry whose representor does not
-// exist yet. It names the VF, because a wrong pfID, vfID or controllerNumber looks the same as a VF that the
-// host has not created yet.
+// hostVFMissingMessage returns the message of the RepresentorPresent condition of a host VF whose representor
+// does not exist yet. It is the message of the condition that fails because of that as well: Ready of a
+// NodeServiceInterfaces entry, and ServiceInterfaceReconciled of a legacy ServiceInterface. It names the VF,
+// because a wrong pfID, vfID or controllerNumber looks the same as a VF that the host has not created yet.
 func hostVFMissingMessage(vf *dpuservicev1.VF) string {
-	return fmt.Sprintf("The VF representor (controller %d, PF %d, VF %d) does not exist on the DPU yet. It appears once the VF is created on the host.",
+	return fmt.Sprintf("Representor (controller %d, PF %d, VF %d) does not exist yet.",
 		vf.NICSelector.GetControllerNumber(), vf.PFID, vf.VFID)
 }
 
 // isHostVFMissing reports whether err means that the representor of a host VF entry does not exist yet.
 // For every other entry a missing representor is an error.
-func isHostVFMissing(entry *dpuservicev1.InterfaceEntry, err error) bool {
+func isHostVFMissing(entry interfaceEntrySpec, err error) bool {
 	return isHostInterface(entry) && errors.Is(err, ecpf.ErrRepresentorNotFound)
 }

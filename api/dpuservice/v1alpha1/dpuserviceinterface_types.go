@@ -36,6 +36,17 @@ const (
 	ConditionServiceInterfaceSetReconciled conditions.ConditionType = "ServiceInterfaceSetReconciled"
 	ConditionServiceInterfaceSetReady      conditions.ConditionType = "ServiceInterfaceSetReady"
 	ConditionServiceInterfacePreReqsReady  conditions.ConditionType = "ServiceInterfacePreReqsReady"
+	// ConditionRepresentorsPresent indicates whether the representors of the
+	// interfaces exist on the DPUs. It is set on a DPUServiceInterface and a
+	// ServiceInterfaceSet for their own interfaces, and on a DPUServiceChain,
+	// a ServiceChainSet and a ServiceChain for the interfaces of their ports.
+	// It is False while the representor of a host VF does not exist,
+	// which is the case until the VF is created on the host. The condition
+	// reports a fact only and is not part of the Ready summary: whether a
+	// missing representor keeps the interface from being Ready is decided
+	// separately. The representor of an interface with a virtualNetwork is not
+	// checked: the condition is Unknown for it.
+	ConditionRepresentorsPresent conditions.ConditionType = "RepresentorsPresent"
 )
 
 var (
@@ -44,6 +55,7 @@ var (
 		ConditionServiceInterfaceSetReconciled,
 		ConditionServiceInterfaceSetReady,
 		ConditionServiceInterfacePreReqsReady,
+		ConditionRepresentorsPresent,
 	}
 )
 

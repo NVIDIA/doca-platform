@@ -24,6 +24,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -36,6 +37,8 @@ import (
 //   - spec changed (entries added, removed, or modified by any manager)
 //   - any status.interfaceStatuses entry Ready condition changed
 //     (downstream reconcilers update SIS readiness from NSI entry status)
+//   - any status.interfaceStatuses entry RepresentorPresent condition changed
+//     (the SIS reports it in its RepresentorsPresent condition)
 //   - any status.interfaceStatuses entry ObservedSpecHash changed
 //     (entry status was re-reconciled against a new entry spec)
 //
@@ -77,7 +80,8 @@ func ChangedNSIEntries(oldNSI, newNSI *dpuservicev1.NodeServiceInterfaces) []str
 
 	for _, newStatus := range newNSI.Status.InterfaceStatuses {
 		old := findInterfaceEntryStatus(oldNSI, newStatus.Name)
-		if nsiEntryReadyChanged(old, &newStatus) || nsiEntrySpecHashChanged(old, &newStatus) {
+		if nsiEntryReadyChanged(old, &newStatus) || nsiEntryRepresentorPresentChanged(old, &newStatus) ||
+			nsiEntrySpecHashChanged(old, &newStatus) {
 			changed.Insert(newStatus.Name)
 		}
 	}
@@ -142,6 +146,20 @@ func nsiEntryReadyChanged(old, new *dpuservicev1.InterfaceEntryStatus) bool {
 	oldReady := old != nil && meta.IsStatusConditionTrue(old.Conditions, string(conditions.TypeReady))
 	newReady := meta.IsStatusConditionTrue(new.Conditions, string(conditions.TypeReady))
 	return oldReady != newReady
+}
+
+// nsiEntryRepresentorPresentChanged compares the status and the reason of the condition, because the
+// ServiceInterfaceSet reports both.
+func nsiEntryRepresentorPresentChanged(old, new *dpuservicev1.InterfaceEntryStatus) bool {
+	var oldCondition *metav1.Condition
+	if old != nil {
+		oldCondition = meta.FindStatusCondition(old.Conditions, string(dpuservicev1.RepresentorPresent))
+	}
+	newCondition := meta.FindStatusCondition(new.Conditions, string(dpuservicev1.RepresentorPresent))
+	if oldCondition == nil || newCondition == nil {
+		return oldCondition != newCondition
+	}
+	return oldCondition.Status != newCondition.Status || oldCondition.Reason != newCondition.Reason
 }
 
 func nsiEntrySpecHashChanged(old, new *dpuservicev1.InterfaceEntryStatus) bool {

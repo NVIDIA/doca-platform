@@ -18,6 +18,7 @@ package controllers //nolint:dupl
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	dpuservicev1 "github.com/nvidia/doca-platform/api/dpuservice/v1alpha1"
@@ -452,6 +453,12 @@ var _ = Describe("DPUServiceInterface Controller", func() {
 					HaveField("Status", metav1.ConditionUnknown),
 					HaveField("Reason", string(conditions.ReasonPending)),
 				),
+				// The ServiceInterfaceSet does not exist yet, so nothing reports whether the representors exist.
+				And(
+					HaveField("Type", string(dpuservicev1.ConditionRepresentorsPresent)),
+					HaveField("Status", metav1.ConditionUnknown),
+					HaveField("Reason", string(conditions.ReasonPending)),
+				),
 			))
 		})
 		It("DPUServiceInterface has condition ServiceInterfaceSetReconciled with Success Reason at end of successful reconciliation loop but ServiceInterfaceSetReady with Pending reason on underlying object not ready", func() {
@@ -494,6 +501,11 @@ var _ = Describe("DPUServiceInterface Controller", func() {
 					HaveField("Type", string(dpuservicev1.ConditionServiceInterfacePreReqsReady)),
 					HaveField("Status", metav1.ConditionTrue),
 					HaveField("Reason", string(conditions.ReasonSuccess)),
+				),
+				And(
+					HaveField("Type", string(dpuservicev1.ConditionRepresentorsPresent)),
+					HaveField("Status", metav1.ConditionUnknown),
+					HaveField("Reason", string(conditions.ReasonPending)),
 				),
 			))
 		})
@@ -556,6 +568,12 @@ var _ = Describe("DPUServiceInterface Controller", func() {
 					HaveField("Reason", string(conditions.ReasonPending)),
 					HaveField("Message", ContainSubstring(vpcv1.DPUVirtualNetworkKind)),
 				),
+				// The ServiceInterfaceSet does not exist yet, so nothing reports whether the representors exist.
+				And(
+					HaveField("Type", string(dpuservicev1.ConditionRepresentorsPresent)),
+					HaveField("Status", metav1.ConditionUnknown),
+					HaveField("Reason", string(conditions.ReasonPending)),
+				),
 			))
 			By("Create VirtualNetwork")
 			createObjects(virtualNetwork)
@@ -603,6 +621,11 @@ var _ = Describe("DPUServiceInterface Controller", func() {
 					HaveField("Status", metav1.ConditionTrue),
 					HaveField("Reason", string(conditions.ReasonSuccess)),
 				),
+				And(
+					HaveField("Type", string(dpuservicev1.ConditionRepresentorsPresent)),
+					HaveField("Status", metav1.ConditionUnknown),
+					HaveField("Reason", string(conditions.ReasonPending)),
+				),
 			))
 		})
 
@@ -623,6 +646,13 @@ var _ = Describe("DPUServiceInterface Controller", func() {
 			sis.Status.Conditions = []metav1.Condition{
 				{
 					Type:               string(conditions.TypeReady),
+					Status:             metav1.ConditionTrue,
+					Reason:             string(conditions.ReasonSuccess),
+					LastTransitionTime: metav1.NewTime(time.Now()),
+					ObservedGeneration: sis.Generation,
+				},
+				{
+					Type:               string(dpuservicev1.ConditionRepresentorsPresent),
 					Status:             metav1.ConditionTrue,
 					Reason:             string(conditions.ReasonSuccess),
 					LastTransitionTime: metav1.NewTime(time.Now()),
@@ -662,6 +692,86 @@ var _ = Describe("DPUServiceInterface Controller", func() {
 					HaveField("Type", string(dpuservicev1.ConditionServiceInterfacePreReqsReady)),
 					HaveField("Status", metav1.ConditionTrue),
 					HaveField("Reason", string(conditions.ReasonSuccess)),
+				),
+				And(
+					HaveField("Type", string(dpuservicev1.ConditionRepresentorsPresent)),
+					HaveField("Status", metav1.ConditionTrue),
+					HaveField("Reason", string(conditions.ReasonSuccess)),
+				),
+			))
+		})
+		It("DPUServiceInterface reports in RepresentorsPresent a missing VF representor of the underlying object, without affecting Ready", func() {
+			By("Creating a DPUServiceInterface")
+			dpuServiceInterface = createDPUServiceInterface(ctx, "interface", testNS.Name, &metav1.LabelSelector{})
+			DeferCleanup(testutils.CleanupAndWait, ctx, testClient, dpuServiceInterface)
+
+			// The servicechainset-controller sets Ready and RepresentorsPresent independently.
+			By("Patching ServiceInterfaceSet status to ready with a missing VF representor")
+			sis := &dpuservicev1.ServiceInterfaceSet{}
+			Eventually(func(g Gomega) {
+				g.Expect(dpuClusterClient.Get(ctx, client.ObjectKey{
+					Name:      dpuServiceInterface.Name,
+					Namespace: dpuServiceInterface.Namespace,
+				}, sis)).To(Succeed())
+			}).WithTimeout(10 * time.Second).Should(Succeed())
+
+			sis.Status.Conditions = []metav1.Condition{
+				{
+					Type:               string(conditions.TypeReady),
+					Status:             metav1.ConditionTrue,
+					Reason:             string(conditions.ReasonSuccess),
+					LastTransitionTime: metav1.NewTime(time.Now()),
+					ObservedGeneration: sis.Generation,
+				},
+				{
+					Type:               string(dpuservicev1.ConditionRepresentorsPresent),
+					Status:             metav1.ConditionFalse,
+					Reason:             string(conditions.ReasonPending),
+					LastTransitionTime: metav1.NewTime(time.Now()),
+					ObservedGeneration: sis.Generation,
+				},
+			}
+			sis.SetGroupVersionKind(dpuservicev1.ServiceInterfaceSetGroupVersionKind)
+			sis.SetManagedFields(nil)
+			Expect(dpuClusterClient.Status().Patch(ctx, sis, client.Apply, client.ForceOwnership, client.FieldOwner("test"))).To(Succeed())
+
+			Eventually(func(g Gomega) []metav1.Condition {
+				ev := &informer.Event{}
+				g.Eventually(i.UpdateEvents).Should(Receive(ev))
+				oldObj := &dpuservicev1.DPUServiceInterface{}
+				newObj := &dpuservicev1.DPUServiceInterface{}
+				g.Expect(testClient.Scheme().Convert(ev.OldObj, oldObj, nil)).ToNot(HaveOccurred())
+				g.Expect(testClient.Scheme().Convert(ev.NewObj, newObj, nil)).ToNot(HaveOccurred())
+
+				return newObj.Status.Conditions
+			}).WithTimeout(10 * time.Second).Should(ConsistOf(
+				And(
+					HaveField("Type", string(conditions.TypeReady)),
+					HaveField("Status", metav1.ConditionTrue),
+					HaveField("Reason", string(conditions.ReasonSuccess)),
+				),
+				And(
+					HaveField("Type", string(dpuservicev1.ConditionServiceInterfaceSetReconciled)),
+					HaveField("Status", metav1.ConditionTrue),
+					HaveField("Reason", string(conditions.ReasonSuccess)),
+				),
+				And(
+					HaveField("Type", string(dpuservicev1.ConditionServiceInterfaceSetReady)),
+					HaveField("Status", metav1.ConditionTrue),
+					HaveField("Reason", string(conditions.ReasonSuccess)),
+				),
+				And(
+					HaveField("Type", string(dpuservicev1.ConditionServiceInterfacePreReqsReady)),
+					HaveField("Status", metav1.ConditionTrue),
+					HaveField("Reason", string(conditions.ReasonSuccess)),
+				),
+				And(
+					HaveField("Type", string(dpuservicev1.ConditionRepresentorsPresent)),
+					HaveField("Status", metav1.ConditionFalse),
+					HaveField("Reason", string(conditions.ReasonPending)),
+					HaveField("Message", fmt.Sprintf("A VF representor does not exist yet in the DPU clusters:\n* Cluster: %s/%s\n  ServiceInterfaceSet: %s/%s\n"+
+						"It appears once the VF is created on the host.",
+						dpuCluster.Namespace, dpuCluster.Name, dpuServiceInterface.Namespace, dpuServiceInterface.Name)),
 				),
 			))
 		})
@@ -715,6 +825,11 @@ var _ = Describe("DPUServiceInterface Controller", func() {
 					HaveField("Type", string(dpuservicev1.ConditionServiceInterfacePreReqsReady)),
 					HaveField("Status", metav1.ConditionTrue),
 					HaveField("Reason", string(conditions.ReasonSuccess)),
+				),
+				And(
+					HaveField("Type", string(dpuservicev1.ConditionRepresentorsPresent)),
+					HaveField("Status", metav1.ConditionFalse),
+					HaveField("Reason", string(conditions.ReasonError)),
 				),
 			))
 
@@ -782,6 +897,11 @@ var _ = Describe("DPUServiceInterface Controller", func() {
 					HaveField("Type", string(dpuservicev1.ConditionServiceInterfacePreReqsReady)),
 					HaveField("Status", metav1.ConditionTrue),
 					HaveField("Reason", string(conditions.ReasonSuccess)),
+				),
+				And(
+					HaveField("Type", string(dpuservicev1.ConditionRepresentorsPresent)),
+					HaveField("Status", metav1.ConditionUnknown),
+					HaveField("Reason", string(conditions.ReasonPending)),
 				),
 			))
 

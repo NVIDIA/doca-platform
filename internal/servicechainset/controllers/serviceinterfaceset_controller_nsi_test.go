@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -31,12 +32,14 @@ import (
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
@@ -86,6 +89,36 @@ func markEntryReady(ctx context.Context, nsiKey client.ObjectKey, entryName stri
 	nsi.SetGroupVersionKind(dpuservicev1.NodeServiceInterfacesGroupVersionKind)
 	nsi.SetManagedFields(nil)
 	Expect(testClient.Status().Patch(ctx, nsi, client.Apply, client.ForceOwnership, client.FieldOwner("test-mig"))).To(Succeed())
+}
+
+// patchEntryConditions patches the NSI status so the named entry reports the given conditions for its
+// current spec, as the sfc-controller does.
+func patchEntryConditions(ctx context.Context, nsiKey client.ObjectKey, entryName string, entryConditions ...metav1.Condition) {
+	GinkgoHelper()
+	nsi := &dpuservicev1.NodeServiceInterfaces{}
+	Expect(testClient.Get(ctx, nsiKey, nsi)).To(Succeed())
+	var entry *dpuservicev1.InterfaceEntry
+	for i := range nsi.Spec.Interfaces {
+		if nsi.Spec.Interfaces[i].Name == entryName {
+			entry = &nsi.Spec.Interfaces[i]
+			break
+		}
+	}
+	Expect(entry).NotTo(BeNil(), "patchEntryConditions: entry %q missing from NSI spec", entryName)
+
+	status := nsi.FindInterfaceEntryStatus(entryName)
+	if status == nil {
+		nsi.Status.InterfaceStatuses = append(nsi.Status.InterfaceStatuses, dpuservicev1.InterfaceEntryStatus{Name: entryName})
+		status = nsi.FindInterfaceEntryStatus(entryName)
+	}
+	for _, condition := range entryConditions {
+		meta.SetStatusCondition(&status.Conditions, condition)
+	}
+	status.SetObservedSpecHash(entry)
+
+	nsi.SetGroupVersionKind(dpuservicev1.NodeServiceInterfacesGroupVersionKind)
+	nsi.SetManagedFields(nil)
+	Expect(testClient.Status().Patch(ctx, nsi, client.Apply, client.ForceOwnership, client.FieldOwner("test-sfc"))).To(Succeed())
 }
 
 // seedLegacyServiceInterface creates a ServiceInterface child of the given set on the given
@@ -392,6 +425,123 @@ var _ = Describe("ServiceInterfaceSet Controller — NSI path", func() {
 				}, &dpuservicev1.NodeServiceInterfaces{})
 				g.Expect(apierrors.IsNotFound(err)).To(BeTrue())
 			}, timeout*3, interval).Should(Succeed())
+		})
+
+		It("should report in RepresentorsPresent whether the representors of the NSI entries exist, without affecting Ready", func() {
+			By("Creating 2 matching nodes and a ServiceInterfaceSet")
+			matchLabels := map[string]string{"role": "nsi-representors"}
+			cleanupObjects = append(cleanupObjects, createNode(ctx, "nsi-rep-node1", matchLabels))
+			cleanupObjects = append(cleanupObjects, createNode(ctx, "nsi-rep-node2", matchLabels))
+			sis := createServiceInterfaceSet(ctx, testNS.Name, &metav1.LabelSelector{MatchLabels: matchLabels})
+			cleanupObjects = append(cleanupObjects, sis)
+
+			entryName := interfaceEntryName(testNS.Name, svcIfcSetName)
+			nsiKey1 := client.ObjectKey{Namespace: utils.NSIObjectsNamespace, Name: nsiName("nsi-rep-node1", dpuservicev1.NSITypeSFC)}
+			nsiKey2 := client.ObjectKey{Namespace: utils.NSIObjectsNamespace, Name: nsiName("nsi-rep-node2", dpuservicev1.NSITypeSFC)}
+			// The conditions of an entry as the sfc-controller writes them.
+			ready := metav1.Condition{Type: string(conditions.TypeReady), Status: metav1.ConditionTrue, Reason: string(conditions.ReasonSuccess)}
+			notReady := metav1.Condition{Type: string(conditions.TypeReady), Status: metav1.ConditionFalse, Reason: string(conditions.ReasonError)}
+			present := metav1.Condition{Type: string(dpuservicev1.RepresentorPresent), Status: metav1.ConditionTrue, Reason: string(conditions.ReasonSuccess)}
+			missing := metav1.Condition{Type: string(dpuservicev1.RepresentorPresent), Status: metav1.ConditionFalse, Reason: string(conditions.ReasonPending)}
+			notChecked := metav1.Condition{Type: string(dpuservicev1.RepresentorPresent), Status: metav1.ConditionFalse, Reason: string(conditions.ReasonError)}
+
+			By("Waiting for the NSI entries to appear")
+			for _, nsiKey := range []client.ObjectKey{nsiKey1, nsiKey2} {
+				Eventually(func(g Gomega) {
+					nsi := &dpuservicev1.NodeServiceInterfaces{}
+					g.Expect(testClient.Get(ctx, nsiKey, nsi)).To(Succeed())
+					g.Expect(nsi.Spec.Interfaces).To(ContainElement(HaveField("Name", entryName)))
+				}, timeout*3, interval).Should(Succeed())
+			}
+
+			By("Expecting RepresentorsPresent to be Unknown while the entries do not report the condition")
+			Eventually(func(g Gomega) {
+				got := &dpuservicev1.ServiceInterfaceSet{}
+				g.Expect(testClient.Get(ctx, client.ObjectKeyFromObject(sis), got)).To(Succeed())
+				g.Expect(conditions.Get(got, conditions.TypeReady)).To(HaveField("Status", metav1.ConditionFalse))
+				g.Expect(conditions.Get(got, dpuservicev1.ConditionRepresentorsPresent)).To(And(
+					HaveField("Status", metav1.ConditionUnknown),
+					HaveField("Reason", string(conditions.ReasonPending)),
+					HaveField("Message", And(
+						ContainSubstring("is not reported for the interfaces"),
+						ContainSubstring(nsiKey1.Name),
+						ContainSubstring(nsiKey2.Name),
+					)),
+				))
+			}, timeout*3, interval).Should(Succeed())
+
+			By("Reporting a missing VF representor on node2 while both entries are Ready")
+			patchEntryConditions(ctx, nsiKey1, entryName, ready, present)
+			patchEntryConditions(ctx, nsiKey2, entryName, ready, missing)
+			Eventually(func(g Gomega) {
+				got := &dpuservicev1.ServiceInterfaceSet{}
+				g.Expect(testClient.Get(ctx, client.ObjectKeyFromObject(sis), got)).To(Succeed())
+				g.Expect(conditions.Get(got, conditions.TypeReady)).To(HaveField("Status", metav1.ConditionTrue))
+				g.Expect(conditions.Get(got, dpuservicev1.ConditionRepresentorsPresent)).To(And(
+					HaveField("Status", metav1.ConditionFalse),
+					HaveField("Reason", string(conditions.ReasonPending)),
+					HaveField("Message", And(
+						ContainSubstring("A VF representor does not exist yet for the interfaces"),
+						ContainSubstring(nsiKey2.Name),
+						Not(ContainSubstring(nsiKey1.Name)),
+					)),
+				))
+			}, timeout*3, interval).Should(Succeed())
+
+			By("Reporting that the representor on node2 appeared, which does not change Ready of the entry")
+			patchEntryConditions(ctx, nsiKey2, entryName, ready, present)
+			Eventually(func(g Gomega) {
+				got := &dpuservicev1.ServiceInterfaceSet{}
+				g.Expect(testClient.Get(ctx, client.ObjectKeyFromObject(sis), got)).To(Succeed())
+				g.Expect(conditions.Get(got, conditions.TypeReady)).To(HaveField("Status", metav1.ConditionTrue))
+				g.Expect(conditions.Get(got, dpuservicev1.ConditionRepresentorsPresent)).To(And(
+					HaveField("Status", metav1.ConditionTrue),
+					HaveField("Reason", string(conditions.ReasonSuccess)),
+					HaveField("Message", BeEmpty()),
+				))
+			}, timeout*3, interval).Should(Succeed())
+
+			By("Reporting a missing VF representor on node1 and another failure on node2, with both entries not Ready")
+			patchEntryConditions(ctx, nsiKey1, entryName, notReady, missing)
+			patchEntryConditions(ctx, nsiKey2, entryName, notReady, notChecked)
+			Eventually(func(g Gomega) {
+				got := &dpuservicev1.ServiceInterfaceSet{}
+				g.Expect(testClient.Get(ctx, client.ObjectKeyFromObject(sis), got)).To(Succeed())
+				g.Expect(conditions.Get(got, conditions.TypeReady)).To(HaveField("Status", metav1.ConditionFalse))
+				g.Expect(conditions.Get(got, dpuservicev1.ConditionRepresentorsPresent)).To(And(
+					HaveField("Status", metav1.ConditionFalse),
+					HaveField("Reason", string(conditions.ReasonError)),
+					HaveField("Message", And(
+						ContainSubstring("Representor check failed for the interfaces:\n* NodeServiceInterfaces "+nsiKey2.Name+", entry "+entryName),
+						ContainSubstring("A VF representor does not exist yet for the interfaces:\n* NodeServiceInterfaces "+nsiKey1.Name+", entry "+entryName),
+					)),
+				))
+			}, timeout*3, interval).Should(Succeed())
+		})
+
+		It("should report RepresentorsPresent as False with the reason Error when the NodeServiceInterfaces cannot be read", func() {
+			// A failed read must not have the reason Pending: the object one level up reports a source that is False
+			// with another reason than Error as a VF representor that does not exist yet.
+			failingClient := interceptor.NewClient(fake.NewClientBuilder().WithScheme(testClient.Scheme()).Build(), interceptor.Funcs{
+				List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+					return errors.New("list failed for testing")
+				},
+			})
+			set := &dpuservicev1.ServiceInterfaceSet{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "set",
+					Namespace: "default",
+				},
+			}
+			r := &ServiceInterfaceSetReconciler{Client: failingClient}
+
+			Expect(r.updateSummaryNSI(ctx, set)).To(MatchError(ContainSubstring("list failed for testing")))
+
+			Expect(conditions.Get(set, dpuservicev1.ConditionRepresentorsPresent)).To(And(
+				HaveField("Status", metav1.ConditionFalse),
+				HaveField("Reason", string(conditions.ReasonError)),
+				HaveField("Message", ContainSubstring("list failed for testing")),
+			))
 		})
 
 		It("should isolate field managers and only delete the NSI when the last entry is removed", func() {
@@ -878,6 +1028,36 @@ var _ = Describe("ServiceInterfaceSet Controller — NSI path", func() {
 				}
 			}, 5*time.Second, interval).Should(Succeed())
 		})
+
+		DescribeTable("should report RepresentorsPresent as Unknown for a VPC ServiceInterfaceSet, whose representors are not checked",
+			func(mode string) {
+				By("Creating a matching node and a VPC ServiceInterfaceSet")
+				matchLabels := map[string]string{"role": "nsi-vpc"}
+				cleanupObjects = append(cleanupObjects, createNode(ctx, "nsi-vpc-node1", matchLabels))
+				sis := serviceInterfaceSpec(testNS.Name, &metav1.LabelSelector{MatchLabels: matchLabels})
+				sis.Spec.Template.Spec = getTypedTestServiceInterfaceSpec(dpuservicev1.InterfaceTypeVF, ptr.To("myvnet"))
+				if mode == interfaceModeLegacy {
+					setServiceInterfaceSetModeLegacy(sis)
+				}
+				Expect(testClient.Create(ctx, sis)).To(Succeed())
+				cleanupObjects = append(cleanupObjects, sis)
+
+				By("Expecting RepresentorsPresent to be Unknown, because its interface does not report whether the representor exists")
+				Eventually(func(g Gomega) {
+					got := &dpuservicev1.ServiceInterfaceSet{}
+					g.Expect(testClient.Get(ctx, client.ObjectKeyFromObject(sis), got)).To(Succeed())
+					g.Expect(got.Annotations).To(HaveKeyWithValue(interfaceModeAnnotation, mode))
+					g.Expect(got.Status.NumberApplied).To(BeEquivalentTo(1))
+					g.Expect(conditions.Get(got, dpuservicev1.ConditionRepresentorsPresent)).To(And(
+						HaveField("Status", metav1.ConditionUnknown),
+						HaveField("Reason", string(conditions.ReasonPending)),
+						HaveField("Message", "The representor of an interface with a virtualNetwork is not checked."),
+					))
+				}, timeout*3, interval).Should(Succeed())
+			},
+			Entry("in legacy mode", interfaceModeLegacy),
+			Entry("in NSI mode", interfaceModeNSI),
+		)
 
 		It("should not patch legacy ServiceInterfaces that are already up to date", func() {
 			matchLabels := map[string]string{"role": "nsi-vpc"}
