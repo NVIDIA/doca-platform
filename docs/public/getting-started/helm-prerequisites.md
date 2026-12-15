@@ -1339,9 +1339,9 @@ tempo:
     otlp:
       protocols:
         grpc:
-          endpoint: 0.0.0.0:4317
+          endpoint: ":4317"
         http:
-          endpoint: 0.0.0.0:4318
+          endpoint: ":4318"
 
   # Generate span metrics and service-graph metrics from the received traces and remote-write
   # them to Prometheus, whose remote-write receiver is enabled in values/kube-prometheus-stack.yaml.
@@ -1443,14 +1443,17 @@ presets:
 
 # OpenTelemetry Collector configuration
 config:
+  extensions:
+    health_check:
+      endpoint: ":13133"
   receivers:
     # OTLP receiver for logs and metrics from DPU clusters
     otlp:
       protocols:
         grpc:
-          endpoint: 0.0.0.0:4317
+          endpoint: ":4317"
         http:
-          endpoint: 0.0.0.0:4318
+          endpoint: ":4318"
 
     # TLS OTLP receiver for DPU clusters that verify this collector's serving
     # certificate (DPFOperatorConfig spec.monitoring.openTelemetryCollector.logging.caSecretRef).
@@ -1458,12 +1461,12 @@ config:
     otlp/tls:
       protocols:
         grpc:
-          endpoint: 0.0.0.0:4319
+          endpoint: ":4319"
           tls:
             cert_file: /etc/otel/certs/tls.crt
             key_file: /etc/otel/certs/tls.key
         http:
-          endpoint: 0.0.0.0:4320
+          endpoint: ":4320"
           tls:
             cert_file: /etc/otel/certs/tls.crt
             key_file: /etc/otel/certs/tls.key

@@ -23,9 +23,9 @@ tempo:
     otlp:
       protocols:
         grpc:
-          endpoint: 0.0.0.0:4317
+          endpoint: ":4317"
         http:
-          endpoint: 0.0.0.0:4318
+          endpoint: ":4318"
 
   # Generate span metrics and service-graph metrics from the received traces and remote-write
   # them to Prometheus, whose remote-write receiver is enabled in values/kube-prometheus-stack.yaml.

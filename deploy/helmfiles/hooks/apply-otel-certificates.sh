@@ -18,23 +18,35 @@
 # cluster OpenTelemetry Collector's TLS OTLP receivers. All node InternalIPs
 # are added as IP SANs because DPU clusters reach the receivers via NodePorts
 # on any management cluster node.
-# DPUCLUSTER_VIP, when set, is added as an extra IP SAN. It is the keepalived
-# VIP DPU clusters export through, and is not a node InternalIP.
+# DPUCLUSTER_VIP keeps the legacy single-VIP input. OTEL_GATEWAY_IPS and
+# OTEL_GATEWAY_DNS_NAMES add whitespace-separated gateway addresses.
 
 set -euo pipefail
 
 NAMESPACE="${1:-dpf-operator-system}"
 CERTIFICATE_NAME="otel-gateway-server-tls"
 
-IP_SANS="$(kubectl get nodes -o jsonpath='{range .items[*]}{range .status.addresses[?(@.type=="InternalIP")]}{"    - "}{.address}{"\n"}{end}{end}' | sort -u)"
-if [[ -z "${IP_SANS}" ]]; then
+NODE_IPS="$(kubectl get nodes -o jsonpath='{range .items[*]}{range .status.addresses[?(@.type=="InternalIP")]}{.address}{"\n"}{end}{end}')"
+if [[ -z "${NODE_IPS}" ]]; then
 	echo "No node InternalIPs found for the ${CERTIFICATE_NAME} certificate IP SANs" >&2
 	exit 1
 fi
 
-if [[ -n "${DPUCLUSTER_VIP:-}" ]]; then
-	IP_SANS="$(printf '%s\n    - %s' "${IP_SANS}" "${DPUCLUSTER_VIP}" | sort -u)"
-fi
+# Quote each whitespace-separated value as a YAML string and remove duplicates.
+yaml_list() {
+	printf '%s\n' "$@" \
+		| tr -s '[:space:]' '\n' \
+		| sed -e '/^$/d' -e "s/'/''/g" -e "s/.*/    - '&'/" \
+		| sort -u
+}
+
+IP_SANS="$(yaml_list "${NODE_IPS}" "${DPUCLUSTER_VIP:-}" "${OTEL_GATEWAY_IPS:-}")"
+DNS_SANS="$(yaml_list \
+	"opentelemetry-collector" \
+	"opentelemetry-collector.${NAMESPACE}" \
+	"opentelemetry-collector.${NAMESPACE}.svc" \
+	"opentelemetry-collector.${NAMESPACE}.svc.cluster.local" \
+	"${OTEL_GATEWAY_DNS_NAMES:-}")"
 
 kubectl create namespace "${NAMESPACE}" --dry-run=client -o yaml | kubectl apply -f -
 
@@ -54,10 +66,7 @@ metadata:
   namespace: ${NAMESPACE}
 spec:
   dnsNames:
-    - opentelemetry-collector
-    - opentelemetry-collector.${NAMESPACE}
-    - opentelemetry-collector.${NAMESPACE}.svc
-    - opentelemetry-collector.${NAMESPACE}.svc.cluster.local
+${DNS_SANS}
   ipAddresses:
 ${IP_SANS}
   issuerRef:

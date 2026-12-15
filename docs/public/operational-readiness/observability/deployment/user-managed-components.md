@@ -291,6 +291,19 @@ The OpenTelemetry Collector on the Host Cluster runs as a DaemonSet with three p
 
 For configuration details, see the [OpenTelemetry Collector documentation](https://opentelemetry.io/docs/collector/).
 
+### IPv6 and Dual-Stack Gateways
+
+Provide a management gateway reachable from every DPU cluster. Configure:
+
+* Collector and Tempo OTLP listeners, and the collector health endpoint, for the required IP
+  families, for example `:4317` instead of `0.0.0.0:4317`.
+* A collector Service with `ipFamilyPolicy: PreferDualStack`. The management cluster must provide
+  the necessary Service ranges and routes; this policy cannot add IPv6 to an IPv4-only network.
+* TLS certificates whose SANs cover every gateway address used by DPU clusters, including node
+  InternalIPs, VIPs and DNS names.
+
+Write IPv6 literals in URLs with brackets, for example `https://[2001:db8::20]:30051`.
+
 ### Custom Configuration
 
 The [operator-managed collector](operator-managed-components.md#opentelemetry-collector) on each DPU cluster uses the
