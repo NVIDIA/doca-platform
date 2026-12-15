@@ -638,11 +638,11 @@ spec:
         model: BLUEFIELD
         nvue-api-version: nvue_v1
         rev-id: 1.0
-        version: HBN 2.4.0
+        version: HBN 4.0.0
       - set:
         interface:
         lo:
-          ip:
+          ipv4:
           address:
             {{ ipaddresses.ip_lo.ip }}/32: {}
           type: loopback
@@ -651,7 +651,7 @@ spec:
           link:
           mtu: 9000
         pf2dpu3_if:
-          ip:
+          ipv4:
           address:
             {{ ipaddresses.ip_pf2dpu3.cidr }}: {}
           type: swp
@@ -660,7 +660,7 @@ spec:
         router:
         bgp:
           autonomous-system: {{ config.bgp_autonomous_system }}
-          enable: on
+          state: enabled
           graceful-restart:
           mode: full
           router-id: {{ ipaddresses.ip_lo.ip }}
@@ -670,16 +670,16 @@ spec:
           bgp:
             address-family:
             ipv4-unicast:
-              enable: on
+              state: enabled
               redistribute:
               connected:
-                enable: on
+                state: enabled
             ipv6-unicast:
-              enable: on
+              state: enabled
               redistribute:
               connected:
-                enable: on
-            enable: on
+                state: enabled
+            state: enabled
             neighbor:
             p0_if:
               peer-group: {{ config.bgp_peer_group }}
@@ -689,7 +689,7 @@ spec:
               type: unnumbered
             path-selection:
             multipath:
-              aspath-ignore: on
+              aspath-ignore: enabled
             peer-group:
             {{ config.bgp_peer_group }}:
               remote-as: external
