@@ -22,7 +22,9 @@ import (
 	dpuservicev1 "github.com/nvidia/doca-platform/api/dpuservice/v1alpha1"
 	"github.com/nvidia/doca-platform/pkg/conditions"
 
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 )
@@ -45,30 +47,41 @@ type NSIPredicate struct {
 }
 
 func (NSIPredicate) Update(e event.UpdateEvent) bool {
-	oldNSI, ok := e.ObjectOld.(*dpuservicev1.NodeServiceInterfaces)
+	oldNSI, newNSI, ok := NSIsFromUpdate(e)
 	if !ok {
 		return true
 	}
-	newNSI, ok := e.ObjectNew.(*dpuservicev1.NodeServiceInterfaces)
-	if !ok {
-		return true
-	}
+	return len(ChangedNSIEntries(oldNSI, newNSI)) > 0
+}
 
+// ChangedNSIEntries returns the names of the entries NSIPredicate fires on, so a handler can enqueue only the sets
+// that own them instead of every set with an entry in the slice.
+func ChangedNSIEntries(oldNSI, newNSI *dpuservicev1.NodeServiceInterfaces) []string {
+	changed := sets.New[string]()
 	if oldNSI.GetGeneration() != newNSI.GetGeneration() {
-		return true
+		removed := make(map[string]*dpuservicev1.InterfaceEntry, len(oldNSI.Spec.Interfaces))
+		for i := range oldNSI.Spec.Interfaces {
+			removed[oldNSI.Spec.Interfaces[i].Name] = &oldNSI.Spec.Interfaces[i]
+		}
+		for i := range newNSI.Spec.Interfaces {
+			entry := &newNSI.Spec.Interfaces[i]
+			if old, ok := removed[entry.Name]; !ok || !equality.Semantic.DeepEqual(old, entry) {
+				changed.Insert(entry.Name)
+			}
+			delete(removed, entry.Name)
+		}
+		for name := range removed {
+			changed.Insert(name)
+		}
 	}
 
 	for _, newStatus := range newNSI.Status.InterfaceStatuses {
 		old := findInterfaceEntryStatus(oldNSI, newStatus.Name)
-		if nsiEntryReadyChanged(old, &newStatus) {
-			return true
-		}
-		if nsiEntrySpecHashChanged(old, &newStatus) {
-			return true
+		if nsiEntryReadyChanged(old, &newStatus) || nsiEntrySpecHashChanged(old, &newStatus) {
+			changed.Insert(newStatus.Name)
 		}
 	}
-
-	return false
+	return sets.List(changed)
 }
 
 // NSIReleasedPredicate fires on the NSI status changes the NodeServiceInterfaces controller has to act on: an entry
@@ -83,11 +96,7 @@ func (NSIReleasedPredicate) Create(event.CreateEvent) bool { return false }
 
 // Update fires when an entry reports ResourceReleased=True for the first time or for a new spec hash.
 func (NSIReleasedPredicate) Update(e event.UpdateEvent) bool {
-	oldNSI, ok := e.ObjectOld.(*dpuservicev1.NodeServiceInterfaces)
-	if !ok {
-		return true
-	}
-	newNSI, ok := e.ObjectNew.(*dpuservicev1.NodeServiceInterfaces)
+	oldNSI, newNSI, ok := NSIsFromUpdate(e)
 	if !ok {
 		return true
 	}
@@ -120,6 +129,13 @@ func ServiceInterfaceSetEntriesChangedPredicate() predicate.Predicate {
 				e.ObjectOld.GetDeletionTimestamp().IsZero() != e.ObjectNew.GetDeletionTimestamp().IsZero()
 		}},
 	)
+}
+
+// NSIsFromUpdate returns the old and new NodeServiceInterfaces of e, ok is false if either is of another type.
+func NSIsFromUpdate(e event.UpdateEvent) (oldNSI, newNSI *dpuservicev1.NodeServiceInterfaces, ok bool) {
+	oldNSI, okOld := e.ObjectOld.(*dpuservicev1.NodeServiceInterfaces)
+	newNSI, okNew := e.ObjectNew.(*dpuservicev1.NodeServiceInterfaces)
+	return oldNSI, newNSI, okOld && okNew
 }
 
 func nsiEntryReadyChanged(old, new *dpuservicev1.InterfaceEntryStatus) bool {

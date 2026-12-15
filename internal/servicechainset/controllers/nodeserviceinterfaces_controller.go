@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -37,13 +38,13 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	kerrors "k8s.io/apimachinery/pkg/util/errors"
 	"k8s.io/apimachinery/pkg/util/sets"
+	toolscache "k8s.io/client-go/tools/cache"
 	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
-	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -65,18 +66,25 @@ const (
 // that come in together are written at once, like the batch period of the EndpointSlice controller.
 var nsiSyncBatchPeriod = time.Second
 
+// nsiStaleCacheRequeue is how long the controller first waits for the cache to catch up with its own writes. Every
+// further wait of the same node doubles, up to nsiStaleCacheMaxRequeue.
+var (
+	nsiStaleCacheRequeue    = 100 * time.Millisecond
+	nsiStaleCacheMaxRequeue = 10 * time.Second
+)
+
 // NodeServiceInterfacesReconciler is the only writer of the NodeServiceInterfaces entries of a node. For every node
 // and type it computes the entries of all ServiceInterfaceSets that select the node and writes the NSI only when
 // they changed, so many set changes become one write, like the EndpointSlice controller does for a Service.
 type NodeServiceInterfacesReconciler struct {
 	client.Client
-	// APIReader lists the node's NSIs from the API server instead of the cache. A sync right after a write would
-	// otherwise see the old NSI from the cache and fail on a conflict, or on AlreadyExists for an NSI it just created.
+	// APIReader reads a slice again right after the controller deleted it, the cache would still return the deleted one.
 	APIReader client.Reader
 	// MaxConcurrentReconciles is how many nodes are synced at once. A sync touches only its own node.
 	MaxConcurrentReconciles int
 
-	// tracker holds the slices of the controller's own writes, so only changes by others sync the node again.
+	// tracker guards the cached list of a node's slices: a sync on a cache that misses a slice the controller just
+	// wrote would write it a second time.
 	tracker nsiTracker
 }
 
@@ -84,20 +92,16 @@ type NodeServiceInterfacesReconciler struct {
 // +kubebuilder:rbac:groups=svc.dpu.nvidia.com,resources=serviceinterfacesets,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=nodes,verbs=get;list;watch
 
-// SetupWithManager sets up the controller with the Manager. Requests are keyed by node name.
+// SetupWithManager sets up the controller with the Manager. Requests are keyed by node name. It needs the index of
+// utils.SetupNSINodeIndexer.
 func (r *NodeServiceInterfacesReconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager) error {
-	if err := mgr.GetFieldIndexer().IndexField(ctx, &dpuservicev1.NodeServiceInterfaces{}, nsiEntryNameField, nsiEntryNames); err != nil {
-		return fmt.Errorf("index NodeServiceInterfaces by entry name: %w", err)
-	}
-
 	// Set and NSI changes both sync a node, so they share one batch.
 	batch := newRequestBatcher(nsiSyncBatchPeriod)
+	nsiHandler, nsiPredicate := r.nsiWatch(batch)
 	return ctrl.NewControllerManagedBy(mgr).
 		Named(NodeServiceInterfacesControllerName).
 		WithOptions(controller.Options{MaxConcurrentReconciles: r.MaxConcurrentReconciles}).
-		Watches(&dpuservicev1.NodeServiceInterfaces{},
-			batch.eventHandler(nsiToNode),
-			builder.WithPredicates(predicate.Or[client.Object](predicates.NSIReleasedPredicate{}, r.changedByOthers()))).
+		Watches(&dpuservicev1.NodeServiceInterfaces{}, nsiHandler, builder.WithPredicates(nsiPredicate)).
 		Watches(&corev1.Node{},
 			&handler.EnqueueRequestForObject{},
 			builder.WithPredicates(predicate.LabelChangedPredicate{})).
@@ -107,31 +111,12 @@ func (r *NodeServiceInterfacesReconciler) SetupWithManager(ctx context.Context, 
 		Complete(r)
 }
 
-// changedByOthers fires when a slice is created or its spec changed by anyone but the controller itself, for example
-// a slice edited by hand. The controller's own writes would only sync the node again for nothing.
-func (r *NodeServiceInterfacesReconciler) changedByOthers() predicate.Funcs {
-	return predicate.Funcs{
-		CreateFunc: func(e event.CreateEvent) bool { return r.shouldSync(e.Object) },
-		UpdateFunc: func(e event.UpdateEvent) bool {
-			return e.ObjectOld.GetGeneration() != e.ObjectNew.GetGeneration() && r.shouldSync(e.ObjectNew)
-		},
-		DeleteFunc:  func(event.DeleteEvent) bool { return false },
-		GenericFunc: func(event.GenericEvent) bool { return false },
-	}
-}
-
-// shouldSync reports whether obj is not in the state of the controller's own last write.
-func (r *NodeServiceInterfacesReconciler) shouldSync(obj client.Object) bool {
-	nsi, ok := obj.(*dpuservicev1.NodeServiceInterfaces)
-	return !ok || r.tracker.shouldSync(nsi)
-}
-
 // Reconcile brings the NodeServiceInterfaces of one node in line with the ServiceInterfaceSets that select it.
 func (r *NodeServiceInterfacesReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	nodeName := req.Name
-	nsis, err := r.listNodeNSIs(ctx, nodeName)
-	if err != nil {
-		return ctrl.Result{}, err
+	nsis, wait, err := r.cachedNodeNSIs(ctx, nodeName)
+	if err != nil || wait > 0 {
+		return ctrl.Result{RequeueAfter: wait}, err
 	}
 
 	node := &corev1.Node{}
@@ -144,27 +129,8 @@ func (r *NodeServiceInterfacesReconciler) Reconcile(ctx context.Context, req ctr
 	return ctrl.Result{}, r.reconcile(ctx, node, nsis)
 }
 
-// listNodeNSIs lists the NodeServiceInterfaces of nodeName from the API server. An NSI of the node with another name
-// than the one the controller gives it is skipped.
-func (r *NodeServiceInterfacesReconciler) listNodeNSIs(ctx context.Context, nodeName string) ([]*dpuservicev1.NodeServiceInterfaces, error) {
-	list := &dpuservicev1.NodeServiceInterfacesList{}
-	if err := r.APIReader.List(ctx, list,
-		client.InNamespace(utils.NSIObjectsNamespace),
-		client.MatchingFields{utils.NSINodeFieldKey: nodeName},
-	); err != nil {
-		return nil, fmt.Errorf("list NodeServiceInterfaces of node %s from the API server: %w", nodeName, err)
-	}
-	nsis := make([]*dpuservicev1.NodeServiceInterfaces, 0, len(list.Items))
-	for i := range list.Items {
-		if list.Items[i].Name == nsiName(nodeName, list.Items[i].Spec.Type) {
-			nsis = append(nsis, &list.Items[i])
-		}
-	}
-	return nsis, nil
-}
-
 // reconcile writes the NSI of every type of node with the entries of all sets that select it.
-func (r *NodeServiceInterfacesReconciler) reconcile(ctx context.Context, node *corev1.Node, nsis []*dpuservicev1.NodeServiceInterfaces) error {
+func (r *NodeServiceInterfacesReconciler) reconcile(ctx context.Context, node *corev1.Node, nsis []dpuservicev1.NodeServiceInterfaces) error {
 	desiredByType, setsByEntryName, err := r.desiredEntries(ctx, node)
 	if err != nil {
 		return err
@@ -176,7 +142,8 @@ func (r *NodeServiceInterfacesReconciler) reconcile(ctx context.Context, node *c
 	for nsiType := range desiredByType {
 		currentByType[nsiType] = nil
 	}
-	for _, nsi := range nsis {
+	for i := range nsis {
+		nsi := &nsis[i]
 		if nsi.DeletionTimestamp.IsZero() {
 			currentByType[nsi.Spec.Type] = nsi
 		} else {
@@ -195,9 +162,10 @@ func (r *NodeServiceInterfacesReconciler) reconcile(ctx context.Context, node *c
 
 // reconcileDelete deletes the NSIs of a node that is gone and releases the finalizer of the sfc-controller, as
 // nothing on the node can release an entry or remove the finalizer anymore.
-func (r *NodeServiceInterfacesReconciler) reconcileDelete(ctx context.Context, nsis []*dpuservicev1.NodeServiceInterfaces) error {
+func (r *NodeServiceInterfacesReconciler) reconcileDelete(ctx context.Context, nsis []dpuservicev1.NodeServiceInterfaces) error {
 	var errs []error
-	for _, nsi := range nsis {
+	for i := range nsis {
+		nsi := &nsis[i]
 		if nsi.DeletionTimestamp.IsZero() {
 			if err := r.deleteUnchanged(ctx, nsi); err != nil {
 				errs = append(errs, err)
@@ -295,38 +263,47 @@ func (r *NodeServiceInterfacesReconciler) createNSI(ctx context.Context, nodeNam
 		},
 	}
 	injectNSITrace(nsi, trigger)
-	if err := r.Create(ctx, nsi, client.FieldOwner(NodeServiceInterfacesControllerName)); err != nil {
+	if err := r.nsiWriter().create(ctx, nsi, client.FieldOwner(NodeServiceInterfacesControllerName)); err != nil {
 		return fmt.Errorf("create NodeServiceInterfaces for node %s: %w", nodeName, err)
 	}
-	r.tracker.update(nsi)
 	ctrllog.FromContext(ctx).V(2).Info("Created NodeServiceInterfaces", "NodeServiceInterfaces", klog.KObj(nsi), "entries", len(entries))
 	return nil
 }
 
-// updateNSI writes the entries of nsi. The update fails on a conflict if the NSI changed since it was read.
+// updateNSI writes the entries, labels and trace of nsi. The controller is the only writer of the spec, so a merge
+// patch writes it without an optimistic lock. An update carries the resourceVersion of the cached copy, which every
+// status write of sfc-controller moves without moving the generation the staleness check compares.
 func (r *NodeServiceInterfacesReconciler) updateNSI(ctx context.Context, nsi *dpuservicev1.NodeServiceInterfaces) error {
-	if nsi.Labels == nil {
-		nsi.Labels = map[string]string{}
+	metadata := map[string]any{
+		"labels":      map[string]string{nsiNodeLabel: nsi.Spec.Node, nsiTypeLabel: nsi.Spec.Type},
+		"annotations": traceNSIPatch(nsi),
 	}
-	nsi.Labels[nsiNodeLabel] = nsi.Spec.Node
-	nsi.Labels[nsiTypeLabel] = nsi.Spec.Type
 	if hasLegacyFieldManagers(nsi) {
-		// The per-set managers of older releases are dropped on the first update: a single empty entry makes
-		// the API server drop all managedFields.
-		nsi.SetManagedFields([]metav1.ManagedFieldsEntry{{}})
+		// The per-set managers of older releases are dropped once: a single empty entry makes the API server
+		// drop all managedFields.
+		metadata["managedFields"] = []metav1.ManagedFieldsEntry{{}}
 	}
-	if err := r.Update(ctx, nsi, client.FieldOwner(NodeServiceInterfacesControllerName)); err != nil {
-		return fmt.Errorf("update NodeServiceInterfaces %s: %w", nsi.Name, err)
+	// A merge patch replaces the whole entry list, and leaves out what the cache does not hold anyway.
+	patch, err := json.Marshal(map[string]any{
+		"metadata": metadata,
+		"spec":     map[string]any{"interfaces": nsi.Spec.Interfaces},
+	})
+	if err != nil {
+		return fmt.Errorf("build the patch of NodeServiceInterfaces %s: %w", nsi.Name, err)
 	}
-	r.tracker.update(nsi)
+	if err := r.nsiWriter().patch(ctx, nsi, client.RawPatch(types.MergePatchType, patch), client.FieldOwner(NodeServiceInterfacesControllerName)); err != nil {
+		return fmt.Errorf("patch NodeServiceInterfaces %s: %w", nsi.Name, err)
+	}
 	ctrllog.FromContext(ctx).V(2).Info("Updated NodeServiceInterfaces", "NodeServiceInterfaces", klog.KObj(nsi), "entries", len(nsi.Spec.Interfaces))
 	return nil
 }
 
-// deleteNSI deletes an NSI left without entries. Released entries still in it are removed first, so the
-// sfc-controller only sees an empty NSI being deleted.
+// deleteNSI deletes a slice left without entries.
+// Entries that are not released yet are removed first, so sfc-controller only sees an empty slice being deleted.
+// A slice whose entries are all released is deleted right away, sfc-controller skips released entries, so the extra
+// write is saved.
 func (r *NodeServiceInterfacesReconciler) deleteNSI(ctx context.Context, nsi *dpuservicev1.NodeServiceInterfaces) error {
-	if len(nsi.Spec.Interfaces) > 0 {
+	if !allEntriesReleased(nsi) {
 		nsi.Spec.Interfaces = nil
 		if err := r.updateNSI(ctx, nsi); err != nil {
 			return err
@@ -338,10 +315,9 @@ func (r *NodeServiceInterfacesReconciler) deleteNSI(ctx context.Context, nsi *dp
 // deleteUnchanged deletes nsi unless it changed since it was read.
 func (r *NodeServiceInterfacesReconciler) deleteUnchanged(ctx context.Context, nsi *dpuservicev1.NodeServiceInterfaces) error {
 	preconditions := client.Preconditions{UID: &nsi.UID, ResourceVersion: &nsi.ResourceVersion}
-	if err := client.IgnoreNotFound(r.Delete(ctx, nsi, preconditions)); err != nil {
+	if err := r.nsiWriter().delete(ctx, nsi, preconditions); err != nil {
 		return fmt.Errorf("delete NodeServiceInterfaces %s: %w", nsi.Name, err)
 	}
-	r.tracker.handleDeletion(nsi)
 	ctrllog.FromContext(ctx).V(2).Info("Deleted NodeServiceInterfaces", "NodeServiceInterfaces", klog.KObj(nsi))
 	return nil
 }
@@ -368,6 +344,8 @@ func (r *NodeServiceInterfacesReconciler) serviceInterfaceSetToNodes(ctx context
 	if err := r.List(ctx, nsis,
 		client.InNamespace(utils.NSIObjectsNamespace),
 		client.MatchingFields{nsiEntryNameField: interfaceEntryName(set.Namespace, set.Name)},
+		// Only the node is read, copying the slices of every node per set change costs seconds at scale.
+		client.UnsafeDisableDeepCopy,
 	); err != nil {
 		log.Error(err, "Failed to list the NodeServiceInterfaces of a ServiceInterfaceSet", "ServiceInterfaceSet", klog.KObj(set))
 	} else {
@@ -422,6 +400,17 @@ func drainEntry(nsi *dpuservicev1.NodeServiceInterfaces, entry dpuservicev1.Inte
 	}
 }
 
+// allEntriesReleased reports whether every entry of nsi is released for its current spec, true for a slice without
+// entries.
+func allEntriesReleased(nsi *dpuservicev1.NodeServiceInterfaces) bool {
+	for i := range nsi.Spec.Interfaces {
+		if !nsi.IsEntryResourceReleased(&nsi.Spec.Interfaces[i]) {
+			return false
+		}
+	}
+	return true
+}
+
 // hasLegacyFieldManagers reports whether nsi still lists the per-set field managers of older releases.
 func hasLegacyFieldManagers(nsi *dpuservicev1.NodeServiceInterfaces) bool {
 	return slices.ContainsFunc(nsi.ManagedFields, func(entry metav1.ManagedFieldsEntry) bool {
@@ -472,6 +461,49 @@ func nsiWriteTrigger(old, next []dpuservicev1.InterfaceEntry, setsByEntryName ma
 		}
 	}
 	return nil
+}
+
+// SetupNSIEntryNameIndex registers the entry name index of NodeServiceInterfaces, which the controller and the
+// ServiceInterfaceSet reconciler list by. Call it once per manager.
+func SetupNSIEntryNameIndex(ctx context.Context, mgr ctrl.Manager) error {
+	if err := mgr.GetFieldIndexer().IndexField(ctx, &dpuservicev1.NodeServiceInterfaces{}, nsiEntryNameField, nsiEntryNames); err != nil {
+		return fmt.Errorf("index NodeServiceInterfaces by entry name: %w", err)
+	}
+	return nil
+}
+
+// TransformNSIForCache returns a cache transform that drops the managedFields of NodeServiceInterfaces, they are
+// about half of a slice. Only the names of the legacy per-set managers are kept, the controller removes those.
+func TransformNSIForCache() toolscache.TransformFunc {
+	return func(in any) (any, error) {
+		nsi, ok := in.(*dpuservicev1.NodeServiceInterfaces)
+		if !ok {
+			return in, nil
+		}
+		var legacy []metav1.ManagedFieldsEntry
+		for _, entry := range nsi.ManagedFields {
+			if strings.HasPrefix(entry.Manager, legacyNSIFieldManagerPrefix) {
+				legacy = append(legacy, metav1.ManagedFieldsEntry{Manager: entry.Manager})
+			}
+		}
+		nsi.ManagedFields = legacy
+		return nsi, nil
+	}
+}
+
+// traceNSIPatch returns the trace annotations of nsi for a merge patch, null for the ones it does not carry, so the
+// patch also removes the trace of an earlier change. Only the ones tracing.RemoveFromObject removes are written, the
+// others are kept whether the cache holds them or not.
+func traceNSIPatch(nsi *dpuservicev1.NodeServiceInterfaces) map[string]any {
+	patch := map[string]any{}
+	for _, key := range tracing.RemovedAnnotations() {
+		if value, ok := nsi.Annotations[key]; ok {
+			patch[key] = value
+		} else {
+			patch[key] = nil
+		}
+	}
+	return patch
 }
 
 // injectNSITrace passes the trace of trigger on to nsi, so the sfc-controller reconcile of nsi joins the trace of the

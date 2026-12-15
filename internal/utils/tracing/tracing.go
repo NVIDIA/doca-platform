@@ -272,21 +272,21 @@ func InjectFromObject(from, obj client.Object, opts ...ReconcileOption) bool {
 // removes the generated ones, as DPF does not end a trace it does not follow.
 func RemoveFromObject(obj client.Object) {
 	annotations := obj.GetAnnotations()
-	for _, key := range removedTraceAnnotations() {
+	for _, key := range RemovedAnnotations() {
 		delete(annotations, key)
 	}
 	obj.SetAnnotations(annotations)
 }
 
-// removedTraceAnnotations returns the trace annotations RemoveFromObject removes.
-func removedTraceAnnotations() []string {
+// RemovedAnnotations returns the trace annotations RemoveFromObject removes.
+func RemovedAnnotations() []string {
 	if !enabled() {
 		return []string{
 			GeneratedTraceParentAnnotation,
 			GeneratedTraceStateAnnotation,
 		}
 	}
-	return traceAnnotations
+	return slices.Clone(traceAnnotations)
 }
 
 // EndObjectTrace ends the trace of obj once the change it traced has been handled, so a later change
@@ -298,7 +298,7 @@ func removedTraceAnnotations() []string {
 // generated ones, see RemoveFromObject.
 func EndObjectTrace(ctx context.Context, c client.Client, obj client.Object) error {
 	annotations := obj.GetAnnotations()
-	if !slices.ContainsFunc(removedTraceAnnotations(), func(key string) bool { _, ok := annotations[key]; return ok }) {
+	if !slices.ContainsFunc(RemovedAnnotations(), func(key string) bool { _, ok := annotations[key]; return ok }) {
 		return nil
 	}
 	original, ok := obj.DeepCopyObject().(client.Object)

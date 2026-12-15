@@ -739,11 +739,9 @@ func normalizedRequiredFamilies(families []corev1.IPFamily) ([]corev1.IPFamily, 
 }
 
 // SetupWithManager sets up the controller with the Manager.
+// The NSI indexes are registered by the setup of the binary and the ServiceInterface spec.node index by
+// ServiceInterfaceSetReconciler, both in the same manager.
 func (r *PodIpamReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	if err := utils.SetupNSINodeIndexer(context.Background(), mgr); err != nil {
-		return err
-	}
-	// The ServiceInterface spec.node index is registered by ServiceInterfaceSetReconciler in the same manager.
 
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&corev1.Pod{}).

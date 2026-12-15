@@ -30,6 +30,7 @@ import (
 	"github.com/nvidia/doca-platform/internal/features"
 	ipamcontroller "github.com/nvidia/doca-platform/internal/pod-ipam-injector/controllers"
 	sfcsetcontroller "github.com/nvidia/doca-platform/internal/servicechainset/controllers"
+	"github.com/nvidia/doca-platform/internal/utils"
 	"github.com/nvidia/doca-platform/internal/utils/tracing"
 	"github.com/nvidia/doca-platform/pkg/health"
 	nvipamv1 "github.com/nvidia/doca-platform/third_party/api/nvipam/api/v1alpha1"
@@ -105,6 +106,7 @@ func main() {
 	var leaderElectionNamespace string
 	var kubeAPIQPS float32
 	var kubeAPIBurst int
+	var serviceInterfaceSetWorkers int
 	var nsiWorkers int
 	var tracingOpts tracing.FlagOptions
 	fs.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "The address the metric endpoint binds to.")
@@ -126,6 +128,7 @@ func main() {
 		"The minimum interval at which watched resources are reconciled.")
 	fs.Float32Var(&kubeAPIQPS, "kube-api-qps", 50, "The QPS limit of the client to the API server.")
 	fs.IntVar(&kubeAPIBurst, "kube-api-burst", 100, "The burst limit of the client to the API server.")
+	fs.IntVar(&serviceInterfaceSetWorkers, "service-interface-set-workers", 10, "The number of ServiceInterfaceSets reconciled at once.")
 	fs.IntVar(&nsiWorkers, "nsi-workers", 10, "The number of nodes the NodeServiceInterfaces controller syncs at once.")
 	tracing.AddFlags(&tracingOpts, fs)
 	logsv1.AddFlags(logOptions, fs)
@@ -218,7 +221,7 @@ func main() {
 		os.Exit(1)
 	}
 	ctx := ctrl.SetupSignalHandler()
-	if err := setupControllers(ctx, mgr, nsiWorkers); err != nil {
+	if err := setupControllers(ctx, mgr, serviceInterfaceSetWorkers, nsiWorkers); err != nil {
 		setupLog.Error(err, "unable to create controller")
 		os.Exit(1)
 	}
@@ -245,16 +248,25 @@ func managerCacheOptions(syncPeriod time.Duration) cache.Options {
 	return cache.Options{
 		SyncPeriod: &syncPeriod,
 		ByObject: map[client.Object]cache.ByObject{
-			&corev1.Pod{}: {Transform: ipamcontroller.TransformPodForCache()},
+			&corev1.Pod{}:                         {Transform: ipamcontroller.TransformPodForCache()},
+			&dpuservicev1.NodeServiceInterfaces{}: {Transform: sfcsetcontroller.TransformNSIForCache()},
 		},
 	}
 }
 
 // setupControllers registers all the controllers of this binary with mgr.
-func setupControllers(ctx context.Context, mgr ctrl.Manager, nsiWorkers int) error {
+func setupControllers(ctx context.Context, mgr ctrl.Manager, serviceInterfaceSetWorkers, nsiWorkers int) error {
+	// The NSI indexes are shared by several controllers, so they are registered once here.
+	if err := utils.SetupNSINodeIndexer(ctx, mgr); err != nil {
+		return err
+	}
+	if err := sfcsetcontroller.SetupNSIEntryNameIndex(ctx, mgr); err != nil {
+		return err
+	}
 	if err := (&sfcsetcontroller.ServiceInterfaceSetReconciler{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
+		Client:                  mgr.GetClient(),
+		Scheme:                  mgr.GetScheme(),
+		MaxConcurrentReconciles: serviceInterfaceSetWorkers,
 	}).SetupWithManager(ctx, mgr); err != nil {
 		return fmt.Errorf("ServiceInterfaceSet: %w", err)
 	}

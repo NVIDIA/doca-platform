@@ -28,6 +28,7 @@ import (
 	"github.com/nvidia/doca-platform/pkg/conditions"
 	"github.com/nvidia/doca-platform/pkg/ecpf"
 	"github.com/nvidia/doca-platform/pkg/ovsutils"
+	predicateutils "github.com/nvidia/doca-platform/pkg/utils/predicates"
 
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -104,6 +105,7 @@ func pruneOrphanedEntryStatuses(nsi *dpuservicev1.NodeServiceInterfaces) {
 }
 
 // reconcileDelete cleans up every spec entry from OVS regardless of its terminating flag, since the object is disappearing before the controller managing it can drain it.
+// Released entries are skipped: they are cleaned up already, and their interface may belong to a new entry by now.
 func (r *NodeServiceInterfacesReconciler) reconcileDelete(ctx context.Context, nsi *dpuservicev1.NodeServiceInterfaces) (ctrl.Result, error) {
 	log := ctrllog.FromContext(ctx)
 	log.Info("Reconciling delete")
@@ -111,6 +113,9 @@ func (r *NodeServiceInterfacesReconciler) reconcileDelete(ctx context.Context, n
 	var errs []error
 	for i := range nsi.Spec.Interfaces {
 		entry := &nsi.Spec.Interfaces[i]
+		if nsi.IsEntryResourceReleased(entry) {
+			continue
+		}
 		if err := deleteInterfacesFromOvsTraced(ctx, r.OVS, r.ECPFManager, entry, entry.Name); err != nil {
 			log.Error(err, "failed to delete interface from OVS", "entry", entry.Name)
 			errs = append(errs, err)
@@ -302,7 +307,11 @@ func (r *NodeServiceInterfacesReconciler) SetupWithManager(mgr ctrl.Manager) err
 	return ctrl.NewControllerManagedBy(mgr).
 		For(
 			&dpuservicev1.NodeServiceInterfaces{},
-			builder.WithPredicates(nsiPredicate),
+			// Own status writes would reconcile the slice again, against a cache that may not have them yet. Entry
+			// state on the DPU is checked again by the periodic requeue. The start of the deletion moves the
+			// generation.
+			builder.WithPredicates(nsiPredicate,
+				predicate.Or[client.Object](predicate.GenerationChangedPredicate{}, predicateutils.FinalizersChanged())),
 		).
 		Complete(r)
 }

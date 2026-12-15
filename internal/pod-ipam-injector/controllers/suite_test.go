@@ -115,8 +115,9 @@ var _ = BeforeSuite(func() {
 	err = reconciler.SetupWithManager(testManager)
 	Expect(err).ToNot(HaveOccurred())
 
-	// In production ServiceInterfaceSetReconciler and ServiceChainSetReconciler register these indexes; they're not
-	// set up in this suite.
+	// In production the setup of the binary, ServiceInterfaceSetReconciler and ServiceChainSetReconciler register these
+	// indexes; they're not set up in this suite.
+	Expect(utils.SetupNSINodeIndexer(ctx, testManager)).To(Succeed())
 	Expect(utils.SetupServiceInterfaceNodeIndexer(ctx, testManager)).To(Succeed())
 	Expect(utils.SetupServiceChainNodeIndexer(ctx, testManager)).To(Succeed())
 

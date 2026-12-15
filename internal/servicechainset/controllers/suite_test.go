@@ -36,6 +36,7 @@ import (
 	"k8s.io/client-go/rest"
 	featuregatetesting "k8s.io/component-base/featuregate/testing"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -89,6 +90,10 @@ var _ = BeforeSuite(func() {
 	testManager, err := ctrl.NewManager(cfg,
 		ctrl.Options{
 			Scheme: scheme.Scheme,
+			// Cache NSIs as the binary does, the NSI controller must not rely on their managedFields.
+			Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{
+				&dpuservicev1.NodeServiceInterfaces{}: {Transform: TransformNSIForCache()},
+			}},
 			// Set metrics server bind address to 0 to disable it.
 			Metrics: server.Options{
 				BindAddress: "0",
@@ -101,9 +106,10 @@ var _ = BeforeSuite(func() {
 	// Writes on the manager client bypass the cache and go directly to the API server.
 	Expect(testClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: utils.NSIObjectsNamespace}})).To(Succeed())
 
-	// set defaultRequeueAfter to 100 milliseconds, and the batch period before the NodeServiceInterfaces controller takes it
+	// set defaultRequeueAfter to 100 milliseconds, and the batch periods before the controllers take them
 	defaultRequeueAfter = 100 * time.Millisecond
 	nsiSyncBatchPeriod = 100 * time.Millisecond
+	nsiEntryBatchPeriod = 100 * time.Millisecond
 
 	reconciler := &ServiceChainSetReconciler{
 		Client: testClient,
@@ -112,9 +118,13 @@ var _ = BeforeSuite(func() {
 	err = reconciler.SetupWithManager(ctx, testManager)
 	Expect(err).ToNot(HaveOccurred())
 
+	Expect(utils.SetupNSINodeIndexer(ctx, testManager)).To(Succeed())
+	Expect(SetupNSIEntryNameIndex(ctx, testManager)).To(Succeed())
 	sisr := &ServiceInterfaceSetReconciler{
 		Client: testClient,
 		Scheme: testManager.GetScheme(),
+		// Several workers let the race detector see sets reconciled in parallel.
+		MaxConcurrentReconciles: 4,
 	}
 	err = sisr.SetupWithManager(ctx, testManager)
 	Expect(err).ToNot(HaveOccurred())
@@ -122,6 +132,8 @@ var _ = BeforeSuite(func() {
 	nsir := &NodeServiceInterfacesReconciler{
 		Client:    testClient,
 		APIReader: testManager.GetAPIReader(),
+		// Several workers let the race detector see nodes synced in parallel.
+		MaxConcurrentReconciles: 4,
 	}
 	err = nsir.SetupWithManager(ctx, testManager)
 	Expect(err).ToNot(HaveOccurred())

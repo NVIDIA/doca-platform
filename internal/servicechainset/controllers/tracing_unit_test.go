@@ -145,3 +145,26 @@ func TestInjectNSITraceRemovesTheTraceOfAnEarlierChangeWithoutTrigger(t *testing
 
 	g.Expect(nsi.Annotations).To(Equal(map[string]string{"other": "kept"}))
 }
+
+func TestTraceNSIPatch(t *testing.T) {
+	nsi := &dpuservicev1.NodeServiceInterfaces{ObjectMeta: metav1.ObjectMeta{
+		Annotations: map[string]string{tracing.GeneratedTraceParentAnnotation: testTraceparent},
+	}}
+
+	t.Run("tracing off keeps the trace of a consumer", func(t *testing.T) {
+		NewWithT(t).Expect(traceNSIPatch(nsi)).To(Equal(map[string]any{
+			tracing.GeneratedTraceParentAnnotation: testTraceparent,
+			tracing.GeneratedTraceStateAnnotation:  nil,
+		}))
+	})
+
+	t.Run("tracing on removes all others", func(t *testing.T) {
+		t.Cleanup(tracing.EnableForTest())
+		NewWithT(t).Expect(traceNSIPatch(nsi)).To(Equal(map[string]any{
+			tracing.TraceParentAnnotation:          nil,
+			tracing.TraceStateAnnotation:           nil,
+			tracing.GeneratedTraceParentAnnotation: testTraceparent,
+			tracing.GeneratedTraceStateAnnotation:  nil,
+		}))
+	})
+}

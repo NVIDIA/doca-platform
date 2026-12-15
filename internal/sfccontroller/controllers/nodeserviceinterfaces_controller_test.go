@@ -671,6 +671,21 @@ var _ = Describe("node service interfaces controller", func() {
 			Expect(result.RequeueAfter).To(BeZero())
 		})
 
+		It("skips released entries and removes the finalizer", func() {
+			entry := deletedNSI.Spec.Interfaces[0]
+			Expect(testClient.Get(ctx, client.ObjectKeyFromObject(deletedNSI), deletedNSI)).To(Succeed())
+			deletedNSI.Status.InterfaceStatuses = []dpuservicev1.InterfaceEntryStatus{{Name: entry.Name}}
+			conditions.AddTrue(deletedNSI.GetEntryStatus(entry.Name), dpuservicev1.ResourceReleased)
+			deletedNSI.FindInterfaceEntryStatus(entry.Name).SetObservedSpecHash(&entry)
+			Expect(testClient.Status().Update(ctx, deletedNSI)).To(Succeed())
+
+			// no OVS mock expectations set: the interface may belong to a new entry by now, any call fails the test.
+			result, err := nsir.Reconcile(ctx, reconcileReq(deletedNSI))
+			Expect(err).To(Succeed())
+			Expect(result.RequeueAfter).To(BeZero())
+			Expect(apierrors.IsNotFound(testClient.Get(ctx, client.ObjectKeyFromObject(deletedNSI), deletedNSI))).To(BeTrue())
+		})
+
 		It("requeues with error if OVS cleanup fails", func() {
 			ecpfManagerMock.EXPECT().GetRepresentorForPFServiceInterface(gomock.Any()).Return("pf0hpf", nil)
 			ovsMock.EXPECT().DelPortByName(gomock.Any(), gomock.Any(), "pf0hpf", gomock.Any()).Return(errors.New("failed to delete port"))

@@ -386,3 +386,25 @@ var _ = Describe("ConditionChanged", func() {
 		})
 	})
 })
+
+var _ = Describe("FinalizersChanged", func() {
+	predicateFuncs := FinalizersChanged()
+	pod := func(generation int64, finalizers ...string) *corev1.Pod {
+		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "test", Generation: generation, Finalizers: finalizers}}
+	}
+
+	DescribeTable("Update",
+		func(oldObj, newObj *corev1.Pod, want bool) {
+			Expect(predicateFuncs.Update(event.UpdateEvent{ObjectOld: oldObj, ObjectNew: newObj})).To(Equal(want))
+		},
+		Entry("skips an update with the same finalizers", pod(1, "f"), pod(2, "f"), false),
+		Entry("fires when a finalizer is added", pod(1), pod(1, "f"), true),
+		Entry("fires when a finalizer is removed", pod(1, "f", "g"), pod(1, "g"), true),
+	)
+
+	It("fires on create, delete and generic events", func() {
+		Expect(predicateFuncs.Create(event.CreateEvent{Object: pod(1)})).To(BeTrue())
+		Expect(predicateFuncs.Delete(event.DeleteEvent{Object: pod(1)})).To(BeTrue())
+		Expect(predicateFuncs.Generic(event.GenericEvent{Object: pod(1)})).To(BeTrue())
+	})
+})

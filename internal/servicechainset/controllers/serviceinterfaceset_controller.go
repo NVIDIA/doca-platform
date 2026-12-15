@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"time"
 
 	dpuservicev1 "github.com/nvidia/doca-platform/api/dpuservice/v1alpha1"
 	vpcv1 "github.com/nvidia/doca-platform/api/vpc/v1alpha1"
@@ -41,11 +42,14 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	kerrors "k8s.io/apimachinery/pkg/util/errors"
+	"k8s.io/client-go/util/workqueue"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -75,11 +79,18 @@ const (
 
 var _ serviceSetReconciler = &ServiceInterfaceSetReconciler{}
 
+// nsiEntryBatchPeriod delays a set reconcile after a change of its NSI entries, if the set was queued within the
+// period. A set has an entry on every node and reads all of them per reconcile, so the changes of many nodes are
+// reported together.
+var nsiEntryBatchPeriod = 5 * time.Second
+
 // ServiceInterfaceSetReconciler reconciles a ServiceInterfaceSet object. In NSI mode the NodeServiceInterfaces
 // controller writes its entries, the reconciler reports their status and holds the finalizer until they are gone.
 type ServiceInterfaceSetReconciler struct {
 	client.Client
 	Scheme *runtime.Scheme
+	// MaxConcurrentReconciles is how many sets are reconciled at once. A reconcile writes only its own set.
+	MaxConcurrentReconciles int
 }
 
 // +kubebuilder:rbac:groups=svc.dpu.nvidia.com,resources=serviceinterfacesets,verbs=get;list;watch;create;update;patch;delete
@@ -580,12 +591,18 @@ func (r *ServiceInterfaceSetReconciler) nodesWithoutNSIEntry(ctx context.Context
 		return nil, fmt.Errorf("list owned NSI entries: %w", err)
 	}
 	nsiType := nsiTypeForSet(set)
+	// active holds the nodes that already have an up to date entry of set, one is enough per node.
+	active := make(map[string]struct{}, len(owned))
+	for _, o := range owned {
+		if o.NSI.Spec.Type == nsiType && !o.Entry.Terminating &&
+			equality.Semantic.DeepEqual(o.Entry, buildInterfaceEntry(set, o.Entry.Name, o.NSI.Spec.Node)) {
+			active[o.NSI.Spec.Node] = struct{}{}
+		}
+	}
+	// The selected nodes not in active still miss their entry.
 	var missing []string
 	for _, node := range nodeList.Items {
-		if !slices.ContainsFunc(owned, func(o ownedNSIEntry) bool {
-			return o.NSI.Spec.Node == node.Name && o.NSI.Spec.Type == nsiType && !o.Entry.Terminating &&
-				equality.Semantic.DeepEqual(o.Entry, buildInterfaceEntry(set, o.Entry.Name, node.Name))
-		}) {
+		if _, ok := active[node.Name]; !ok {
 			missing = append(missing, node.Name)
 		}
 	}
@@ -611,14 +628,21 @@ func (r *ServiceInterfaceSetReconciler) reconcileDeleteNSI(ctx context.Context, 
 }
 
 // listNSIEntriesForServiceInterfaceSet lists all NSI entries in the DPF-owned namespace that are owned by
-// this ServiceInterfaceSet (identified by entry.Name == interfaceEntryName(ns, name)).
+// this ServiceInterfaceSet (identified by entry.Name == interfaceEntryName(ns, name)). It lists only the slices
+// that hold the entry, through the entry name index of the NSI controller: listing all slices costs seconds at scale.
+// The returned NSIs are the cached objects, not copies, so callers must not change them.
 func listNSIEntriesForServiceInterfaceSet(ctx context.Context, c client.Reader, set *dpuservicev1.ServiceInterfaceSet) ([]ownedNSIEntry, error) {
+	entryName := interfaceEntryName(set.Namespace, set.Name)
 	nsiList := &dpuservicev1.NodeServiceInterfacesList{}
-	if err := c.List(ctx, nsiList, client.InNamespace(utils.NSIObjectsNamespace)); err != nil {
+	if err := c.List(ctx, nsiList,
+		client.InNamespace(utils.NSIObjectsNamespace),
+		client.MatchingFields{nsiEntryNameField: entryName},
+		// A set has an entry on every node, copying thousands of slices per reconcile costs seconds.
+		client.UnsafeDisableDeepCopy,
+	); err != nil {
 		return nil, err
 	}
 
-	entryName := interfaceEntryName(set.Namespace, set.Name)
 	var owned []ownedNSIEntry
 	for i := range nsiList.Items {
 		nsi := &nsiList.Items[i]
@@ -756,9 +780,10 @@ func (r *ServiceInterfaceSetReconciler) SetupWithManager(ctx context.Context, mg
 
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&dpuservicev1.ServiceInterfaceSet{}).
+		WithOptions(controller.Options{MaxConcurrentReconciles: r.MaxConcurrentReconciles}).
 		Owns(&dpuservicev1.ServiceInterface{}).
 		Watches(&dpuservicev1.NodeServiceInterfaces{},
-			handler.EnqueueRequestsFromMapFunc(r.nsiToServiceInterfaceSetReq),
+			nsiEntryHandler(r.nsiToServiceInterfaceSetReq, nsiEntryBatchPeriod),
 			builder.WithPredicates(predicates.NSIPredicate{})).
 		Watches(&corev1.Node{},
 			handler.EnqueueRequestsFromMapFunc(r.nodeToServiceInterfaceSetReq),
@@ -806,4 +831,26 @@ func (r *ServiceInterfaceSetReconciler) nodeToServiceInterfaceSetReq(ctx context
 			}})
 	}
 	return requests
+}
+
+// nsiEntryHandler enqueues the sets of a changed slice, batched over period, on an update only the sets whose
+// entries changed. A slice holds entries of many sets, requeueing all of them on every change starves new sets in
+// the queue and writes the status of each set again. sets maps a slice to the sets with an entry in it.
+func nsiEntryHandler(sets handler.MapFunc, period time.Duration) handler.EventHandler {
+	batch := newRequestBatcher(period)
+	enqueue := batch.eventHandler(sets)
+	return handler.Funcs{
+		CreateFunc: enqueue.Create,
+		DeleteFunc: enqueue.Delete,
+		UpdateFunc: func(_ context.Context, e event.UpdateEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+			oldNSI, newNSI, ok := predicates.NSIsFromUpdate(e)
+			if !ok {
+				return
+			}
+			for _, name := range predicates.ChangedNSIEntries(oldNSI, newNSI) {
+				ns, setName := (&dpuservicev1.InterfaceEntry{Name: name}).GetNamespacedName()
+				batch.add(q, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: setName}})
+			}
+		},
+	}
 }

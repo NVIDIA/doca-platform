@@ -17,6 +17,8 @@ limitations under the License.
 package predicates
 
 import (
+	"slices"
+
 	"github.com/nvidia/doca-platform/pkg/conditions"
 
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -75,6 +77,16 @@ func ConditionChanged(conditionType conditions.ConditionType) predicate.Funcs {
 		CreateFunc:  func(event.CreateEvent) bool { return true }, // Trigger on creation to get the status already
 		DeleteFunc:  func(event.DeleteEvent) bool { return true }, // Trigger on deletion as it will affect readiness
 		GenericFunc: func(event.GenericEvent) bool { return false },
+	}
+}
+
+// FinalizersChanged returns a predicate that fires on updates of the finalizers, which do not move the generation.
+// Create, delete and generic events always fire.
+func FinalizersChanged() predicate.Funcs {
+	return predicate.Funcs{
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			return !slices.Equal(e.ObjectOld.GetFinalizers(), e.ObjectNew.GetFinalizers())
+		},
 	}
 }
 
