@@ -312,7 +312,7 @@ packaged configuration. Whether that collector runs is decided on `DPFOperatorCo
 configuration belongs on a separate `DPUService`.
 
 To run a collector with your own receivers, processors, exporters, and pipelines, apply a separate `DPUService`. Use a
-different name. The example below uses the v30.0.0 `dpu-networking` chart from the NVIDIA Helm registry. When this
+different name. The example below uses the v30.0.1 `dpu-networking` chart from the NVIDIA Helm registry. When this
 installation uses another registry or DPF version, copy `spec.helmChart.source` from a system DPUService in
 `dpf-operator-system` that uses that chart, such as `flannel`. Set
 `opentelemetry-collector.enabled: true` and `opentelemetry-collector.config` to the whole collector document. `logging`,
@@ -343,7 +343,7 @@ spec:
   helmChart:
     source:
       repoURL: https://helm.ngc.nvidia.com/nvidia/doca
-      version: v30.0.0
+      version: v30.0.1
       chart: dpu-networking
     values:
       opentelemetry-collector:
