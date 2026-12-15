@@ -564,6 +564,9 @@ func ValidateDPFOperatorOOBBridgePostProvisioning(ctx context.Context, input *sy
 }
 
 func ValidateDPFOperatorFlannelPodCIDRChange(ctx context.Context, input *systemTestInput) {
+	// A /14 network must start on a multiple of four in the second octet.
+	const updatedPodCIDR = "10.252.0.0/14"
+
 	By("Get the operatorConfig")
 	modifiedConfig := &operatorv1.DPFOperatorConfig{}
 	Expect(input.client.Get(ctx, client.ObjectKey{Namespace: dpfOperatorSystemNamespace, Name: configName}, modifiedConfig)).To(Succeed())
@@ -572,7 +575,7 @@ func ValidateDPFOperatorFlannelPodCIDRChange(ctx context.Context, input *systemT
 	if modifiedConfig.Spec.Flannel == nil {
 		modifiedConfig.Spec.Flannel = &operatorv1.FlannelConfiguration{}
 	}
-	modifiedConfig.Spec.Flannel.PodCIDR = ptr.To("10.255.0.0/14")
+	modifiedConfig.Spec.Flannel.PodCIDR = ptr.To(updatedPodCIDR)
 	Eventually(func(g Gomega) {
 		g.Expect(input.client.Patch(ctx, modifiedConfig, client.MergeFrom(originalConfig))).To(Succeed())
 	}).Should(Succeed())
@@ -581,7 +584,7 @@ func ValidateDPFOperatorFlannelPodCIDRChange(ctx context.Context, input *systemT
 	Eventually(func(g Gomega) {
 		flannelConfigMap := &corev1.ConfigMap{}
 		g.Expect(dpuClusterClient[0].Get(ctx, client.ObjectKey{Namespace: dpfOperatorSystemNamespace, Name: "kube-flannel-cfg"}, flannelConfigMap)).To(Succeed())
-		g.Expect(flannelConfigMap.Data["net-conf.json"]).To(ContainSubstring("10.255.0.0/14"))
+		g.Expect(flannelConfigMap.Data["net-conf.json"]).To(ContainSubstring(updatedPodCIDR))
 	}, time.Second*30).Should(Succeed())
 
 	By("Reverting the DPFOperatorConfig to its original setting")

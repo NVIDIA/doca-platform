@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/netip"
 	"strconv"
 	"strings"
 
@@ -221,7 +222,7 @@ func (f *fromDPUService) applyDPUServiceEdits(vars Variables, labelsToAdd map[st
 	}
 
 	// Update the networking values from variables if possible.
-	networkingEdits := networkEditsForComponent(f.Name(), vars.Networking)
+	networkingEdits := networkEditsForComponent(f.Name(), vars)
 	for _, edit := range networkingEdits {
 		edits.AddForKindS(DPUServiceKind, edit)
 	}
@@ -553,16 +554,122 @@ func rbacAndCRDEdits(chartName string, serviceAccounts []types.NamespacedName) [
 }
 
 func flannelEdits(vars Variables) ([]StructuredEdit, error) {
-	if _, _, err := net.ParseCIDR(vars.FlannelPodCIDR); err != nil {
-		return nil, fmt.Errorf("invalid flannel pod CIDR: %s %w", vars.FlannelPodCIDR, err)
+	podCIDRv4, podCIDRv6, err := flannelPodCIDRs(vars)
+	if err != nil {
+		return nil, err
 	}
-	return []StructuredEdit{
+
+	edits := []StructuredEdit{
 		// flannel has an additional "flannel" structure inside its helm chart values.
 		dpuServiceAddValueEdit(vars.DPUCNIBinPath, operatorv1.FlannelName.String(), "flannel", cniBinDirPathKey),
 		dpuServiceAddValueEdit(vars.DPUCNIConfPath, operatorv1.FlannelName.String(), "flannel", cniConfDirPathKey),
 		dpuServiceAddValueEdit(vars.FlannelSkipCNIConfigInstallation, operatorv1.FlannelName.String(), "flannel", skipCNIConfigInstallationKey),
-		dpuServiceAddValueEdit(vars.FlannelPodCIDR, operatorv1.FlannelName.String(), "podCidr"),
-	}, nil
+		// An empty value disables the chart's default IPv4 range in IPv6-only mode.
+		dpuServiceAddValueEdit(podCIDRv4, operatorv1.FlannelName.String(), "podCidr"),
+	}
+	if podCIDRv6 != "" {
+		edits = append(edits,
+			dpuServiceAddValueEdit(podCIDRv6, operatorv1.FlannelName.String(), "podCidrv6"),
+			// Select OOB explicitly: a local IPv6 management subnet need not have
+			// an IPv6 default route for flannel's automatic interface discovery.
+			flannelOOBArgsEdit(),
+		)
+	}
+	return edits, nil
+}
+
+// flannelOOBArgsEdit preserves daemon flags while selecting the OOB interface.
+func flannelOOBArgsEdit() StructuredEdit {
+	return func(obj client.Object) error {
+		service, ok := obj.(*dpuservicev1.DPUService)
+		if !ok {
+			return fmt.Errorf("expected DPUService, got %T", obj)
+		}
+		values := map[string]interface{}{}
+		if service.Spec.HelmChart.Values != nil {
+			data, err := json.Marshal(service.Spec.HelmChart.Values)
+			if err != nil {
+				return err
+			}
+			if err := json.Unmarshal(data, &values); err != nil {
+				return err
+			}
+		}
+		args, found, err := unstructured.NestedStringSlice(values, "flannel", "flannel", "args")
+		if err != nil {
+			return err
+		}
+		if !found {
+			// Helm replaces lists. The chart-rendering check verifies these
+			// defaults against the pinned upstream chart on every chart build.
+			args = []string{"--ip-masq", "--kube-subnet-mgr"}
+		}
+		updated := make([]string, 0, len(args)+1)
+		for i := 0; i < len(args); i++ {
+			name, _, hasValue := strings.Cut(args[i], "=")
+			switch name {
+			case "--iface", "--iface-regex", "--iface-can-reach":
+				if !hasValue && i+1 < len(args) && !strings.HasPrefix(args[i+1], "--") {
+					i++
+				}
+			default:
+				updated = append(updated, args[i])
+			}
+		}
+		updated = append(updated, "--iface=oob_net0")
+		return dpuServiceAddValueEdit(updated, "flannel", "flannel", "args")(obj)
+	}
+}
+
+// flannelPodCIDRs validates the fixed-family ranges for the selected policy.
+func flannelPodCIDRs(vars Variables) (string, string, error) {
+	ipv4, ipv6 := vars.FlannelPodCIDR, vars.FlannelPodCIDRv6
+	policy := vars.Networking.IPFamilyPolicy
+	switch policy {
+	case "":
+		policy = operatorv1.IPFamilyPolicyIPv4
+	case operatorv1.IPFamilyPolicyIPv4, operatorv1.IPFamilyPolicyIPv6, operatorv1.IPFamilyPolicyDualStack:
+	default:
+		return "", "", fmt.Errorf("unsupported flannel IP family policy %q", policy)
+	}
+	if policy != operatorv1.IPFamilyPolicyIPv6 && ipv4 == "" {
+		return "", "", fmt.Errorf("flannel podCIDR is required for IPv4 and DualStack")
+	}
+	if policy != operatorv1.IPFamilyPolicyIPv4 && ipv6 == "" {
+		return "", "", fmt.Errorf("flannel podCIDRv6 is required for IPv6 and DualStack")
+	}
+	if policy == operatorv1.IPFamilyPolicyIPv4 && ipv6 != "" {
+		return "", "", fmt.Errorf("flannel podCIDRv6 is only allowed for IPv6 and DualStack")
+	}
+	if policy == operatorv1.IPFamilyPolicyIPv6 && ipv4 != "" {
+		return "", "", fmt.Errorf("flannel podCIDR is only allowed for IPv4 and DualStack")
+	}
+	if ipv4 != "" {
+		// Retain legacy IPv4 spellings such as /014; admission validates new values.
+		_, subnet, err := net.ParseCIDR(ipv4)
+		if err != nil || len(subnet.Mask) != net.IPv4len {
+			return "", "", fmt.Errorf("invalid flannel pod CIDR %q for IPv6=false", ipv4)
+		}
+	}
+	if ipv6 != "" {
+		prefix, err := netip.ParsePrefix(ipv6)
+		if err != nil || !prefix.Addr().Is6() || prefix.Addr().Is4In6() {
+			return "", "", fmt.Errorf("invalid flannel pod CIDR %q for IPv6=true", ipv6)
+		}
+		if prefix.Masked().String() != ipv6 {
+			return "", "", fmt.Errorf("flannel podCIDRv6 must be canonical with no host bits")
+		}
+		if prefix.Bits() < 48 || prefix.Bits() > 60 {
+			return "", "", fmt.Errorf("flannel podCIDRv6 must be /48 to /60")
+		}
+	}
+	if ipv6 != "" && vars.DPFProvisioningController.DeploymentMode != operatorv1.DeploymentModeZeroTrust {
+		return "", "", fmt.Errorf("flannel IPv6 is only supported in zero-trust mode")
+	}
+	if ipv6 != "" && vars.Networking.ControlPlaneMTU < 1350 {
+		return "", "", fmt.Errorf("flannel IPv6 requires a control plane MTU of at least 1350")
+	}
+	return ipv4, ipv6, nil
 }
 
 func dpuServiceSetHelmChartEdit(helmChart string) StructuredEdit {
@@ -733,18 +840,28 @@ func ParseHelmChartString(repoChartVersion string) (*HelmChartSource, error) {
 	}, nil
 }
 
-func networkEditsForComponent(name operatorv1.ComponentName, networking Networking) []StructuredEdit {
-	edits := map[operatorv1.ComponentName][]StructuredEdit{
-		operatorv1.FlannelName: setFlannelMTUEdit(networking),
-		operatorv1.MultusName:  setMultusMTUEdit(networking),
+// networkEditsForComponent selects the MTU edits for Flannel or Multus.
+func networkEditsForComponent(name operatorv1.ComponentName, vars Variables) []StructuredEdit {
+	switch name {
+	case operatorv1.FlannelName:
+		return setFlannelMTUEdit(vars)
+	case operatorv1.MultusName:
+		return setMultusMTUEdit(vars.Networking)
+	default:
+		return nil
 	}
-	return edits[name]
 }
 
-func setFlannelMTUEdit(networking Networking) []StructuredEdit {
-	mtu := strconv.Itoa(networking.ControlPlaneMTU)
+// setFlannelMTUEdit accounts for IPv6 VXLAN overhead in the chart MTU.
+func setFlannelMTUEdit(vars Variables) []StructuredEdit {
+	mtu := vars.Networking.ControlPlaneMTU
+	if vars.Networking.IPFamilyPolicy == operatorv1.IPFamilyPolicyIPv6 || vars.Networking.IPFamilyPolicy == operatorv1.IPFamilyPolicyDualStack {
+		// Flannel v0.27.2 subtracts 50 bytes for VXLAN regardless of address
+		// family. Account for the additional 20-byte IPv6 outer header here.
+		mtu -= 20
+	}
 	return []StructuredEdit{
-		dpuServiceAddValueEdit(mtu, operatorv1.FlannelName.String(), "flannel", "mtu"),
+		dpuServiceAddValueEdit(strconv.Itoa(mtu), operatorv1.FlannelName.String(), "flannel", "mtu"),
 	}
 }
 

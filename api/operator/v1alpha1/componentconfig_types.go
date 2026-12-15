@@ -960,6 +960,7 @@ type FlannelDaemon struct {
 	ResourceComponentConfig `json:",inline"`
 }
 
+// FlannelConfiguration configures pod networking on the DPU cluster.
 type FlannelConfiguration struct {
 	BaseComponentConfig `json:",inline"`
 	HelmComponentConfig `json:",inline"`
@@ -982,9 +983,23 @@ type FlannelConfiguration struct {
 	// +optional
 	Images *FlannelImages `json:"image,omitempty"`
 
-	// PodCIDR is the pod cidr for flannel.
+	// PodCIDR is the IPv4 DPU pod range. spec.networking.ipFamilyPolicy
+	// requires an explicit range for DualStack and forbids this field for IPv6.
+	// New or changed ranges must be canonical with no host bits.
+	// Unchanged values from older releases remain accepted.
+	// The range must match the control plane and is immutable in DualStack.
+	// +kubebuilder:validation:XValidation:rule="isCIDR(self) && cidr(self).ip().family() == 4 && string(cidr(self).masked()) == self",message="podCIDR must be a canonical IPv4 CIDR with no host bits"
 	// +optional
 	PodCIDR *string `json:"podCIDR,omitempty"`
+
+	// PodCIDRv6 is the IPv6 DPU pod range, required for IPv6 and DualStack.
+	// It must match the control plane and be canonical with no host bits.
+	// Use /48 to /60 with /64 per node; use /52 for maxNodes: 1000.
+	// +kubebuilder:validation:MaxLength=43
+	// +kubebuilder:validation:XValidation:rule="isCIDR(self) && cidr(self).ip().family() == 6 && string(cidr(self).masked()) == self",message="podCIDRv6 must be a canonical IPv6 CIDR with no host bits"
+	// +kubebuilder:validation:XValidation:rule="!isCIDR(self) || (cidr(self).prefixLength() >= 48 && cidr(self).prefixLength() <= 60)",message="podCIDRv6 must be /48 to /60"
+	// +optional
+	PodCIDRv6 *string `json:"podCIDRv6,omitempty"`
 }
 
 type FlannelImages struct {

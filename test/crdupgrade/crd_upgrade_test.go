@@ -61,6 +61,14 @@ var _ = Describe("CRD upgrade from the previous release", Ordered, func() {
 	BeforeAll(func() {
 		By("creating objects with the previous release's CRDs")
 		objects := readObjects(filepath.Join("testdata", "previous-release-objects.yaml"))
+		// The previous schema accepted unmasked and invalid pod ranges. New
+		// validation must not prevent metadata or status writes to those objects.
+		for i, podCIDR := range []string{"10.244.0.1/14", "legacy-invalid-cidr", "10.244.0.0/014"} {
+			legacy := objects[0].DeepCopy()
+			legacy.SetName(fmt.Sprintf("legacy-flannel-%d", i))
+			Expect(unstructured.SetNestedField(legacy.Object, podCIDR, "spec", "flannel", "podCIDR")).To(Succeed())
+			objects = append(objects, legacy)
+		}
 		createNamespaces(objects)
 		for _, obj := range objects {
 			stored = append(stored, createAsStored(obj))
@@ -101,6 +109,26 @@ var _ = Describe("CRD upgrade from the previous release", Ordered, func() {
 			current := read(old)
 			changeStatus(current)
 			Expect(testClient.Status().Update(ctx, current)).To(Succeed(), keyOf(old))
+		}
+	})
+
+	It("preserves unchanged legacy pod ranges but validates replacements", func() {
+		for _, name := range []string{"legacy-flannel-0", "legacy-flannel-2"} {
+			current := &unstructured.Unstructured{}
+			current.SetAPIVersion("operator.dpu.nvidia.com/v1alpha1")
+			current.SetKind("DPFOperatorConfig")
+			Expect(testClient.Get(ctx, client.ObjectKey{Namespace: "zero-trust", Name: name}, current)).To(Succeed())
+			Expect(unstructured.SetNestedField(current.Object, int64(1400), "spec", "networking", "controlPlaneMTU")).To(Succeed())
+			Expect(testClient.Update(ctx, current)).To(Succeed())
+
+			Expect(unstructured.SetNestedField(current.Object, "10.244.0.2/14", "spec", "flannel", "podCIDR")).To(Succeed())
+			Expect(testClient.Update(ctx, current)).To(MatchError(ContainSubstring("canonical IPv4 CIDR")))
+			Expect(unstructured.SetNestedField(current.Object, "10.244.0.0/14", "spec", "flannel", "podCIDR")).To(Succeed())
+			Expect(testClient.Update(ctx, current)).To(Succeed())
+			for _, invalid := range []string{"10.244.0.1/14", "10.244.0.0/014"} {
+				Expect(unstructured.SetNestedField(current.Object, invalid, "spec", "flannel", "podCIDR")).To(Succeed())
+				Expect(testClient.Update(ctx, current)).To(MatchError(ContainSubstring("canonical IPv4 CIDR")))
+			}
 		}
 	})
 })

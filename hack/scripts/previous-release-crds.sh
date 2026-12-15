@@ -38,6 +38,10 @@ rm -rf "$PREVIOUS_RELEASE_CRDS_DIR"
 # test: the MR's target branch, else the pipeline's branch, else main.
 if [ -z "${PREVIOUS_RELEASE_REF:-}" ]; then
 	target="${CI_MERGE_REQUEST_TARGET_BRANCH_NAME:-${CI_COMMIT_BRANCH:-main}}"
+	# Topic branches, including stacked MR targets, use main's release baseline.
+	if [[ "$target" != main && ! "$target" =~ ^release-v[0-9]+\.[0-9]+$ ]]; then
+		target=main
+	fi
 	PREVIOUS_RELEASE_REF="$(resolve_previous_release_branch "$target" "$PREVIOUS_RELEASE_ORIGIN")"
 	: "${PREVIOUS_RELEASE_REF:?no release branch before $target on $PREVIOUS_RELEASE_ORIGIN; set PREVIOUS_RELEASE_REF}"
 fi

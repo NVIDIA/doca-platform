@@ -49,7 +49,7 @@ Q = $(if $(filter 1,$V),,@)
 OUTPUT_SYNC_TARGET := $(if $(filter output-sync,$(.FEATURES)),--output-sync=target)
 
 # ENVTEST_K8S_VERSION refers to the version of kubebuilder assets to be downloaded by envtest binary.
-ENVTEST_K8S_VERSION = 1.32.0
+ENVTEST_K8S_VERSION = $(shell cat "$(PROJECT_DIR)/test/utils/envtest/kubernetes-version")
 
 # Get the current OS and Architecture
 ARCH ?= $(shell go env GOARCH)
@@ -936,6 +936,7 @@ verify-manifests-dpu-networking-all: $(addprefix verify-manifest-dpu-networking-
 
 .PHONY: verify-manifest-dpu-networking-flannel
 verify-manifest-dpu-networking-flannel: helm-package-dpu-networking helm $(ARTIFACTS_RENDERED_MANIFESTS_DIR) binary-dpfdev ## Run manifest verification for the dpu-networking flannel subchart
+	$Q HELM="$(HELM)" go test -tags=flannelchart -count=1 -run '^TestFlannelChartArgs$$' ./internal/operator/inventory
 	$Q $(HELM) template $(CHARTSDIR)/$(DPU_NETWORKING_HELM_CHART_NAME)-$(DPU_NETWORKING_HELM_CHART_VER).tgz \
 	  --set flannel.enabled=true \
 	  --set flannel.flannel.resources.limits.cpu=1m \

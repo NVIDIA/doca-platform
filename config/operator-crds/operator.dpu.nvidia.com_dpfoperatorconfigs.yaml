@@ -533,8 +533,33 @@ spec:
                     - kubeFlannel
                     type: object
                   podCIDR:
-                    description: PodCIDR is the pod cidr for flannel.
+                    description: |-
+                      PodCIDR is the IPv4 DPU pod range. spec.networking.ipFamilyPolicy
+                      requires an explicit range for DualStack and forbids this field for IPv6.
+                      New or changed ranges must be canonical with no host bits.
+                      Unchanged values from older releases remain accepted.
+                      The range must match the control plane and is immutable in DualStack.
                     type: string
+                    x-kubernetes-validations:
+                    - message: podCIDR must be a canonical IPv4 CIDR with no host
+                        bits
+                      rule: isCIDR(self) && cidr(self).ip().family() == 4 && string(cidr(self).masked())
+                        == self
+                  podCIDRv6:
+                    description: |-
+                      PodCIDRv6 is the IPv6 DPU pod range, required for IPv6 and DualStack.
+                      It must match the control plane and be canonical with no host bits.
+                      Use /48 to /60 with /64 per node; use /52 for maxNodes: 1000.
+                    maxLength: 43
+                    type: string
+                    x-kubernetes-validations:
+                    - message: podCIDRv6 must be a canonical IPv6 CIDR with no host
+                        bits
+                      rule: isCIDR(self) && cidr(self).ip().family() == 6 && string(cidr(self).masked())
+                        == self
+                    - message: podCIDRv6 must be /48 to /60
+                      rule: '!isCIDR(self) || (cidr(self).prefixLength() >= 48 &&
+                        cidr(self).prefixLength() <= 60)'
                 type: object
               imagePullSecrets:
                 description: |-
@@ -3462,6 +3487,32 @@ spec:
             - provisioningController
             type: object
             x-kubernetes-validations:
+            - message: IPv6 and DualStack require flannel.podCIDRv6
+              rule: '(has(self.networking) && has(self.networking.ipFamilyPolicy)
+                ? self.networking.ipFamilyPolicy : ''IPv4'') == ''IPv4'' || (has(self.flannel)
+                && has(self.flannel.podCIDRv6))'
+            - message: DualStack requires flannel.podCIDR
+              rule: '(has(self.networking) && has(self.networking.ipFamilyPolicy)
+                ? self.networking.ipFamilyPolicy : ''IPv4'') != ''DualStack'' || (has(self.flannel)
+                && has(self.flannel.podCIDR))'
+            - message: flannel.podCIDR is only allowed for IPv4 and DualStack
+              rule: '!has(self.flannel) || !has(self.flannel.podCIDR) || (has(self.networking)
+                && has(self.networking.ipFamilyPolicy) ? self.networking.ipFamilyPolicy
+                : ''IPv4'') != ''IPv6'''
+            - message: flannel.podCIDRv6 is only allowed for IPv6 and DualStack
+              rule: '!has(self.flannel) || !has(self.flannel.podCIDRv6) || (has(self.networking)
+                && has(self.networking.ipFamilyPolicy) ? self.networking.ipFamilyPolicy
+                : ''IPv4'') != ''IPv4'''
+            - message: podCIDR is immutable in DualStack
+              rule: '(has(self.networking) && has(self.networking.ipFamilyPolicy)
+                ? self.networking.ipFamilyPolicy : ''IPv4'') != ''DualStack'' || !has(oldSelf.flannel)
+                || !has(oldSelf.flannel.podCIDR) || (has(self.flannel) && has(self.flannel.podCIDR)
+                && self.flannel.podCIDR == oldSelf.flannel.podCIDR)'
+            - message: controlPlaneMTU must be at least 1350 for flannel IPv6 to provide
+                the minimum IPv6 pod MTU of 1280
+              rule: '(has(self.networking) && has(self.networking.ipFamilyPolicy)
+                ? self.networking.ipFamilyPolicy : ''IPv4'') == ''IPv4'' || self.networking.controlPlaneMTU
+                >= 1350'
             - message: deploymentMode zero-trust requires provisioningController.installInterface.installViaRedfish
               rule: '!has(self.deploymentMode) || self.deploymentMode != ''zero-trust''
                 || (has(self.provisioningController.installInterface) && has(self.provisioningController.installInterface.installViaRedfish))'

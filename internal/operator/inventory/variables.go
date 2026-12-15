@@ -168,6 +168,7 @@ type Variables struct {
 	DisableDPUReadyTaints                  bool
 	DisableHostNetworkReadyNoExecuteTaints bool
 	FlannelPodCIDR                         string
+	FlannelPodCIDRv6                       string
 	DPUClusters                            []*dpucluster.Config
 	DPFProvisioningController              DPFProvisioningVariables
 	SFCController                          SFCControllerVariables
@@ -255,6 +256,7 @@ type SFCControllerVariables struct {
 type Networking struct {
 	ControlPlaneMTU int
 	HighSpeedMTU    int
+	IPFamilyPolicy  operatorv1.IPFamilyPolicy
 }
 
 // CoreDNSVariables contains values passed to the CoreDNS chart.
@@ -463,8 +465,14 @@ func setBasicConfig(variables Variables, config *operatorv1.DPFOperatorConfig) V
 
 // setNetworkingConfig sets the networking configuration values
 func setNetworkingConfig(variables Variables, config *operatorv1.DPFOperatorConfig) Variables {
+	variables.Networking.IPFamilyPolicy = config.Spec.Networking.GetIPFamilyPolicy()
 	if config.Spec.Networking == nil {
 		return variables
+	}
+	if variables.Networking.IPFamilyPolicy == operatorv1.IPFamilyPolicyIPv6 || variables.Networking.IPFamilyPolicy == operatorv1.IPFamilyPolicyDualStack {
+		// Single-stack IPv4 retains its legacy default; other modes require
+		// explicit pod ranges in their fixed-family fields.
+		variables.FlannelPodCIDR = ""
 	}
 
 	if config.Spec.Networking.ControlPlaneMTU != nil {
@@ -555,8 +563,9 @@ func disableTracingFromConfig(config *operatorv1.DPFOperatorConfig) map[operator
 
 // setAdditionalConfigs sets additional configuration values
 func setAdditionalConfigs(variables Variables, config *operatorv1.DPFOperatorConfig) Variables {
-	if config.Spec.Flannel != nil && config.Spec.Flannel.PodCIDR != nil {
-		variables.FlannelPodCIDR = *config.Spec.Flannel.PodCIDR
+	if config.Spec.Flannel != nil {
+		variables.FlannelPodCIDR = ptr.Deref(config.Spec.Flannel.PodCIDR, variables.FlannelPodCIDR)
+		variables.FlannelPodCIDRv6 = ptr.Deref(config.Spec.Flannel.PodCIDRv6, variables.FlannelPodCIDRv6)
 	}
 	if config.Spec.SFCController != nil {
 		if config.Spec.SFCController.SecureFlowDeletionTimeout != nil {

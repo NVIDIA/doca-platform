@@ -686,7 +686,7 @@ _Appears in:_
 
 
 
-
+FlannelConfiguration configures pod networking on the DPU cluster.
 
 
 
@@ -700,7 +700,8 @@ _Appears in:_
 | `cni` _[FlannelCNI](#flannelcni)_ | CNI is the configuration for the Flannel CNI component.<br />It contains the image for the CNI init container.<br />Note: The resources for the CNI container are not configurable. |  | Optional: \{\} <br /> |
 | `daemon` _[FlannelDaemon](#flanneldaemon)_ | Daemon is the configuration for the Flannel Daemon component. It contains<br />the image for the Flannel Daemon container and its resource requirements. |  | Optional: \{\} <br /> |
 | `image` _[FlannelImages](#flannelimages)_ | Images overrides the container images used by flannel<br />Deprecated: This field is deprecated and will be removed with v31.0.0.<br />Use the new fields `cni` and `daemon` instead. |  | Optional: \{\} <br /> |
-| `podCIDR` _string_ | PodCIDR is the pod cidr for flannel. |  | Optional: \{\} <br /> |
+| `podCIDR` _string_ | PodCIDR is the IPv4 DPU pod range. spec.networking.ipFamilyPolicy<br />requires an explicit range for DualStack and forbids this field for IPv6.<br />New or changed ranges must be canonical with no host bits.<br />Unchanged values from older releases remain accepted.<br />The range must match the control plane and is immutable in DualStack. |  | Optional: \{\} <br /> |
+| `podCIDRv6` _string_ | PodCIDRv6 is the IPv6 DPU pod range, required for IPv6 and DualStack.<br />It must match the control plane and be canonical with no host bits.<br />Use /48 to /60 with /64 per node; use /52 for maxNodes: 1000. |  | MaxLength: 43 <br />Optional: \{\} <br /> |
 
 
 #### FlannelDaemon

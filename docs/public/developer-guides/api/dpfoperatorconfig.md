@@ -302,7 +302,10 @@ spec:
 
 #### Flannel Configuration Options
 
-* `spec.flannel.podCIDR`: CIDR range for pod networking when using Flannel CNI.
+* `spec.flannel.podCIDR`: IPv4 pod range. New or changed ranges must use canonical CIDR
+  notation with no host bits. Unchanged legacy values remain accepted during software upgrades.
+
+`spec.flannel.podCIDRv6` is reserved for IPv6 and dual-stack support; those modes are not enabled yet.
 
 ```yaml
 spec:

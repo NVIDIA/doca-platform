@@ -171,12 +171,53 @@ func Test_fromDPUService_GenerateManifests(t *testing.T) {
 	valuesDataWithOtelVariables, err := json.Marshal(valuesWithOtelVariables)
 	g.Expect(err).NotTo(HaveOccurred())
 
+	flannelDualStackVariables := newDefaultVariables(defaults)
+	flannelDualStackVariables.FlannelPodCIDR = "10.244.0.0/16"
+	flannelDualStackVariables.FlannelPodCIDRv6 = "fd00:1234::/52"
+	flannelDualStackVariables.Networking.IPFamilyPolicy = operatorv1.IPFamilyPolicyDualStack
+	flannelDualStackVariables.Networking.ControlPlaneMTU = 1500
+	flannelDualStackVariables.DPFProvisioningController.DeploymentMode = operatorv1.DeploymentModeZeroTrust
+	flannelIPv6Variables := flannelDualStackVariables
+	flannelIPv6Variables.FlannelPodCIDR = ""
+	flannelIPv6Variables.Networking.IPFamilyPolicy = operatorv1.IPFamilyPolicyIPv6
+	flannelFamilyInput := &dpuservicev1.DPUService{
+		TypeMeta: metav1.TypeMeta{Kind: "DPUService"},
+		ObjectMeta: metav1.ObjectMeta{
+			Name: operatorv1.FlannelName.String(),
+		},
+		Spec: dpuservicev1.DPUServiceSpec{
+			HelmChart: dpuservicev1.HelmChart{
+				Values: &runtime.RawExtension{Raw: initialValuesData},
+			},
+		},
+	}
+	flannelDualStackValues := map[string]interface{}{
+		"enabled":   true,
+		"podCidr":   "10.244.0.0/16",
+		"podCidrv6": "fd00:1234::/52",
+		"flannel": map[string]interface{}{
+			"mtu":                       "1480",
+			"cniBinDir":                 "/opt/cni/bin",
+			"cniConfDir":                "/etc/cni/net.d/",
+			"skipCNIConfigInstallation": true,
+			"args":                      []interface{}{"--ip-masq", "--kube-subnet-mgr", "--iface=oob_net0"},
+		},
+	}
+	flannelIPv6Values := runtime.DeepCopyJSONValue(flannelDualStackValues).(map[string]interface{})
+	flannelIPv6Values["podCidr"] = ""
+
+	flannelLegacyVariables := flannelPodCIDRVariables
+	flannelLegacyVariables.FlannelPodCIDR = "10.244.0.0/014"
+	flannelLegacyValues := runtime.DeepCopyJSONValue(valuesWithFlannelPodCIDRVariables.Object["flannel"]).(map[string]interface{})
+	flannelLegacyValues["podCidr"] = flannelLegacyVariables.FlannelPodCIDR
+
 	tests := []struct {
-		name    string
-		in      *dpuservicev1.DPUService
-		vars    Variables
-		want    *dpuservicev1.DPUService
-		wantErr bool
+		name              string
+		in                *dpuservicev1.DPUService
+		vars              Variables
+		want              *dpuservicev1.DPUService
+		wantErr           bool
+		wantFlannelValues map[string]interface{}
 	}{
 		{
 			name: "Preserve values from the template",
@@ -409,6 +450,24 @@ func Test_fromDPUService_GenerateManifests(t *testing.T) {
 			wantErr: false,
 		},
 		{
+			name:              "Preserve legacy IPv4 prefix spelling in flannel DPUService",
+			in:                flannelFamilyInput,
+			vars:              flannelLegacyVariables,
+			wantFlannelValues: flannelLegacyValues,
+		},
+		{
+			name:              "Render IPv6-only flannel DPUService",
+			in:                flannelFamilyInput,
+			vars:              flannelIPv6Variables,
+			wantFlannelValues: flannelIPv6Values,
+		},
+		{
+			name:              "Render dual-stack flannel DPUService",
+			in:                flannelFamilyInput,
+			vars:              flannelDualStackVariables,
+			wantFlannelValues: flannelDualStackValues,
+		},
+		{
 			name: "cni installer sets cniBinDir",
 			in: &dpuservicev1.DPUService{
 				TypeMeta: metav1.TypeMeta{Kind: "DPUService"},
@@ -589,6 +648,7 @@ func Test_fromDPUService_GenerateManifests(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
 			un, err := runtime.DefaultUnstructuredConverter.ToUnstructured(tt.in)
 			g.Expect(err).ToNot(HaveOccurred())
 
@@ -607,16 +667,22 @@ func Test_fromDPUService_GenerateManifests(t *testing.T) {
 			}
 
 			// If a DPUService shouldn't be generated expect the list of objects to be empty.
-			if tt.want == nil {
+			if tt.want == nil && tt.wantFlannelValues == nil {
 				g.Expect(got).To(BeEmpty())
 				return
 			}
+			g.Expect(got).To(HaveLen(1))
 			// convert to concrete type so we can compare to tt.want
 			gotUnstructured, ok := got[0].(*unstructured.Unstructured)
 			g.Expect(ok).To(BeTrue())
 			gott := &dpuservicev1.DPUService{}
 			err = runtime.DefaultUnstructuredConverter.FromUnstructured(gotUnstructured.UnstructuredContent(), gott)
 			g.Expect(err).ToNot(HaveOccurred())
+
+			if tt.wantFlannelValues != nil {
+				g.Expect(flannelChartValues(t, gott)).To(HaveKeyWithValue("flannel", tt.wantFlannelValues))
+				return
+			}
 
 			g.Expect(gott).To(BeComparableTo(tt.want, cmpopts.IgnoreMapEntries(func(k, _ string) bool {
 				return k == applysetPartOfLabel
@@ -992,4 +1058,272 @@ func Test_sfcControllerEditsTracingValues(t *testing.T) {
 			"recordUnchangedReconciles": true, "samplingPercent": int32(25), "rolloutTimeout": "30m0s",
 		}))
 	})
+}
+
+// TestFlannelPodCIDRs checks family-specific ranges and validation errors.
+func TestFlannelPodCIDRs(t *testing.T) {
+	tests := []struct {
+		name      string
+		policy    operatorv1.IPFamilyPolicy
+		podCIDR   *string
+		podCIDRv6 *string
+		mode      operatorv1.DeploymentMode
+		mtu       int
+		wantV4    string
+		wantV6    string
+		wantErr   string
+	}{
+		{
+			name:   "default IPv4",
+			wantV4: DefaultFlannelPodCIDR,
+		},
+		{
+			name:   "explicit IPv4 policy",
+			policy: operatorv1.IPFamilyPolicyIPv4,
+			wantV4: DefaultFlannelPodCIDR,
+		},
+		{
+			name:    "custom IPv4",
+			podCIDR: ptr.To("10.244.0.0/16"),
+			mtu:     1400,
+			wantV4:  "10.244.0.0/16",
+		},
+		{
+			name:    "legacy IPv4 host bits are preserved",
+			podCIDR: ptr.To("10.244.0.1/16"),
+			wantV4:  "10.244.0.1/16",
+		},
+		{
+			name:    "legacy IPv4 prefix spelling is preserved",
+			podCIDR: ptr.To("10.244.0.0/014"),
+			wantV4:  "10.244.0.0/014",
+		},
+		{
+			name:      "dual stack",
+			policy:    operatorv1.IPFamilyPolicyDualStack,
+			podCIDR:   ptr.To("10.244.0.0/16"),
+			podCIDRv6: ptr.To("fd00:1234::/52"),
+			wantV4:    "10.244.0.0/16",
+			wantV6:    "fd00:1234::/52",
+		},
+		{
+			name:      "IPv6 only",
+			policy:    operatorv1.IPFamilyPolicyIPv6,
+			podCIDRv6: ptr.To("fd00:1234::/52"),
+			mtu:       1350,
+			wantV6:    "fd00:1234::/52",
+		},
+		{
+			name:    "IPv6 requires podCIDRv6",
+			policy:  operatorv1.IPFamilyPolicyIPv6,
+			wantErr: "podCIDRv6 is required",
+		},
+		{
+			name:    "dual stack requires podCIDRv6",
+			policy:  operatorv1.IPFamilyPolicyDualStack,
+			podCIDR: ptr.To("10.244.0.0/16"),
+			wantErr: "podCIDRv6 is required",
+		},
+		{
+			name:      "dual stack requires podCIDR",
+			policy:    operatorv1.IPFamilyPolicyDualStack,
+			podCIDRv6: ptr.To("fd00:1234::/52"),
+			wantErr:   "podCIDR is required",
+		},
+		{
+			name:    "empty IPv4 range",
+			podCIDR: ptr.To(""),
+			wantErr: "podCIDR is required",
+		},
+		{
+			name:    "invalid IPv4 range",
+			podCIDR: ptr.To("invalid"),
+			wantErr: "invalid flannel pod CIDR",
+		},
+		{
+			name:    "IPv6 in podCIDR",
+			podCIDR: ptr.To("fd00::/52"),
+			wantErr: "invalid flannel pod CIDR",
+		},
+		{
+			name:    "mapped IPv4 in podCIDR",
+			podCIDR: ptr.To("::ffff:10.244.0.0/112"),
+			wantErr: "invalid flannel pod CIDR",
+		},
+		{
+			name:      "IPv4 in podCIDRv6",
+			policy:    operatorv1.IPFamilyPolicyIPv6,
+			podCIDRv6: ptr.To("10.244.0.0/16"),
+			wantErr:   "invalid flannel pod CIDR",
+		},
+		{
+			name:      "swapped dual-stack fields",
+			policy:    operatorv1.IPFamilyPolicyDualStack,
+			podCIDR:   ptr.To("fd00:1234::/52"),
+			podCIDRv6: ptr.To("10.244.0.0/16"),
+			wantErr:   "invalid flannel pod CIDR",
+		},
+		{
+			name:      "IPv4 forbids podCIDRv6",
+			podCIDRv6: ptr.To("fd00::/52"),
+			wantErr:   "podCIDRv6 is only allowed",
+		},
+		{
+			name:      "IPv6 forbids podCIDR",
+			policy:    operatorv1.IPFamilyPolicyIPv6,
+			podCIDR:   ptr.To("10.244.0.0/16"),
+			podCIDRv6: ptr.To("fd00::/52"),
+			wantErr:   "podCIDR is only allowed",
+		},
+		{
+			name:      "IPv6 host bits",
+			policy:    operatorv1.IPFamilyPolicyIPv6,
+			podCIDRv6: ptr.To("fd00::1/52"),
+			wantErr:   "podCIDRv6 must be canonical",
+		},
+		{
+			name:      "IPv6 noncanonical",
+			policy:    operatorv1.IPFamilyPolicyIPv6,
+			podCIDRv6: ptr.To("FD00::/52"),
+			wantErr:   "podCIDRv6 must be canonical",
+		},
+		{
+			name:      "IPv6 prefix too small",
+			policy:    operatorv1.IPFamilyPolicyIPv6,
+			podCIDRv6: ptr.To("fd00::/64"),
+			wantErr:   "podCIDRv6 must be /48 to /60",
+		},
+		{
+			name:      "IPv6 prefix too large",
+			policy:    operatorv1.IPFamilyPolicyIPv6,
+			podCIDRv6: ptr.To("fd00::/47"),
+			wantErr:   "podCIDRv6 must be /48 to /60",
+		},
+		{
+			name:      "IPv6 host trusted",
+			policy:    operatorv1.IPFamilyPolicyIPv6,
+			podCIDRv6: ptr.To("fd00::/52"),
+			mode:      operatorv1.DeploymentModeHostTrusted,
+			wantErr:   "IPv6 is only supported in zero-trust mode",
+		},
+		{
+			name:      "IPv6 MTU too small",
+			policy:    operatorv1.IPFamilyPolicyIPv6,
+			podCIDRv6: ptr.To("fd00::/52"),
+			mtu:       1349,
+			wantErr:   "control plane MTU of at least 1350",
+		},
+		{
+			name:      "invalid IPv6 range",
+			policy:    operatorv1.IPFamilyPolicyIPv6,
+			podCIDRv6: ptr.To("invalid"),
+			wantErr:   "invalid flannel pod CIDR",
+		},
+		{
+			name:      "mapped IPv4 in podCIDRv6",
+			policy:    operatorv1.IPFamilyPolicyIPv6,
+			podCIDRv6: ptr.To("::ffff:10.244.0.0/112"),
+			wantErr:   "invalid flannel pod CIDR",
+		},
+		{
+			name:    "unsupported policy",
+			policy:  "other",
+			wantErr: "unsupported flannel IP family policy",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			defaults := &release.Defaults{}
+			g.Expect(defaults.Parse()).To(Succeed())
+			var flannel *operatorv1.FlannelConfiguration
+			if tt.podCIDR != nil || tt.podCIDRv6 != nil {
+				flannel = &operatorv1.FlannelConfiguration{
+					PodCIDR:   tt.podCIDR,
+					PodCIDRv6: tt.podCIDRv6,
+				}
+			}
+			mtu, mode := tt.mtu, tt.mode
+			if mtu == 0 {
+				mtu = 1500
+			}
+			if mode == "" {
+				mode = operatorv1.DeploymentModeZeroTrust
+			}
+			config := &operatorv1.DPFOperatorConfig{
+				Spec: operatorv1.DPFOperatorConfigSpec{
+					ProvisioningController: &operatorv1.ProvisioningControllerConfiguration{},
+					DeploymentMode:         mode,
+					Flannel:                flannel,
+					Networking: &operatorv1.Networking{
+						ControlPlaneMTU: ptr.To(mtu),
+						IPFamilyPolicy:  tt.policy,
+					},
+				},
+			}
+			vars := VariablesFromDPFOperatorConfig(defaults, config, nil)
+			v4, v6, err := flannelPodCIDRs(vars)
+			if tt.wantErr != "" {
+				g.Expect(err).To(MatchError(ContainSubstring(tt.wantErr)))
+				return
+			}
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(v4).To(Equal(tt.wantV4))
+			g.Expect(v6).To(Equal(tt.wantV6))
+		})
+	}
+}
+
+// TestFlannelOOBArgs preserves unrelated flags and replaces conflicting selectors.
+func TestFlannelOOBArgs(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{
+			name: "chart defaults",
+			want: []string{"--ip-masq", "--kube-subnet-mgr", "--iface=oob_net0"},
+		},
+		{
+			name: "preserve custom flags",
+			args: []string{"--kube-subnet-mgr", "--v=2", "--iface=eth0"},
+			want: []string{"--kube-subnet-mgr", "--v=2", "--iface=oob_net0"},
+		},
+		{
+			name: "replace separate selector values",
+			args: []string{"--iface", "eth0", "--iface-regex=eth.*", "--iface-can-reach", "192.0.2.1", "--ip-masq"},
+			want: []string{"--ip-masq", "--iface=oob_net0"},
+		},
+		{
+			name: "idempotent selector",
+			args: []string{"--kube-subnet-mgr", "--iface=oob_net0"},
+			want: []string{"--kube-subnet-mgr", "--iface=oob_net0"},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			service := &dpuservicev1.DPUService{}
+			if tt.args != nil {
+				g.Expect(dpuServiceAddValueEdit(tt.args, "flannel", "flannel", "args")(service)).To(Succeed())
+			}
+			g.Expect(flannelOOBArgsEdit()(service)).To(Succeed())
+			g.Expect(flannelOOBArgsEdit()(service)).To(Succeed())
+			values := flannelChartValues(t, service)
+			args, _, err := unstructured.NestedStringSlice(values, "flannel", "flannel", "args")
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(args).To(Equal(tt.want))
+		})
+	}
+}
+
+// flannelChartValues decodes serialized Helm values as Kubernetes unstructured data.
+func flannelChartValues(t *testing.T, service *dpuservicev1.DPUService) map[string]interface{} {
+	t.Helper()
+	g := NewWithT(t)
+	data, err := json.Marshal(service.Spec.HelmChart.Values)
+	g.Expect(err).NotTo(HaveOccurred())
+	values := map[string]interface{}{}
+	g.Expect(json.Unmarshal(data, &values)).To(Succeed())
+	return values
 }
