@@ -277,42 +277,6 @@ func (t *systemTestInput) applySDNConfig(conf config) {
 	t.dpuServiceHBN = dpuServiceHBN
 }
 
-// applyHBNTemplateOverrides points an HBN DPUServiceTemplate at the HBN chart and image the CI run
-// selected (HBN_CHART_REPO, HBN_CHART_VERSION, HBN_IMAGE_URL), the same overrides the HBN DPUService
-// gets. Without it, templates loaded from test objects deploy the HBN version hardcoded there.
-func applyHBNTemplateOverrides(tmpl *dpuservicev1.DPUServiceTemplate) {
-	if repoURL, found := os.LookupEnv("HBN_CHART_REPO"); found {
-		tmpl.Spec.HelmChart.Source.RepoURL = repoURL
-	}
-	if chartVersion, found := os.LookupEnv("HBN_CHART_VERSION"); found {
-		tmpl.Spec.HelmChart.Source.Version = chartVersion
-	}
-	if hbnImageURL == "" && ngcAPIKey == "" {
-		return
-	}
-
-	values := map[string]any{}
-	if tmpl.Spec.HelmChart.Values != nil && len(tmpl.Spec.HelmChart.Values.Raw) > 0 {
-		Expect(json.Unmarshal(tmpl.Spec.HelmChart.Values.Raw, &values)).To(Succeed())
-	}
-	if hbnImageURL != "" {
-		repository, tag, _ := strings.Cut(hbnImageURL, ":")
-		image, _ := values["image"].(map[string]any)
-		if image == nil {
-			image = map[string]any{}
-		}
-		image["repository"] = repository
-		image["tag"] = tag
-		values["image"] = image
-	}
-	// The CI image may come from a registry that needs the NGC pull secret, as for the HBN DPUService.
-	if ngcAPIKey != "" {
-		pullSecrets, _ := values["imagePullSecrets"].([]any)
-		values["imagePullSecrets"] = append(pullSecrets, map[string]any{"name": ngcPullSecretName})
-	}
-	tmpl.Spec.HelmChart.Values = rawExtension(values)
-}
-
 // setNestedField sets a nested string field on an unstructured object,
 // failing the test on error.
 func setNestedField(obj *unstructured.Unstructured, value string, fields ...string) {
@@ -385,7 +349,12 @@ func (t *systemTestInput) applyConfig(conf config) {
 
 	t.dpuServiceTemplateHBN = optionalObjectFromFile[dpuservicev1.DPUServiceTemplate](conf.DPUServiceTemplateHBNPath)
 	if t.dpuServiceTemplateHBN != nil {
-		applyHBNTemplateOverrides(t.dpuServiceTemplateHBN)
+		if repoURL, found := os.LookupEnv("HBN_CHART_REPO"); found {
+			t.dpuServiceTemplateHBN.Spec.HelmChart.Source.RepoURL = repoURL
+		}
+		if chartVersion, found := os.LookupEnv("HBN_CHART_VERSION"); found {
+			t.dpuServiceTemplateHBN.Spec.HelmChart.Source.Version = chartVersion
+		}
 	}
 
 	t.dpuServiceConfigurationOVN = optionalObjectFromFile[dpuservicev1.DPUServiceConfiguration](conf.DPUServiceConfigurationOVNPath)

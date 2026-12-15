@@ -44,7 +44,7 @@ func Test_ProcessTestConfig(t *testing.T) {
 	g.Expect(config).ToNot(BeNil())
 
 	params := map[string]any{
-		"enabled_bgp": "enabled",
+		"enabled_bgp": "on",
 	}
 
 	// process the configuration
@@ -52,7 +52,7 @@ func Test_ProcessTestConfig(t *testing.T) {
 	g.Expect(err).ToNot(HaveOccurred())
 	g.Expect(rendered).ToNot(BeNil())
 	g.Expect(rendered).To(Equal(&runtime.RawExtension{
-		Raw: []byte("{\"configuration\":{\"startupYAMLJ2\":\"- set:\\n    interface:\\n      pf2dpu2_if:\\n        ipv4:\\n          address:\\n            {{ ipaddresses.ip_pf2dpu2.cidr }}: {}\\n        type: swp\\n        link:\\n          mtu: 9000\\n    router:\\n      bgp:\\n        autonomous-system: {{ config.bgp_autonomous_system }}\\n        state: enabled\\n\"}}"),
+		Raw: []byte("{\"configuration\":{\"startupYAMLJ2\":\"- set:\\n    interface:\\n      pf2dpu2_if:\\n        ip:\\n          address:\\n            {{ ipaddresses.ip_pf2dpu2.cidr }}: {}\\n        type: swp\\n        link:\\n          mtu: 9000\\n    router:\\n      bgp:\\n        autonomous-system: {{ config.bgp_autonomous_system }}\\n        enable: on\\n\"}}"),
 	}))
 }
 

@@ -32,13 +32,13 @@ spec:
                 model: BLUEFIELD
                 nvue-api-version: nvue_v1
                 rev-id: 1.0
-                version: HBN 4.0.0
+                version: HBN 2.4.0
             - set:
                 evpn:
-                  state: enabled
+                  enable: on
                 nve:
                  vxlan:
-                  state: enabled
+                  enable: on
                   source:
                     address: {{ ipaddresses.ip_lo.ip }}
                 bridge:
@@ -50,7 +50,7 @@ spec:
                             '10': {}
                 interface:
                   lo:
-                    ipv4:
+                    ip:
                       address:
                         {{ ipaddresses.ip_lo.ip }}/32: {}
                     type: loopback
@@ -59,7 +59,7 @@ spec:
                     link:
                       mtu: 9000
                   pf2dpu2_if:
-                    ipv4:
+                    ip:
                       address:
                         {{ ipaddresses.ip_pf2dpu2.cidr }}: {}
                     type: swp
@@ -76,7 +76,7 @@ spec:
                 router:
                   bgp:
                     autonomous-system: {{ config.bgp_autonomous_system }}
-                    state: enabled
+                    enable: on
                     graceful-restart:
                      mode: full
                     router-id: {{ ipaddresses.ip_lo.ip }}
@@ -86,18 +86,18 @@ spec:
                       bgp:
                         address-family:
                           ipv4-unicast:
-                            state: enabled
+                            enable: on
                             redistribute:
                               connected:
-                                state: enabled
+                                enable: on
                           ipv6-unicast:
-                            state: enabled
+                            enable: on
                             redistribute:
                               connected:
-                                state: enabled
+                                enable: on
                           l2vpn-evpn:
-                            state: enabled
-                        state: enabled
+                            enable: on
+                        enable: on
                         neighbor:
                           p0_if:
                             peer-group: {{ config.bgp_peer_group }}
@@ -107,16 +107,16 @@ spec:
                             type: unnumbered
                         path-selection:
                           multipath:
-                            aspath-ignore: enabled
+                            aspath-ignore: on
                         peer-group:
                           {{ config.bgp_peer_group }}:
                             address-family:
                               ipv4-unicast:
-                                state: enabled
+                                enable: on
                               ipv6-unicast:
-                                state: enabled
+                                enable: on
                               l2vpn-evpn:
-                                state: enabled
+                                enable: on
                             remote-as: external
   interfaces:
     ## NOTE: Interfaces inside the HBN pod must have the `_if` suffix due to a naming convention in HBN.

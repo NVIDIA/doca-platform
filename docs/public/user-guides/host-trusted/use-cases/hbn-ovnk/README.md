@@ -869,13 +869,6 @@ spec:
 ```
 </details>
 
-> [!NOTE]
-> The HBN startup configuration below uses the NVUE configuration model of DOCA HBN 4.0.0, so its header
-> declares `version: HBN 4.0.0`. HBN 4.0.0 renamed several NVUE keys. For example, `enable: on` is now
-> `state: enabled`, other `on`/`off` values are now `enabled`/`disabled`, and interface addresses moved from
-> `ip` to `ipv4` and `ipv6`. Update startup configurations written for earlier HBN versions to the new keys
-> before using them with this release.
-
 <details markdown="1"><summary><b>HBN DPUServiceConfig and DPUServiceTemplate to deploy HBN workloads to the DPUs</b></summary>
 
 [embedmd]:#(manifests/05-dpudeployment-installation/dpuserviceconfig_hbn.yaml)
@@ -914,11 +907,11 @@ spec:
                 model: BLUEFIELD
                 nvue-api-version: nvue_v1
                 rev-id: 1.0
-                version: HBN 4.0.0
+                version: HBN 2.4.0
             - set:
                 interface:
                   lo:
-                    ipv4:
+                    ip:
                       address:
                         {{ ipaddresses.ip_lo.ip }}/32: {}
                     type: loopback
@@ -927,7 +920,7 @@ spec:
                     link:
                       mtu: 9000
                   pf2dpu2_if:
-                    ipv4:
+                    ip:
                       address:
                         {{ ipaddresses.ip_pf2dpu2.cidr }}: {}
                     type: swp
@@ -936,7 +929,7 @@ spec:
                 router:
                   bgp:
                     autonomous-system: {{ config.bgp_autonomous_system }}
-                    state: enabled
+                    enable: on
                     graceful-restart:
                       mode: full
                     router-id: {{ ipaddresses.ip_lo.ip }}
@@ -946,16 +939,16 @@ spec:
                       bgp:
                         address-family:
                           ipv4-unicast:
-                            state: enabled
+                            enable: on
                             redistribute:
                               connected:
-                                state: enabled
+                                enable: on
                           ipv6-unicast:
-                            state: enabled
+                            enable: on
                             redistribute:
                               connected:
-                                state: enabled
-                        state: enabled
+                                enable: on
+                        enable: on
                         neighbor:
                           p0_if:
                             peer-group: {{ config.bgp_peer_group }}
@@ -965,7 +958,7 @@ spec:
                             type: unnumbered
                         path-selection:
                           multipath:
-                            aspath-ignore: enabled
+                            aspath-ignore: on
                         peer-group:
                           {{ config.bgp_peer_group }}:
                             remote-as: external
@@ -998,7 +991,7 @@ spec:
     values:
       image:
         repository: $HBN_NGC_IMAGE_URL
-        tag: 4.0.0-doca4.0.0
+        tag: 3.6.0-doca3.6.0
       resources:
         memory: 6Gi
         nvidia.com/bf_sf: 3

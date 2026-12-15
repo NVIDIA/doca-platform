@@ -37,14 +37,14 @@ spec:
                 model: bluefield
                 nvue-api-version: nvue_v1
                 rev-id: 1.0
-                version: HBN 4.0.0
+                version: HBN 2.4.0
             - set:
                 evpn:
-                  state: enabled
+                  enable: on
                   route-advertise: {}
                 interface:
                   lo:
-                    ipv4:
+                    ip:
                       address:
                         {{ ipaddresses.ip_lo.ip }}/32: {}
                     type: loopback
@@ -53,24 +53,24 @@ spec:
                     link:
                       mtu: 9000
                   pf0hpfh:
-                    ipv4:
+                    ip:
                       address:
                         {{ ipaddresses.ip_pf0hpf.cidr }}: {}
-                    vrf: {{ config.vrf1 }}
+                      vrf: {{ config.vrf1 }}
                   pf1hpfh:
-                    ipv4:
+                    ip:
                       address:
                         {{ ipaddresses.ip_pf1hpf.cidr }}: {}
-                    vrf: {{ config.vrf2 }}
+                      vrf: {{ config.vrf2 }}
                 nve:
                   vxlan:
-                    arp-nd-suppress: enabled
-                    state: enabled
+                    arp-nd-suppress: on
+                    enable: on
                     source:
                       address: {{ ipaddresses.ip_lo.ip }}
                 router:
                   bgp:
-                    state: enabled
+                    enable: on
                     graceful-restart:
                       mode: full
                 vrf:
@@ -79,79 +79,79 @@ spec:
                       bgp:
                         address-family:
                           ipv4-unicast:
-                            state: enabled
+                            enable: on
                             redistribute:
                               connected:
-                                state: enabled
+                                enable: on
                             multipaths:
                               ebgp: 16
                           l2vpn-evpn:
-                            state: enabled
+                            enable: on
                         autonomous-system: {{ config.bgp_autonomous_system }}
-                        state: enabled
+                        enable: on
                         neighbor:
                           p0h:
                             peer-group: {{ config.bgp_peer_group }}
                             type: unnumbered
                             address-family:
                               l2vpn-evpn:
-                                state: enabled
+                                enable: on
                                 add-path-tx: off
                           p1h:
                             peer-group: {{ config.bgp_peer_group }}
                             type: unnumbered
                             address-family:
                               l2vpn-evpn:
-                                state: enabled
+                                enable: on
                                 add-path-tx: off
                         path-selection:
                           multipath:
-                            aspath-ignore: enabled
+                            aspath-ignore: on
                         peer-group:
                           {{ config.bgp_peer_group }}:
                             address-family:
                               ipv4-unicast:
-                                state: enabled
+                                enable: on
                               l2vpn-evpn:
-                                state: enabled
+                                enable: on
                             remote-as: external
                         router-id: {{ ipaddresses.ip_lo.ip }}
                   {{ config.vrf1 }}:
                     evpn:
-                      state: enabled
+                      enable: on
                       vni:
                         {{ config.l3vni1 }}: {}
                     router:
                       bgp:
                         address-family:
                           ipv4-unicast:
-                            state: enabled
+                            enable: on
                             redistribute:
                               connected:
-                                state: enabled
+                                enable: on
                             route-export:
                               to-evpn:
-                                state: enabled
+                                enable: on
                         autonomous-system: {{ config.bgp_autonomous_system }}
-                        state: enabled
+                        enable: on
                   {{ config.vrf2 }}:
                     evpn:
-                      state: enabled
+                      enable: on
                       vni:
                         {{ config.l3vni2 }}: {}
                     router:
                       bgp:
                         address-family:
                           ipv4-unicast:
-                            state: enabled
+                            enable: on
                             redistribute:
                               connected:
-                                state: enabled
+                                enable: on
                             route-export:
                               to-evpn:
-                                state: enabled
+                                enable: on
                         autonomous-system: {{ config.bgp_autonomous_system }}
-                        state: enabled
+                        enable: on
 
   interfaces:
   - name: p0h

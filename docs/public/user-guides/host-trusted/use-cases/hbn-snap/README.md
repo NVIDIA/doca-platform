@@ -702,13 +702,6 @@ spec:
 > [!NOTE]
 > The DPUFlavor above does not set `ubuntu_PASSWORD` in `bfcfgParameters`. If omitted, DPF defaults to `ubuntu:ubuntu` credentials on the DPU. For production deployments, it is recommended to set a hashed password (see [BFCfg Parameters](../../../../developer-guides/api/dpuflavor.md#bfcfg-parameters)).
 
-> [!NOTE]
-> The HBN startup configuration below uses the NVUE configuration model of DOCA HBN 4.0.0, so its header
-> declares `version: HBN 4.0.0`. HBN 4.0.0 renamed several NVUE keys. For example, `enable: on` is now
-> `state: enabled`, other `on`/`off` values are now `enabled`/`disabled`, and interface addresses moved from
-> `ip` to `ipv4` and `ipv6`. Update startup configurations written for earlier HBN versions to the new keys
-> before using them with this release.
-
 <details markdown="1"><summary><b>DPUServiceConfiguration and DPUServiceTemplate for DOCA HBN</b></summary>
 
 [embedmd]:#(manifests/04.1-dpudeployment-installation-nvme/hbn-dpuserviceconfig.yaml)
@@ -752,10 +745,10 @@ spec:
                 model: BLUEFIELD
                 nvue-api-version: nvue_v1
                 rev-id: 1.0
-                version: HBN 4.0.0
+                version: HBN 3.0.0
             - set:
                 evpn:
-                  state: enabled
+                  enable: on
                   route-advertise: {}
                 bridge:
                   domain:
@@ -766,7 +759,7 @@ spec:
                             '10': {}
                 interface:
                   lo:
-                    ipv4:
+                    ip:
                       address:
                         {{ ipaddresses.ip_lo.ip }}/32: {}
                     type: loopback
@@ -775,15 +768,15 @@ spec:
                     link:
                       mtu: 9000
                   pf0vf10_if:
-                    ipv4:
+                    ip:
                       address:
                         {{ ipaddresses.ip_pf0vf10.cidr }}: {}
-                    vrf: {{ config.vrf1 }}
+                      vrf: {{ config.vrf1 }}
                   pf1vf10_if:
-                    ipv4:
+                    ip:
                       address:
                         {{ ipaddresses.ip_pf1vf10.cidr }}: {}
-                    vrf: {{ config.vrf2 }}
+                      vrf: {{ config.vrf2 }}
                   snap_if:
                     bridge:
                       domain:
@@ -794,13 +787,13 @@ spec:
                     vlan: 10
                 nve:
                   vxlan:
-                    arp-nd-suppress: enabled
-                    state: enabled
+                    arp-nd-suppress: on
+                    enable: on
                     source:
                       address: {{ ipaddresses.ip_lo.ip }}
                 router:
                   bgp:
-                    state: enabled
+                    enable: on
                     graceful-restart:
                       mode: full
                 vrf:
@@ -809,79 +802,79 @@ spec:
                       bgp:
                         address-family:
                           ipv4-unicast:
-                            state: enabled
+                            enable: on
                             redistribute:
                               connected:
-                                state: enabled
+                                enable: on
                             multipaths:
                               ebgp: 16
                           l2vpn-evpn:
-                            state: enabled
+                            enable: on
                         autonomous-system: {{ config.bgp_autonomous_system }}
-                        state: enabled
+                        enable: on
                         neighbor:
                           p0_if:
                             peer-group: {{ config.bgp_peer_group }}
                             type: unnumbered
                             address-family:
                               l2vpn-evpn:
-                                state: enabled
+                                enable: on
                                 add-path-tx: off
                           p1_if:
                             peer-group: {{ config.bgp_peer_group }}
                             type: unnumbered
                             address-family:
                               l2vpn-evpn:
-                                state: enabled
+                                enable: on
                                 add-path-tx: off
                         path-selection:
                           multipath:
-                            aspath-ignore: enabled
+                            aspath-ignore: on
                         peer-group:
                           {{ config.bgp_peer_group }}:
                             address-family:
                               ipv4-unicast:
-                                state: enabled
+                                enable: on
                               l2vpn-evpn:
-                                state: enabled
+                                enable: on
                             remote-as: external
                         router-id: {{ ipaddresses.ip_lo.ip }}
                   {{ config.vrf1 }}:
                     evpn:
-                      state: enabled
+                      enable: on
                       vni:
                         {{ config.l3vni1 }}: {}
                     router:
                       bgp:
                         address-family:
                           ipv4-unicast:
-                            state: enabled
+                            enable: on
                             redistribute:
                               connected:
-                                state: enabled
+                                enable: on
                             route-export:
                               to-evpn:
-                                state: enabled
+                                enable: on
                         autonomous-system: {{ config.bgp_autonomous_system }}
-                        state: enabled
+                        enable: on
                   {{ config.vrf2 }}:
                     evpn:
-                      state: enabled
+                      enable: on
                       vni:
                         {{ config.l3vni2 }}: {}
                     router:
                       bgp:
                         address-family:
                           ipv4-unicast:
-                            state: enabled
+                            enable: on
                             redistribute:
                               connected:
-                                state: enabled
+                                enable: on
                             route-export:
                               to-evpn:
-                                state: enabled
+                                enable: on
                         autonomous-system: {{ config.bgp_autonomous_system }}
-                        state: enabled
+                        enable: on
 
   interfaces:
   - name: p0_if
@@ -914,7 +907,7 @@ spec:
     values:
       image:
         repository: $HBN_NGC_IMAGE_URL
-        tag: 4.0.0-doca4.0.0
+        tag: 3.6.0-doca3.6.0
       resources:
         memory: 6Gi
         nvidia.com/bf_sf: 5
@@ -1782,13 +1775,6 @@ spec:
 > [!NOTE]
 > The DPUFlavor above does not set `ubuntu_PASSWORD` in `bfcfgParameters`. If omitted, DPF defaults to `ubuntu:ubuntu` credentials on the DPU. For production deployments, it is recommended to set a hashed password (see [BFCfg Parameters](../../../../developer-guides/api/dpuflavor.md#bfcfg-parameters)).
 
-> [!NOTE]
-> The HBN startup configuration below uses the NVUE configuration model of DOCA HBN 4.0.0, so its header
-> declares `version: HBN 4.0.0`. HBN 4.0.0 renamed several NVUE keys. For example, `enable: on` is now
-> `state: enabled`, other `on`/`off` values are now `enabled`/`disabled`, and interface addresses moved from
-> `ip` to `ipv4` and `ipv6`. Update startup configurations written for earlier HBN versions to the new keys
-> before using them with this release.
-
 <details markdown="1"><summary><b>DPUServiceConfiguration and DPUServiceTemplate for DOCA HBN</b></summary>
 
 [embedmd]:#(manifests/04.2-dpudeployment-installation-virtiofs/hbn-dpuserviceconfig.yaml)
@@ -1832,10 +1818,10 @@ spec:
                 model: BLUEFIELD
                 nvue-api-version: nvue_v1
                 rev-id: 1.0
-                version: HBN 4.0.0
+                version: HBN 3.0.0
             - set:
                 evpn:
-                  state: enabled
+                  enable: on
                   route-advertise: {}
                 bridge:
                   domain:
@@ -1846,7 +1832,7 @@ spec:
                             '10': {}
                 interface:
                   lo:
-                    ipv4:
+                    ip:
                       address:
                         {{ ipaddresses.ip_lo.ip }}/32: {}
                     type: loopback
@@ -1855,15 +1841,15 @@ spec:
                     link:
                       mtu: 9000
                   pf0vf10_if:
-                    ipv4:
+                    ip:
                       address:
                         {{ ipaddresses.ip_pf0vf10.cidr }}: {}
-                    vrf: {{ config.vrf1 }}
+                      vrf: {{ config.vrf1 }}
                   pf1vf10_if:
-                    ipv4:
+                    ip:
                       address:
                         {{ ipaddresses.ip_pf1vf10.cidr }}: {}
-                    vrf: {{ config.vrf2 }}
+                      vrf: {{ config.vrf2 }}
                   snap_if:
                     bridge:
                       domain:
@@ -1874,13 +1860,13 @@ spec:
                     vlan: 10
                 nve:
                   vxlan:
-                    arp-nd-suppress: enabled
-                    state: enabled
+                    arp-nd-suppress: on
+                    enable: on
                     source:
                       address: {{ ipaddresses.ip_lo.ip }}
                 router:
                   bgp:
-                    state: enabled
+                    enable: on
                     graceful-restart:
                       mode: full
                 vrf:
@@ -1889,79 +1875,79 @@ spec:
                       bgp:
                         address-family:
                           ipv4-unicast:
-                            state: enabled
+                            enable: on
                             redistribute:
                               connected:
-                                state: enabled
+                                enable: on
                             multipaths:
                               ebgp: 16
                           l2vpn-evpn:
-                            state: enabled
+                            enable: on
                         autonomous-system: {{ config.bgp_autonomous_system }}
-                        state: enabled
+                        enable: on
                         neighbor:
                           p0_if:
                             peer-group: {{ config.bgp_peer_group }}
                             type: unnumbered
                             address-family:
                               l2vpn-evpn:
-                                state: enabled
+                                enable: on
                                 add-path-tx: off
                           p1_if:
                             peer-group: {{ config.bgp_peer_group }}
                             type: unnumbered
                             address-family:
                               l2vpn-evpn:
-                                state: enabled
+                                enable: on
                                 add-path-tx: off
                         path-selection:
                           multipath:
-                            aspath-ignore: enabled
+                            aspath-ignore: on
                         peer-group:
                           {{ config.bgp_peer_group }}:
                             address-family:
                               ipv4-unicast:
-                                state: enabled
+                                enable: on
                               l2vpn-evpn:
-                                state: enabled
+                                enable: on
                             remote-as: external
                         router-id: {{ ipaddresses.ip_lo.ip }}
                   {{ config.vrf1 }}:
                     evpn:
-                      state: enabled
+                      enable: on
                       vni:
                         {{ config.l3vni1 }}: {}
                     router:
                       bgp:
                         address-family:
                           ipv4-unicast:
-                            state: enabled
+                            enable: on
                             redistribute:
                               connected:
-                                state: enabled
+                                enable: on
                             route-export:
                               to-evpn:
-                                state: enabled
+                                enable: on
                         autonomous-system: {{ config.bgp_autonomous_system }}
-                        state: enabled
+                        enable: on
                   {{ config.vrf2 }}:
                     evpn:
-                      state: enabled
+                      enable: on
                       vni:
                         {{ config.l3vni2 }}: {}
                     router:
                       bgp:
                         address-family:
                           ipv4-unicast:
-                            state: enabled
+                            enable: on
                             redistribute:
                               connected:
-                                state: enabled
+                                enable: on
                             route-export:
                               to-evpn:
-                                state: enabled
+                                enable: on
                         autonomous-system: {{ config.bgp_autonomous_system }}
-                        state: enabled
+                        enable: on
 
   interfaces:
   - name: p0_if
@@ -1994,7 +1980,7 @@ spec:
     values:
       image:
         repository: $HBN_NGC_IMAGE_URL
-        tag: 4.0.0-doca4.0.0
+        tag: 3.6.0-doca3.6.0
       resources:
         memory: 6Gi
         nvidia.com/bf_sf: 5
