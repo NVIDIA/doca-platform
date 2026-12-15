@@ -69,9 +69,21 @@ type uefiPasswordState struct {
 	// bf4NeedsSync is true after a BMC factory reset until the UEFI next boots: the BF4 BMC then
 	// answers "UEFI must set password first", as the BF4 documentation describes.
 	bf4NeedsSync bool
+	// bf4BootTime is the BF4 BootProgress.LastStateTime: when the Arm last booted. Until the first
+	// boot the mock reports a date in 1970, as a BF3 BMC always does.
+	bf4BootTime time.Time
 	// documentedErrors makes BF4 rejections use the 400 GeneralError form the BF4 documentation
 	// shows, instead of the 401 ResourceAtUriUnauthorized form a BF4 BMC answers with.
 	documentedErrors bool
+
+	// changeRequests counts the UEFI password changes the mock received: BF4 Bios.ChangePassword
+	// POSTs and Bios/Settings PATCHes with UEFI password attributes.
+	changeRequests int
+	// failNextChange, when not 0, is the HTTP status the next UEFI password change gets, with an
+	// empty body. With applyFailedChange the mock handles the change first, so the BMC took it
+	// although its answer is lost; without it the change is dropped.
+	failNextChange    int
+	applyFailedChange bool
 }
 
 // SetUEFIPassword sets the password the UEFI holds, as if an operator had set it in the UEFI menu.
@@ -99,6 +111,32 @@ func (r *RedfishMockServer) SetUEFIPasswordDocumentedErrors(documented bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.uefi.documentedErrors = documented
+}
+
+// FailNextUEFIPasswordChange makes the next UEFI password change, a BF4 Bios.ChangePassword or a
+// Bios/Settings PATCH with UEFI password attributes, answer status with an empty body. With apply,
+// the mock first handles the change as usual, as a BMC whose answer is lost does; without it, the
+// change is dropped.
+func (r *RedfishMockServer) FailNextUEFIPasswordChange(status int, apply bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.uefi.failNextChange, r.uefi.applyFailedChange = status, apply
+}
+
+// UEFIPasswordChangeRequests returns how many UEFI password changes the mock received.
+func (r *RedfishMockServer) UEFIPasswordChangeRequests() int {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.uefi.changeRequests
+}
+
+// takeUEFIPasswordChangeFaultLocked counts a UEFI password change and returns the failure set by
+// FailNextUEFIPasswordChange for it, if any. The caller holds mu.
+func (r *RedfishMockServer) takeUEFIPasswordChangeFaultLocked() (status int, apply bool) {
+	r.uefi.changeRequests++
+	status, apply = r.uefi.failNextChange, r.uefi.applyFailedChange
+	r.uefi.failNextChange, r.uefi.applyFailedChange = 0, false
+	return status, apply
 }
 
 // uefiPasswordLocked returns the password the UEFI holds. The caller holds mu.
@@ -135,7 +173,7 @@ func (r *RedfishMockServer) uefiBoot() {
 		}
 		r.uefi.bf3Pending, r.uefi.bf3Current, r.uefi.bf3New = false, "", ""
 		r.uefi.bf3Unsynced = false
-		next := time.Now().UTC().Truncate(time.Second)
+		next := r.uefiClockLocked().UTC().Truncate(time.Second)
 		if prev := r.bf3DateTimeLocked(); !next.After(prev) {
 			next = prev.Add(time.Second)
 		}
@@ -146,7 +184,64 @@ func (r *RedfishMockServer) uefiBoot() {
 		}
 		r.uefi.bf4Staged, r.uefi.bf4BMCPassword = false, ""
 		r.uefi.bf4NeedsSync = false
+		next := r.uefiClockLocked().UTC()
+		if !next.After(r.uefi.bf4BootTime) {
+			next = r.uefi.bf4BootTime.Add(time.Millisecond)
+		}
+		r.uefi.bf4BootTime = next
 	}
+}
+
+// ResetUEFIPasswordState applies what a BMC factory reset does to the UEFI password state, without
+// the rest of the reset: the BMC drops a staged change and, until the UEFI next boots, a BF3 BMC
+// lists no UEFI password attribute and a BF4 BMC answers "UEFI must set password first".
+func (r *RedfishMockServer) ResetUEFIPasswordState() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.uefiFactoryResetLocked()
+}
+
+// LoseStagedUEFIPassword models a BMC that loses a staged UEFI password change without a boot and
+// without a factory reset, so that it keeps listing the UEFI password attributes: the UEFI keeps its
+// password, and no change waits for the next boot.
+func (r *RedfishMockServer) LoseStagedUEFIPassword() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.uefi.bf3Pending, r.uefi.bf3Current, r.uefi.bf3New = false, "", ""
+	r.uefi.bf4Staged, r.uefi.bf4BMCPassword = false, ""
+}
+
+// SetUEFIClock sets the clock that dates Arm boots in the UEFI password state: the BF3 Bios DateTime
+// and the BF4 BootProgress.LastStateTime. Tests use it to put a boot after a change they staged.
+func (r *RedfishMockServer) SetUEFIClock(now func() time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.uefiClock = now
+}
+
+// uefiClockLocked returns the time that dates an Arm boot. The caller holds mu.
+func (r *RedfishMockServer) uefiClockLocked() time.Time {
+	if r.uefiClock != nil {
+		return r.uefiClock()
+	}
+	return time.Now()
+}
+
+// BootArm models an Arm boot that does not go through Redfish, such as a reboot from the DPU OS:
+// the UEFI applies a staged password change, and a BF4 BMC records the boot in BootProgress.
+func (r *RedfishMockServer) BootArm() {
+	r.uefiBoot()
+}
+
+// bootProgressLastStateTime returns BootProgress.LastStateTime: on BF4 the time of the Arm's last
+// boot, and otherwise the 1970 date a BF3 BMC reports.
+func (r *RedfishMockServer) bootProgressLastStateTime() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.dpuVersion == BF4 && !r.uefi.bf4BootTime.IsZero() {
+		return r.uefi.bf4BootTime.Format(time.RFC3339Nano)
+	}
+	return "1970-01-21T11:09:24.575484+00:00"
 }
 
 // uefiFactoryResetLocked is what a BMC factory reset does to the UEFI password state. The UEFI keeps
@@ -210,6 +305,12 @@ func (r *RedfishMockServer) stageUEFIPasswordSettings(w http.ResponseWriter, bod
 		(hasNew && !decodeJSONString(newPassword, &newValue))
 
 	r.mu.Lock()
+	faultStatus, applyFault := r.takeUEFIPasswordChangeFaultLocked()
+	if faultStatus != 0 && !applyFault {
+		r.mu.Unlock()
+		w.WriteHeader(faultStatus)
+		return true
+	}
 	if r.dpuVersion != BF3 || r.uefi.bf3Unsynced {
 		r.mu.Unlock()
 		writeRedfishError(w, http.StatusBadRequest, "Base.1.18.1.PropertyUnknown",
@@ -231,6 +332,10 @@ func (r *RedfishMockServer) stageUEFIPasswordSettings(w http.ResponseWriter, bod
 	r.uefi.bf3Pending = true
 	r.mu.Unlock()
 
+	if faultStatus != 0 {
+		w.WriteHeader(faultStatus)
+		return true
+	}
 	writeJSONResponse(w, map[string]interface{}{
 		"@Message.ExtendedInfo": []map[string]interface{}{
 			{
@@ -280,6 +385,12 @@ func (r *RedfishMockServer) handleBiosChangePassword(w http.ResponseWriter, req 
 
 	// Decide under the lock, answer after it.
 	r.mu.Lock()
+	faultStatus, applyFault := r.takeUEFIPasswordChangeFaultLocked()
+	if faultStatus != 0 && !applyFault {
+		r.mu.Unlock()
+		w.WriteHeader(faultStatus)
+		return
+	}
 	current := r.uefiPasswordLocked()
 	if r.uefi.bf4Staged {
 		current = r.uefi.bf4BMCPassword
@@ -292,17 +403,24 @@ func (r *RedfishMockServer) handleBiosChangePassword(w http.ResponseWriter, req 
 	case r.uefi.bf4NeedsSync:
 		rejection = "UEFI must set password first"
 	case !isPrintableASCII(body.NewPassword):
-		// Refused with PropertyValueFormatError below; nothing is staged.
+		// Refused with PropertyValueFormatError below; nothing is staged. Like any refused change,
+		// it cancels a change that waits for the boot.
+		r.uefi.bf4Staged, r.uefi.bf4BMCPassword = false, ""
 	case body.OldPassword != current,
 		len(body.NewPassword) < bf4UEFIPasswordMinLength,
 		len(body.NewPassword) > bf4UEFIPasswordMaxLength:
 		rejection = "change password failed"
+		// A BF4 BMC that refuses a change while another one waits for the boot also cancels the
+		// waiting change: the UEFI keeps its password.
+		r.uefi.bf4Staged, r.uefi.bf4BMCPassword = false, ""
 	default:
 		r.uefi.bf4Staged, r.uefi.bf4BMCPassword = true, body.NewPassword
 	}
 	r.mu.Unlock()
 
 	switch {
+	case faultStatus != 0:
+		w.WriteHeader(faultStatus)
 	case rejection != "":
 		writeBF4UEFIRejection(w, req, rejection, documented)
 	case !isPrintableASCII(body.NewPassword):

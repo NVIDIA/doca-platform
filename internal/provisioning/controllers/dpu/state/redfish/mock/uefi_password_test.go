@@ -299,16 +299,31 @@ func TestUEFIPasswordBF4(t *testing.T) {
 	if got := server.GetUEFIPassword(); got != "" {
 		t.Fatalf("UEFI password before the boot = %q, want none", got)
 	}
-	// The BMC already treats the new password as current: the same change again is rejected.
+	// The BMC already treats the new password as current: the same change again is rejected, and
+	// that refusal cancels the waiting change, so the boot leaves the UEFI as it was.
 	if err := c.ChangeBF4UEFIPassword(ctx, "", testUEFIPassword1); !errors.Is(err, client.ErrUEFIPasswordRejected) {
 		t.Fatalf("resending the change = %v, want ErrUEFIPasswordRejected", err)
 	}
+	if _, err := c.ChassisReset(ctx); err != nil {
+		t.Fatalf("ChassisReset() = %v", err)
+	}
+	if got := server.GetUEFIPassword(); got != "" {
+		t.Fatalf("UEFI password after a refused resend and the boot = %q, want none: the refusal cancels the waiting change", got)
+	}
 
+	// A second change that gives the waiting password as the old one is accepted, and the boot
+	// applies the latest.
+	if err := c.ChangeBF4UEFIPassword(ctx, "", testUEFIPassword2); err != nil {
+		t.Fatalf("ChangeBF4UEFIPassword() first change = %v", err)
+	}
+	if err := c.ChangeBF4UEFIPassword(ctx, testUEFIPassword2, testUEFIPassword1); err != nil {
+		t.Fatalf("ChangeBF4UEFIPassword() second change while the first waits = %v", err)
+	}
 	if _, err := c.ChassisReset(ctx); err != nil {
 		t.Fatalf("ChassisReset() = %v", err)
 	}
 	if got := server.GetUEFIPassword(); got != testUEFIPassword1 {
-		t.Fatalf("UEFI password after the boot = %q, want the new one", got)
+		t.Fatalf("UEFI password after the boot = %q, want the latest change", got)
 	}
 	if err := c.ChangeBF4UEFIPassword(ctx, testUEFIPassword1, testUEFIPassword2); err != nil {
 		t.Fatalf("ChangeBF4UEFIPassword() rotation = %v", err)
@@ -324,15 +339,16 @@ func TestUEFIPasswordBF4(t *testing.T) {
 	server.SetUEFIPasswordDocumentedErrors(false)
 
 	// What the BMC checks at once, past the client's own checks: length and ASCII, not the classes.
-	if status, code := rawChangePassword(t, c, "BlueField_0", testUEFIPassword2, strings.Repeat("A", 26)); status != http.StatusUnauthorized ||
+	// The refusal above canceled the waiting change, so the UEFI's password is current again.
+	if status, code := rawChangePassword(t, c, "BlueField_0", testUEFIPassword1, strings.Repeat("A", 26)); status != http.StatusUnauthorized ||
 		!strings.HasSuffix(code, ".ResourceAtUriUnauthorized") {
 		t.Fatalf("26 characters = HTTP %d %s, want 401 ResourceAtUriUnauthorized", status, code)
 	}
-	if status, code := rawChangePassword(t, c, "BlueField_0", testUEFIPassword2, "Uefi-Pass-Thrée3"); status != http.StatusBadRequest ||
+	if status, code := rawChangePassword(t, c, "BlueField_0", testUEFIPassword1, "Uefi-Pass-Thrée3"); status != http.StatusBadRequest ||
 		!strings.HasSuffix(code, ".PropertyValueFormatError") {
 		t.Fatalf("non-ASCII = HTTP %d %s, want 400 PropertyValueFormatError", status, code)
 	}
-	if status, _ := rawChangePassword(t, c, "BlueField_0", testUEFIPassword2, strings.Repeat("a", 16)); status != http.StatusOK {
+	if status, _ := rawChangePassword(t, c, "BlueField_0", testUEFIPassword1, strings.Repeat("a", 16)); status != http.StatusOK {
 		t.Fatalf("16 lowercase characters = HTTP %d, want 200: Redfish does not enforce the classes", status)
 	}
 }
@@ -373,4 +389,66 @@ func TestUEFIPasswordCMX(t *testing.T) {
 	if status, _ := rawChangePassword(t, c, "BlueField_0", "", testUEFIPassword1); status != http.StatusNotFound {
 		t.Fatalf("CMX Bios.ChangePassword = HTTP %d, want 404", status)
 	}
+}
+
+// TestUEFIPasswordChangeFaults checks FailNextUEFIPasswordChange and UEFIPasswordChangeRequests: the
+// next change answers the status with an empty body, the BMC takes it only with apply, and the
+// change after it is handled as usual.
+func TestUEFIPasswordChangeFaults(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("BF4", func(t *testing.T) {
+		server, c := startUEFIMock(t, BF4)
+
+		// Dropped: the BMC did not take the change, so the same change succeeds afterwards.
+		server.FailNextUEFIPasswordChange(http.StatusInternalServerError, false)
+		if err := c.ChangeBF4UEFIPassword(ctx, "", testUEFIPassword1); !errors.Is(err, client.ErrUEFIPasswordOutcomeUnknown) {
+			t.Fatalf("dropped change = %v, want ErrUEFIPasswordOutcomeUnknown", err)
+		}
+		if err := c.ChangeBF4UEFIPassword(ctx, "", testUEFIPassword1); err != nil {
+			t.Fatalf("the change after a dropped one = %v, want success", err)
+		}
+
+		// Taken: the BMC treats the new password as current although its answer is lost, so the
+		// same change again is rejected, and that refusal cancels the waiting changes.
+		server.FailNextUEFIPasswordChange(http.StatusInternalServerError, true)
+		if err := c.ChangeBF4UEFIPassword(ctx, testUEFIPassword1, testUEFIPassword2); !errors.Is(err, client.ErrUEFIPasswordOutcomeUnknown) {
+			t.Fatalf("taken change = %v, want ErrUEFIPasswordOutcomeUnknown", err)
+		}
+		if err := c.ChangeBF4UEFIPassword(ctx, testUEFIPassword1, testUEFIPassword2); !errors.Is(err, client.ErrUEFIPasswordRejected) {
+			t.Fatalf("resending a taken change = %v, want ErrUEFIPasswordRejected", err)
+		}
+		if _, err := c.ChassisReset(ctx); err != nil {
+			t.Fatalf("ChassisReset() = %v", err)
+		}
+		if got := server.GetUEFIPassword(); got != "" {
+			t.Fatalf("UEFI password after the boot = %q, want none: the refused resend cancels the waiting changes", got)
+		}
+		if got := server.UEFIPasswordChangeRequests(); got != 4 {
+			t.Fatalf("UEFIPasswordChangeRequests() = %d, want 4", got)
+		}
+	})
+
+	t.Run("BF3", func(t *testing.T) {
+		server, c := startUEFIMock(t, BF3)
+
+		server.FailNextUEFIPasswordChange(http.StatusTooManyRequests, false)
+		if err := c.StageBF3UEFIPassword(ctx, client.BF3UEFIFactoryPassword, testUEFIPassword1); !errors.Is(err, client.ErrUEFIPasswordNotSent) {
+			t.Fatalf("dropped change = %v, want ErrUEFIPasswordNotSent", err)
+		}
+		if uefiPasswordPending(t, c) {
+			t.Fatal("a dropped change is pending")
+		}
+
+		server.FailNextUEFIPasswordChange(http.StatusInternalServerError, true)
+		if err := c.StageBF3UEFIPassword(ctx, client.BF3UEFIFactoryPassword, testUEFIPassword1); !errors.Is(err, client.ErrUEFIPasswordOutcomeUnknown) {
+			t.Fatalf("taken change = %v, want ErrUEFIPasswordOutcomeUnknown", err)
+		}
+		if !uefiPasswordPending(t, c) {
+			t.Fatal("a taken change is not pending")
+		}
+		if got := server.UEFIPasswordChangeRequests(); got != 2 {
+			t.Fatalf("UEFIPasswordChangeRequests() = %d, want 2", got)
+		}
+	})
 }

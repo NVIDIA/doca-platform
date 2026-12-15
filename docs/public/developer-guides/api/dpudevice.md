@@ -43,6 +43,9 @@ The `status` section contains the observed state of the DPU device:
 | `pciAddress` | string | PCI address of the device in the host system |
 | `pf0Mac` | string | MAC address of the first Physical Function |
 | `bmcFactoryResetRequestTime` | time | When DPF submitted the BMC factory reset. Never cleared once set |
+| `uefiPasswordSecretName` | string | The BMC credential Secret whose `uefiPassword` the DPU UEFI holds, as far as DPF knows. Empty until DPF has set the UEFI password |
+| `uefiPasswordStagedSecretName` | string | The BMC credential Secret whose `uefiPassword` DPF sent to the BMC and the DPU's next reboot applies. Empty when no change waits |
+| `uefiPasswordStagedLastBootTime` | time | The DPU's last boot time, on the DPU's own clock, when DPF sent the change named by `uefiPasswordStagedSecretName`. The boot that applies the change gives the DPU another boot time |
 | `conditions` | array | Array of condition objects describing device state |
 
 ## Conditions
@@ -54,6 +57,7 @@ The DPUDevice resource uses several condition types to track its state:
 - **DpuDeviceNodeAttached**: Indicates that the DPU is attached to a node
 - **DpuDeviceInitialized**: Indicates that the DPU interface has been initialized
 - **DpuDeviceReady**: Indicates that the DPUDevice is ready for use
+- **UEFIPasswordReady**: Reports whether DPF has set the DPU UEFI menu password from the `uefiPassword` key of the BMC credential Secret (see [Per-DPU BMC credentials](../../advanced-configuration/per-dpu-bmc-credentials.md)). It is not an input to Ready
 
 ## Example Usage
 

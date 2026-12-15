@@ -1121,6 +1121,20 @@ func (in *DPUDeviceStatus) DeepCopyInto(out *DPUDeviceStatus) {
 		*out = new(TrustBundleStatus)
 		(*in).DeepCopyInto(*out)
 	}
+	if in.UEFIPasswordSecretName != nil {
+		in, out := &in.UEFIPasswordSecretName, &out.UEFIPasswordSecretName
+		*out = new(string)
+		**out = **in
+	}
+	if in.UEFIPasswordStagedSecretName != nil {
+		in, out := &in.UEFIPasswordStagedSecretName, &out.UEFIPasswordStagedSecretName
+		*out = new(string)
+		**out = **in
+	}
+	if in.UEFIPasswordStagedLastBootTime != nil {
+		in, out := &in.UEFIPasswordStagedLastBootTime, &out.UEFIPasswordStagedLastBootTime
+		*out = (*in).DeepCopy()
+	}
 	if in.Conditions != nil {
 		in, out := &in.Conditions, &out.Conditions
 		*out = make([]v1.Condition, len(*in))

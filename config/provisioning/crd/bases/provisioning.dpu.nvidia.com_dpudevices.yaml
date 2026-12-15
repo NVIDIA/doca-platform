@@ -59,6 +59,10 @@ spec:
                   containing per-device BMC credentials. The secret must contain a
                   "password" key with the BMC credential value. If specified, this password
                   takes precedence over the shared bmc-shared-password secret.
+                  The Secret may also contain a "uefiPassword" key: DPF then sets the DPU
+                  UEFI menu password to its value, and the DPU's next reboot applies it.
+                  Without that key, or with an empty value, DPF does not change the UEFI
+                  password. The same applies to the shared bmc-shared-password secret.
                 type: string
               bmcFactoryResetPolicy:
                 default: OnInitialization
@@ -434,6 +438,33 @@ spec:
                   It's used to track the device's lifecycle and for inventory management.
                   This value is discovered and should not be changed once set.
                   Example: "MT_0001234567", "MT25066004C7"
+                type: string
+              uefiPasswordSecretName:
+                description: |-
+                  UEFIPasswordSecretName names the BMC credential Secret whose
+                  uefiPassword the DPU UEFI holds, as far as DPF knows. It is empty until
+                  DPF has set the UEFI password: the UEFI then still has its factory
+                  password. Status holds Secret names only, never a password.
+                type: string
+              uefiPasswordStagedLastBootTime:
+                description: |-
+                  UEFIPasswordStagedLastBootTime is the DPU's last boot time, on the
+                  DPU's own clock, when DPF sent the change named by
+                  uefiPasswordStagedSecretName: BootProgress.LastStateTime on
+                  BlueField-4, and the BIOS DateTime on BlueField-3. The boot that
+                  applies the change gives the DPU another boot time, so DPF compares
+                  the DPU's clock only with itself. It is empty when the DPU reported no
+                  boot time then; any boot time it reports later shows a boot since.
+                format: date-time
+                type: string
+              uefiPasswordStagedSecretName:
+                description: |-
+                  UEFIPasswordStagedSecretName names the BMC credential Secret whose
+                  uefiPassword DPF has sent to the BMC and the DPU UEFI has not applied
+                  yet. DPF records it before it sends the change, keeps it when the BMC
+                  accepts the change or the BMC's answer is lost, and takes it back when
+                  the BMC does not take the change. The DPU's next reboot applies it. It is
+                  empty when no change is waiting.
                 type: string
             type: object
         type: object

@@ -19,6 +19,7 @@ package client
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"io"
@@ -26,11 +27,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
@@ -1374,7 +1373,7 @@ func TestUEFIPasswordErrorText(t *testing.T) {
 }
 
 // TestUEFIPasswordRedirectNotFollowed checks that a redirect is not followed, so the passwords are
-// never sent again, and that its outcome is unknown.
+// never sent again, and that it counts as a change the BMC did not make.
 func TestUEFIPasswordRedirectNotFollowed(t *testing.T) {
 	for _, status := range []int{http.StatusFound, http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
 		for _, family := range []bfFamily{familyBF3, familyBF4} {
@@ -1391,7 +1390,7 @@ func TestUEFIPasswordRedirectNotFollowed(t *testing.T) {
 				}
 				bmc.location = redirectTarget
 				err := call(startUEFIBMC(t, bmc, family))
-				assertAnswered(t, err, ErrUEFIPasswordOutcomeUnknown, status)
+				assertAnswered(t, err, ErrUEFIPasswordChangeFailed, status)
 				if n := bmc.redirected.Load(); n != 0 {
 					t.Fatalf("the client followed the redirect %d times, want never", n)
 				}
@@ -1485,6 +1484,72 @@ func TestUEFIPasswordConnectionFailureIsNotSent(t *testing.T) {
 			}
 			if n := bmc.requests.Load(); n != 0 {
 				t.Fatalf("the BMC received %d requests, want none", n)
+			}
+		})
+
+		t.Run(string(family)+" certificate refused by DPF's own verification", func(t *testing.T) {
+			server := httptest.NewUnstartedServer(http.HandlerFunc(bmc.serve))
+			server.Config.ErrorLog = log.New(io.Discard, "", 0)
+			server.StartTLS()
+			t.Cleanup(server.Close)
+			// The TLS settings DPF uses for a BMC, with a DPF CA that did not sign the test server's
+			// certificate: the handshake fails with ErrBMCServerCertUntrusted, not a Go certificate error.
+			cfg, err := newRedfishTLSConfig(x509.NewCertPool(), nil, false, "127.0.0.1")
+			if err != nil {
+				t.Fatalf("building the TLS settings: %v", err)
+			}
+			transport := http.DefaultTransport.(*http.Transport).Clone()
+			transport.TLSClientConfig = cfg
+			c := uefiTestClient(server.URL, family, transport)
+			c.rememberSystemID(bmc.systemID)
+
+			err = call(c)
+			assertOneClass(t, err, ErrUEFIPasswordNotSent)
+			if !IsBMCServerCertUntrusted(err) {
+				t.Fatalf("error %v does not keep the certificate error", err)
+			}
+			if n := bmc.requests.Load(); n != 0 {
+				t.Fatalf("the BMC received %d requests, want none", n)
+			}
+		})
+
+		t.Run(string(family)+" TLS handshake timeout", func(t *testing.T) {
+			// A server that accepts connections and never answers the TLS handshake.
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatalf("listening: %v", err)
+			}
+			var mu sync.Mutex
+			var conns []net.Conn
+			t.Cleanup(func() {
+				_ = listener.Close()
+				mu.Lock()
+				defer mu.Unlock()
+				for _, conn := range conns {
+					_ = conn.Close()
+				}
+			})
+			go func() {
+				for {
+					conn, err := listener.Accept()
+					if err != nil {
+						return
+					}
+					mu.Lock()
+					conns = append(conns, conn)
+					mu.Unlock()
+				}
+			}()
+			transport := http.DefaultTransport.(*http.Transport).Clone()
+			transport.TLSHandshakeTimeout = 100 * time.Millisecond
+			c := uefiTestClient("https://"+listener.Addr().String(), family, transport)
+			c.rememberSystemID(bmc.systemID)
+
+			err = call(c)
+			assertOneClass(t, err, ErrUEFIPasswordNotSent)
+			var netErr net.Error
+			if !errors.As(err, &netErr) || !netErr.Timeout() {
+				t.Fatalf("error %v does not keep the handshake timeout", err)
 			}
 		})
 	}
@@ -1597,60 +1662,6 @@ func TestUEFIPasswordStaleSystemIDCutOff404(t *testing.T) {
 			t.Fatalf("memoized System ID = %q, want %q", id, bmc.systemID)
 		}
 	})
-}
-
-// TestRequestNeverSent checks which transport errors show that a request never left DPF.
-func TestRequestNeverSent(t *testing.T) {
-	tests := []struct {
-		name string
-		err  error
-		want bool
-	}{
-		{
-			name: "connection refused",
-			err:  &url.Error{Op: "Post", URL: "https://bmc", Err: &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}},
-			want: true,
-		},
-		{
-			name: "proxy connection failed",
-			err:  &net.OpError{Op: "proxyconnect", Net: "tcp", Err: io.EOF},
-			want: true,
-		},
-		{
-			name: "name lookup failed",
-			err:  &net.DNSError{Err: "no such host", Name: "bmc"},
-			want: true,
-		},
-		{
-			name: "untrusted certificate",
-			err:  &tls.CertificateVerificationError{Err: errors.New("x509: certificate signed by unknown authority")},
-			want: true,
-		},
-		{
-			// Go also reports a malformed record on an established connection, after the request.
-			name: "malformed TLS record",
-			err:  tls.RecordHeaderError{Msg: "oversized record received with length 20000"},
-		},
-		{
-			name: "reset on an open connection",
-			err:  &net.OpError{Op: "read", Net: "tcp", Err: syscall.ECONNRESET},
-		},
-		{
-			name: "connection closed mid-answer",
-			err:  io.ErrUnexpectedEOF,
-		},
-		{
-			name: "deadline",
-			err:  context.DeadlineExceeded,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := requestNeverSent(tt.err); got != tt.want {
-				t.Fatalf("requestNeverSent(%v) = %v, want %v", tt.err, got, tt.want)
-			}
-		})
-	}
 }
 
 // TestUEFIPasswordCredentialFailureClosesIdleConnections checks that a credential 401 drops idle

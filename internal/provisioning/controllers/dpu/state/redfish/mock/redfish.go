@@ -160,6 +160,9 @@ type RedfishMockServer struct {
 	nextTruststoreID int
 	// uefi is the UEFI menu password state (see uefi_password.go).
 	uefi uefiPasswordState
+	// uefiClock dates the boots the UEFI password state records (BF3 Bios DateTime, BF4
+	// BootProgress.LastStateTime). Nil means time.Now; tests set it with SetUEFIClock. Guarded by mu.
+	uefiClock func() time.Time
 }
 
 // TruststoreCapacity is how many certificates the truststore holds. A BlueField BMC refuses the
@@ -2452,7 +2455,7 @@ func (r *RedfishMockServer) handleGetSystem(w http.ResponseWriter, req *http.Req
 		},
 		"BootProgress": map[string]interface{}{
 			"LastState":     r.bootProgressLastState(),
-			"LastStateTime": "1970-01-21T11:09:24.575484+00:00",
+			"LastStateTime": r.bootProgressLastStateTime(),
 			"OemLastState":  r.oemLastState,
 		},
 		"Boot": map[string]interface{}{

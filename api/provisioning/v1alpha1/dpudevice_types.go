@@ -110,6 +110,45 @@ const (
 	// ConditionDpuDeviceCATrustBundleReady indicates whether the desired CA
 	// trust bundle has been reconciled to the device BMC truststore.
 	ConditionDpuDeviceCATrustBundleReady conditions.ConditionType = "CATrustBundleReady"
+	// ConditionDpuDeviceUEFIPasswordReady reports whether the DPU UEFI menu
+	// password matches the uefiPassword key of the BMC credential Secret, as
+	// far as DPF can tell. While a change waits for the DPU's next reboot it is
+	// Unknown with reason Pending. It is not an input to Ready.
+	ConditionDpuDeviceUEFIPasswordReady conditions.ConditionType = "UEFIPasswordReady"
+)
+
+// UEFIPasswordReady condition reasons. A change that waits for the DPU's next
+// reboot, or for the UEFI to boot once after a BMC factory reset, is reported
+// with the generic reason Pending.
+const (
+	// ReasonUEFIPasswordApplied indicates the UEFI applied the last change DPF
+	// staged: the BMC showed a boot after the change was staged. A BF3 BMC
+	// reports a change the UEFI refused at boot exactly like an applied one,
+	// so on BF3 the condition message says that a refusal cannot be detected.
+	ReasonUEFIPasswordApplied = "UEFIPasswordApplied"
+	// ReasonUEFIPasswordSkipped indicates DPF does not manage the UEFI password
+	// of this device: the BMC credential Secret has no uefiPassword key, the
+	// install interface is not Redfish, the deployment is not zero-trust, the
+	// device has the skip-hw-provisioning label, or it is a BlueField-4 CMX.
+	ReasonUEFIPasswordSkipped = "UEFIPasswordSkipped"
+	// ReasonUEFIPasswordRejected indicates the BMC refused the change (BF4):
+	// the current password DPF sent is wrong, or the new password breaks the
+	// BMC's rules (length, ASCII). The BMC answers both alike.
+	ReasonUEFIPasswordRejected = "UEFIPasswordRejected"
+	// ReasonUEFIPasswordUnsupported indicates the BMC firmware cannot change
+	// the UEFI password over Redfish.
+	ReasonUEFIPasswordUnsupported = "UEFIPasswordUnsupported"
+	// ReasonUEFIPasswordSecretNotFound indicates the Secret that holds the
+	// current or the new UEFI password is gone.
+	ReasonUEFIPasswordSecretNotFound = "UEFIPasswordSecretNotFound"
+	// ReasonUEFIPasswordInvalid indicates DPF does not send the uefiPassword:
+	// it has a character that is not printable ASCII, such as a line break at
+	// its end, or it is only spaces. DPF checks nothing else; the BMC (BF4) or
+	// the UEFI (BF3) applies the platform's password rules.
+	ReasonUEFIPasswordInvalid = "UEFIPasswordInvalid"
+	// ReasonUEFIPasswordChangeFailed indicates any other failure. The message
+	// carries the HTTP status and the Redfish error code, never the BMC's text.
+	ReasonUEFIPasswordChangeFailed = "UEFIPasswordChangeFailed"
 )
 
 // BMCServerCertificateReady condition reasons
@@ -255,6 +294,7 @@ var (
 		ConditionSPIFFEEntryReady,
 		ConditionDpuDeviceBMCServerCertificateReady,
 		ConditionDpuDeviceCATrustBundleReady,
+		ConditionDpuDeviceUEFIPasswordReady,
 	)
 )
 
@@ -343,6 +383,10 @@ type DPUDeviceSpec struct {
 	// containing per-device BMC credentials. The secret must contain a
 	// "password" key with the BMC credential value. If specified, this password
 	// takes precedence over the shared bmc-shared-password secret.
+	// The Secret may also contain a "uefiPassword" key: DPF then sets the DPU
+	// UEFI menu password to its value, and the DPU's next reboot applies it.
+	// Without that key, or with an empty value, DPF does not change the UEFI
+	// password. The same applies to the shared bmc-shared-password secret.
 	// +optional
 	BMCCredentialSecretName *string `json:"bmcCredentialSecretName,omitempty"`
 
@@ -486,6 +530,32 @@ type DPUDeviceStatus struct {
 	// for the DPUDevice.
 	// +optional
 	CATrustBundle *TrustBundleStatus `json:"caTrustBundle,omitempty"`
+
+	// UEFIPasswordSecretName names the BMC credential Secret whose
+	// uefiPassword the DPU UEFI holds, as far as DPF knows. It is empty until
+	// DPF has set the UEFI password: the UEFI then still has its factory
+	// password. Status holds Secret names only, never a password.
+	// +optional
+	UEFIPasswordSecretName *string `json:"uefiPasswordSecretName,omitempty"`
+
+	// UEFIPasswordStagedSecretName names the BMC credential Secret whose
+	// uefiPassword DPF has sent to the BMC and the DPU UEFI has not applied
+	// yet. DPF records it before it sends the change, keeps it when the BMC
+	// accepts the change or the BMC's answer is lost, and takes it back when
+	// the BMC does not take the change. The DPU's next reboot applies it. It is
+	// empty when no change is waiting.
+	// +optional
+	UEFIPasswordStagedSecretName *string `json:"uefiPasswordStagedSecretName,omitempty"`
+
+	// UEFIPasswordStagedLastBootTime is the DPU's last boot time, on the
+	// DPU's own clock, when DPF sent the change named by
+	// uefiPasswordStagedSecretName: BootProgress.LastStateTime on
+	// BlueField-4, and the BIOS DateTime on BlueField-3. The boot that
+	// applies the change gives the DPU another boot time, so DPF compares
+	// the DPU's clock only with itself. It is empty when the DPU reported no
+	// boot time then; any boot time it reports later shows a boot since.
+	// +optional
+	UEFIPasswordStagedLastBootTime *metav1.Time `json:"uefiPasswordStagedLastBootTime,omitempty"`
 
 	// +optional
 	Conditions []metav1.Condition `json:"conditions"`

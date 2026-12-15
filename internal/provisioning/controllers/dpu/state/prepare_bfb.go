@@ -350,6 +350,13 @@ func PrepareBFB(ctx context.Context, dpu *provisioningv1.DPU, ctrlCtx *dutil.Con
 		}
 		artifactPath, prepErr = prepareBF4ISO(ctx, dpu, artifact, state)
 	} else {
+		// A BF3 install reads its DPUFlavor bf.cfg parameters, which can set the UEFI password.
+		// When DPF manages that password, the keys are left out.
+		artifactRequest.Flavor, err = flavorForUEFIPassword(ctx, ctrlCtx, dpu, dpuDevice, flavor)
+		if err != nil {
+			cutil.SetDPUCondition(state, cutil.NewCondition(provisioningv1.DPUCondBFBPrepared.String(), err, "FailedToGenerateBFConfig", err.Error()))
+			return *state, err
+		}
 		cfg, err := artifactGenerator.GenerateBF3(ctx, artifactRequest)
 		if err != nil {
 			err = fmt.Errorf("failed to generate bf.cfg: %w", err)

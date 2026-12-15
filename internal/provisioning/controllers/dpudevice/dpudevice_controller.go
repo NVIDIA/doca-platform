@@ -157,6 +157,12 @@ type DPUDeviceReconciler struct {
 	// MaxConcurrentReconciles is the number of DPUDevices reconciled at once, set from the
 	// controller's --dpudevice-max-concurrent-reconciles flag.
 	MaxConcurrentReconciles int32
+
+	// now returns the current time. Nil means time.Now; tests set it to date UEFI password changes.
+	now func() time.Time
+
+	// uefiRetries holds when DPF may send again a UEFI password change it could not stage.
+	uefiRetries uefiPasswordRetries
 }
 
 // serialNumberInUseError reports that another DPUDevice already holds a serial number.
@@ -293,8 +299,10 @@ func dpuReadyForDevice(dpu *provisioningv1.DPU, dpuDevice *provisioningv1.DPUDev
 func (r *DPUDeviceReconciler) reconcileDelete(ctx context.Context, dpuDevice *provisioningv1.DPUDevice) (ctrl.Result, error) {
 	log := log.FromContext(ctx)
 
-	// The device is going away: drop its cached clients so they do not outlive it.
+	// The device is going away: drop its cached clients and its UEFI password retry time so they do
+	// not outlive it.
 	r.RedfishClients.RetireEndpoint(dpuDevice.BMCAddress())
+	r.uefiRetries.forget(dpuDevice.UID)
 
 	if err := r.clearRejectedFactoryResetSecret(ctx, dpuDevice); err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to clear BMC factory-reset rejection annotation: %w", err)
@@ -387,6 +395,7 @@ func reconcileNonRedfish(dpuDevice *provisioningv1.DPUDevice) {
 	}
 	conditions.AddTrue(dpuDevice, provisioningv1.ConditionDpuDeviceDiscovered)
 	conditions.AddTrue(dpuDevice, provisioningv1.ConditionDpuDeviceReady)
+	setUEFIPasswordSkipped(dpuDevice, "the install interface is not Redfish")
 	setDPUDeviceLabels(dpuDevice)
 }
 
@@ -2250,8 +2259,9 @@ func (r *DPUDeviceReconciler) checkBMCCredentialSecretUniqueness(ctx context.Con
 }
 
 // findOtherDeviceUsingBMCCredentialSecret returns another DPUDevice in the same namespace that
-// already references the same per-device BMC credential secret. The shared bmc-shared-password
-// secret is intentionally allowed across devices.
+// already references the same per-device BMC credential secret: in its spec or its status, or as
+// the secret of its DPU UEFI password, which DPF keeps until a reboot applies the next one. The
+// shared bmc-shared-password secret is intentionally allowed across devices.
 func (r *DPUDeviceReconciler) findOtherDeviceUsingBMCCredentialSecret(ctx context.Context, dpuDevice *provisioningv1.DPUDevice) (*provisioningv1.DPUDevice, error) {
 	if dpuDevice.Spec.BMCCredentialSecretName == nil {
 		return nil, nil
@@ -2271,7 +2281,9 @@ func (r *DPUDeviceReconciler) findOtherDeviceUsingBMCCredentialSecret(ctx contex
 		if candidate.Name == dpuDevice.Name || !candidate.DeletionTimestamp.IsZero() {
 			continue
 		}
-		if candidate.Spec.BMCCredentialSecretName != nil && *candidate.Spec.BMCCredentialSecretName == secretName {
+		if ptr.Deref(candidate.Spec.BMCCredentialSecretName, "") == secretName ||
+			ptr.Deref(candidate.Status.BMCCredentialSecretName, "") == secretName ||
+			namesUEFIPasswordSecret(candidate, secretName) {
 			return candidate, nil
 		}
 	}
@@ -2448,9 +2460,11 @@ func (r *DPUDeviceReconciler) moveCredentialFinalizer(ctx context.Context, dpuDe
 			return fmt.Errorf("failed to add finalizer to new secret %q: %w", newSecretName, err)
 		}
 	}
-	if oldSecretName != rfclient.BMCPasswordSecret {
+	if oldSecretName != rfclient.BMCPasswordSecret && !namesUEFIPasswordSecret(dpuDevice, oldSecretName) {
 		// Keep the finalizer if another device still references the old secret (for example a
-		// legacy share that predates the uniqueness check).
+		// legacy share that predates the uniqueness check). Keep it too while the DPU UEFI holds
+		// the old secret's uefiPassword, or a change to it waits for a reboot: the UEFI password
+		// step releases it once a reboot applied the next one.
 		inUse, err := r.isCredentialSecretInUseByOtherDevice(ctx, dpuDevice, oldSecretName)
 		if err != nil {
 			return err
@@ -2466,12 +2480,17 @@ func (r *DPUDeviceReconciler) moveCredentialFinalizer(ctx context.Context, dpuDe
 
 // cleanupCredentialFinalizer removes the BMC credential finalizer from the device's credential
 // secrets during DPUDevice deletion. Both the status and spec secrets are released: an interrupted
-// rotation can leave the new (spec) secret protected while status still names the old one.
+// rotation can leave the new (spec) secret protected while status still names the old one. So are
+// the secrets of the DPU UEFI password: the one the UEFI holds and the one that waits for a reboot.
 func (r *DPUDeviceReconciler) cleanupCredentialFinalizer(ctx context.Context, dpuDevice *provisioningv1.DPUDevice) error {
-	for _, secretName := range slices.Compact([]string{
+	secretNames := []string{
 		ptr.Deref(dpuDevice.Status.BMCCredentialSecretName, ""),
 		ptr.Deref(dpuDevice.Spec.BMCCredentialSecretName, ""),
-	}) {
+		ptr.Deref(dpuDevice.Status.UEFIPasswordSecretName, ""),
+		ptr.Deref(dpuDevice.Status.UEFIPasswordStagedSecretName, ""),
+	}
+	slices.Sort(secretNames)
+	for _, secretName := range slices.Compact(secretNames) {
 		if secretName == "" || secretName == rfclient.BMCPasswordSecret {
 			continue
 		}
@@ -2492,7 +2511,7 @@ func (r *DPUDeviceReconciler) cleanupCredentialFinalizer(ctx context.Context, dp
 }
 
 // isCredentialSecretInUseByOtherDevice reports whether a DPUDevice other than the one being deleted
-// still references the given credential secret.
+// still references the given credential secret, for its BMC credential or its DPU UEFI password.
 func (r *DPUDeviceReconciler) isCredentialSecretInUseByOtherDevice(ctx context.Context, dpuDevice *provisioningv1.DPUDevice, secretName string) (bool, error) {
 	dpuDeviceList := &provisioningv1.DPUDeviceList{}
 	if err := r.Client.List(ctx, dpuDeviceList, client.InNamespace(dpuDevice.Namespace)); err != nil {
@@ -2507,6 +2526,9 @@ func (r *DPUDeviceReconciler) isCredentialSecretInUseByOtherDevice(ctx context.C
 			return true, nil
 		}
 		if other.Status.BMCCredentialSecretName != nil && *other.Status.BMCCredentialSecretName == secretName {
+			return true, nil
+		}
+		if namesUEFIPasswordSecret(&other, secretName) {
 			return true, nil
 		}
 	}

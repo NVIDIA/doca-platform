@@ -131,8 +131,11 @@ const (
 	BF4ServiceUser       = "service"
 	BMCPasswordSecret    = "bmc-shared-password"
 	BMCSharedPasswordKey = "password"
-	BMCDefaultPassword   = "0penBmc"
-	httpsPrefix          = "https://"
+	// UEFIPasswordKey is the optional key of a BMC credential Secret that holds the DPU UEFI menu
+	// password. Without it, or with an empty value, DPF does not change the UEFI password.
+	UEFIPasswordKey    = "uefiPassword"
+	BMCDefaultPassword = "0penBmc"
+	httpsPrefix        = "https://"
 )
 
 // VersionInfo contains the version information responded by RedFish API
@@ -422,6 +425,9 @@ type SystemStatus struct {
 type BootProgress struct {
 	OemLastState string `json:"OemLastState,omitempty"`
 	LastState    string `json:"LastState,omitempty"`
+	// LastStateTime is when LastState last changed, as a Redfish date-time. A BF4 BMC reports the
+	// real time of the Arm's last boot; a BF3 BMC reports a date in 1970.
+	LastStateTime string `json:"LastStateTime,omitempty"`
 }
 
 // Client is a Redfish client
@@ -1440,6 +1446,18 @@ func readPasswordFromSecret(ctx context.Context, namespace, secretName string, k
 		SecretName:  secretName,
 		Annotations: secret.Annotations,
 	}, nil
+}
+
+// UEFIPasswordOf returns the uefiPassword of the BMC credential Secret secretName, or "" when the
+// Secret has no uefiPassword or an empty one: DPF then does not manage the DPU UEFI password. It
+// returns the API server's error as it is, so that a caller can tell a missing Secret
+// (apierrors.IsNotFound) from one it could not read.
+func UEFIPasswordOf(ctx context.Context, namespace, secretName string, k8sClient client.Reader) (string, error) {
+	secret := &corev1.Secret{}
+	if err := k8sClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: secretName}, secret); err != nil {
+		return "", err
+	}
+	return string(secret.Data[UEFIPasswordKey]), nil
 }
 
 // ErrBMCPasswordRejected is returned when the BMC answered an authentication attempt and turned it

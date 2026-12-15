@@ -211,6 +211,7 @@ func TestReconcileStepsOrder(t *testing.T) {
 		"reconcileServerCertificate",
 		"reconcileCATrust",
 		"syncDynamicFields",
+		"reconcileUEFIPassword",
 	}
 	steps := (&DPUDeviceReconciler{}).reconcileSteps()
 	got := make([]string, 0, len(steps))

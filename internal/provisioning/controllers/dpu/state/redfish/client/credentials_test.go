@@ -23,6 +23,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/ptr"
@@ -222,5 +223,62 @@ var _ = Describe("ResolveBMCCredential", func() {
 		result2, err := ResolveBMCCredential(ctx, testNamespace, ptr.To("dpu2-bmc"), k8sClient)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result2.Password).To(Equal("password2"))
+	})
+})
+
+var _ = Describe("UEFIPasswordOf", func() {
+	var (
+		ctx    context.Context
+		scheme *runtime.Scheme
+	)
+
+	BeforeEach(func() {
+		ctx = context.Background()
+		scheme = runtime.NewScheme()
+		_ = corev1.AddToScheme(scheme)
+	})
+
+	clientWithSecret := func(data map[string][]byte) *fake.ClientBuilder {
+		return fake.NewClientBuilder().WithScheme(scheme).WithObjects(&corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: testPerDeviceSecretName, Namespace: testNamespace},
+			Data:       data,
+		})
+	}
+
+	It("returns the uefiPassword of the Secret", func() {
+		k8sClient := clientWithSecret(map[string][]byte{
+			"password":      []byte("bmc-password"),
+			UEFIPasswordKey: []byte("uefi-password"),
+		}).Build()
+
+		uefiPassword, err := UEFIPasswordOf(ctx, testNamespace, testPerDeviceSecretName, k8sClient)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(uefiPassword).To(Equal("uefi-password"))
+	})
+
+	It("returns an empty password when the Secret has no uefiPassword", func() {
+		k8sClient := clientWithSecret(map[string][]byte{"password": []byte("bmc-password")}).Build()
+
+		uefiPassword, err := UEFIPasswordOf(ctx, testNamespace, testPerDeviceSecretName, k8sClient)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(uefiPassword).To(BeEmpty())
+	})
+
+	It("returns an empty password when uefiPassword is empty", func() {
+		k8sClient := clientWithSecret(map[string][]byte{
+			"password":      []byte("bmc-password"),
+			UEFIPasswordKey: []byte(""),
+		}).Build()
+
+		uefiPassword, err := UEFIPasswordOf(ctx, testNamespace, testPerDeviceSecretName, k8sClient)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(uefiPassword).To(BeEmpty())
+	})
+
+	It("returns the NotFound error when the Secret does not exist", func() {
+		k8sClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+
+		_, err := UEFIPasswordOf(ctx, testNamespace, "nonexistent-secret", k8sClient)
+		Expect(apierrors.IsNotFound(err)).To(BeTrue())
 	})
 })

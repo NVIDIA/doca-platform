@@ -18,14 +18,14 @@ package client
 
 import (
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
+	"net/http/httptrace"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-resty/resty/v2"
@@ -52,8 +52,9 @@ var (
 	ErrUEFIPasswordEmpty = errors.New("the new UEFI password is empty")
 	// ErrUEFIPasswordNotSent means the BMC did not take the change, so sending it again is safe. No
 	// request left DPF because the System ID lookup failed, the context was already done, the
-	// connection, the proxy connection or the name lookup failed, or DPF refused the BMC's certificate
-	// in the TLS handshake. Or the BMC answered 408 Request Timeout or 429 Too Many Requests, which it
+	// connection, the proxy connection or the name lookup failed, DPF refused the BMC's certificate in
+	// the TLS handshake, or the transport failed in any other way before it wrote the request, as when
+	// the handshake timed out. Or the BMC answered 408 Request Timeout or 429 Too Many Requests, which it
 	// sends without processing the request, even when the rest of its answer was lost. The error wraps
 	// the cause, so HasHTTPStatus still reports a credential failure of the lookup.
 	ErrUEFIPasswordNotSent = errors.New("the UEFI password change was not sent")
@@ -72,14 +73,14 @@ var (
 	// ErrUEFIPasswordUnsupported means the platform or the BMC firmware cannot change the UEFI
 	// password over Redfish.
 	ErrUEFIPasswordUnsupported = errors.New("the UEFI password cannot be changed over Redfish on this BMC")
-	// ErrUEFIPasswordChangeFailed is any other refusal.
+	// ErrUEFIPasswordChangeFailed is any other refusal, and a redirect: the client does not follow
+	// it, so the BMC did not process the change at the address it was sent to.
 	ErrUEFIPasswordChangeFailed = errors.New("the BMC refused the UEFI password change")
 	// ErrUEFIPasswordOutcomeUnknown means no answer settles the change: the transport failed after the
 	// connection was set up, or the deadline passed after the request was handed to it, so it may have
-	// reached the BMC, or the BMC answered with a 5xx, or with a status below 400 other than 200 and
-	// 204, such as 202 Accepted or a redirect, which is not followed. The BMC may have accepted the
-	// change. A BF4 BMC refuses the same change sent again once it accepted it, so a caller must not
-	// resend it as it is.
+	// reached the BMC, or the BMC answered with a 5xx, or with a 2xx other than 200 and 204, such as
+	// 202 Accepted. The BMC may have accepted the change. A BF4 BMC refuses the same change sent again
+	// once it accepted it, so a caller must not resend it as it is.
 	ErrUEFIPasswordOutcomeUnknown = errors.New("the outcome of the UEFI password change is unknown")
 )
 
@@ -186,7 +187,14 @@ func (c *Client) sendUEFIPasswordChangeTo(ctx context.Context, change uefiPasswo
 	if err := ctx.Err(); err != nil {
 		return false, fmt.Errorf("%w: %w", ErrUEFIPasswordNotSent, uefiPasswordRequestError(change.method, nil, err))
 	}
-	resp, err := c.changeClient().R().SetContext(ctx).
+	// Whether the transport wrote the request decides what a failure without an answer means: a
+	// request it never wrote did not leave DPF, whatever failed before: the dial or the proxy
+	// connection, the name lookup, or a TLS handshake that rejected the BMC's certificate (by Go's
+	// verification or by DPF's own against the DPF CA) or timed out. Any failure after the write can
+	// come after the BMC read the request, so its outcome is unknown.
+	var written atomic.Bool
+	trace := &httptrace.ClientTrace{WroteHeaders: func() { written.Store(true) }}
+	resp, err := c.changeClient().R().SetContext(httptrace.WithClientTrace(ctx, trace)).
 		SetHeader("Content-Type", "application/json").
 		SetBody(change.body).
 		SetPathParam("SYSTEM_ID", systemID).
@@ -194,7 +202,8 @@ func (c *Client) sendUEFIPasswordChangeTo(ctx context.Context, change uefiPasswo
 	if err != nil {
 		// The BMC can answer and then lose the rest of its answer. A status it sends before processing
 		// a request still counts, and a 401 still drops idle connections, as below.
-		if resp != nil && resp.RawResponse != nil {
+		answered := resp != nil && resp.RawResponse != nil
+		if answered {
 			switch status := resp.StatusCode(); {
 			case notProcessed(status):
 				return false, newUEFIPasswordError(resp, ErrUEFIPasswordNotSent)
@@ -206,7 +215,7 @@ func (c *Client) sendUEFIPasswordChangeTo(ctx context.Context, change uefiPasswo
 			}
 		}
 		class := ErrUEFIPasswordOutcomeUnknown
-		if requestNeverSent(err) {
+		if !answered && !written.Load() {
 			class = ErrUEFIPasswordNotSent
 		}
 		return false, fmt.Errorf("%w: %w", class, uefiPasswordRequestError(change.method, resp, withCtxErr(ctx, err)))
@@ -214,9 +223,14 @@ func (c *Client) sendUEFIPasswordChangeTo(ctx context.Context, change uefiPasswo
 	switch status := resp.StatusCode(); {
 	case PasswordChangeAccepted(resp):
 		return false, nil
-	case status < http.StatusBadRequest:
-		// Another 2xx, such as 202 Accepted, or a redirect, which is not followed.
+	case status < http.StatusMultipleChoices:
+		// Another 2xx, such as 202 Accepted: the BMC took the request, and may have made the change.
 		return false, newUEFIPasswordError(resp, ErrUEFIPasswordOutcomeUnknown)
+	case status < http.StatusBadRequest:
+		// A redirect, which is not followed: the BMC did not process the change here. Sending it again
+		// later is safe even if it did: a BF4 BMC refuses the resend and cancels the change, which
+		// leaves the UEFI and DPF's record on the previous password.
+		return false, newUEFIPasswordError(resp, ErrUEFIPasswordChangeFailed)
 	case status == http.StatusNotFound:
 		return true, newUEFIPasswordError(resp, ErrUEFIPasswordUnsupported)
 	case status == http.StatusMethodNotAllowed:
@@ -242,21 +256,6 @@ func (c *Client) sendUEFIPasswordChangeTo(ctx context.Context, change uefiPasswo
 // can be sent again: 408 Request Timeout and 429 Too Many Requests.
 func notProcessed(status int) bool {
 	return status == http.StatusRequestTimeout || status == http.StatusTooManyRequests
-}
-
-// requestNeverSent reports whether a transport error shows that the request never left DPF: the
-// connection or the proxy connection could not be set up, the BMC's name did not resolve, or DPF
-// refused the BMC's certificate, which ends the TLS handshake before any request. Any other transport
-// error can come after the BMC read the request: a reset or a timeout on an open connection, or a
-// malformed TLS record, which Go also reports on an established connection.
-func requestNeverSent(err error) bool {
-	var opErr *net.OpError
-	if errors.As(err, &opErr) && (opErr.Op == "dial" || opErr.Op == "proxyconnect") {
-		return true
-	}
-	var dnsErr *net.DNSError
-	var certErr *tls.CertificateVerificationError
-	return errors.As(err, &dnsErr) || errors.As(err, &certErr)
 }
 
 // bf3UEFIPasswordStage is the BF3 Bios/Settings PATCH that stages a UEFI password change.

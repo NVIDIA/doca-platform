@@ -24,6 +24,7 @@ import (
 	operatorv1 "github.com/nvidia/doca-platform/api/operator/v1alpha1"
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	rfclient "github.com/nvidia/doca-platform/internal/provisioning/controllers/dpu/state/redfish/client"
+	dutil "github.com/nvidia/doca-platform/internal/provisioning/controllers/dpu/util"
 	"github.com/nvidia/doca-platform/internal/utils"
 	"github.com/nvidia/doca-platform/pkg/conditions"
 
@@ -73,6 +74,7 @@ func (r *DPUDeviceReconciler) reconcileSteps() []reconcileStep {
 		r.reconcileServerCertificate,
 		r.reconcileCATrust,
 		r.syncDynamicFields,
+		r.reconcileUEFIPassword,
 	}
 }
 
@@ -174,6 +176,7 @@ func (r *DPUDeviceReconciler) skipHWProvisioningIfLabeled(ctx context.Context, d
 	conditions.AddTrue(dpuDevice, provisioningv1.ConditionDpuDeviceInitialized)
 	conditions.AddTrue(dpuDevice, provisioningv1.ConditionDpuDeviceDiscovered)
 	conditions.AddTrue(dpuDevice, provisioningv1.ConditionDpuDeviceReady)
+	setUEFIPasswordSkipped(dpuDevice, "the device has the skip-hw-provisioning label")
 	setDPUDeviceLabels(dpuDevice)
 	return ctrl.Result{}, true, nil
 }
@@ -300,9 +303,37 @@ func (r *DPUDeviceReconciler) reconcileCATrust(ctx context.Context, dpuDevice *p
 	return ctrl.Result{}, false, nil
 }
 
+// reconcileUEFIPassword stages the uefiPassword of the device's BMC credential Secret through the
+// BMC, and records when a reboot applied it (see syncUEFIPassword). DPF sets the UEFI password only in
+// a zero-trust deployment, by the same rule as the bf.cfg filter of the DPU controller. It runs last,
+// after syncDynamicFields verified the BMC connection in this reconcile. It never stops
+// reconcile: its outcome goes to the UEFIPasswordReady condition, and its requeue is merged into the
+// result of reconcile.
+func (r *DPUDeviceReconciler) reconcileUEFIPassword(ctx context.Context, dpuDevice *provisioningv1.DPUDevice, state *reconcileState) (ctrl.Result, bool, error) {
+	if !zeroTrustDeployment(state.operatorConfig) {
+		setUEFIPasswordSkipped(dpuDevice, "DPF sets the UEFI password only in a zero-trust deployment")
+		return ctrl.Result{}, false, nil
+	}
+	state.result = soonestRequeue(state.result, r.syncUEFIPassword(ctx, dpuDevice))
+	return ctrl.Result{}, false, nil
+}
+
+// zeroTrustDeployment reports whether the DPFOperatorConfig sets up a zero-trust deployment, with the
+// rule the DPU controller uses (DPUOptions.ZeroTrustProvisioningFlow). Reconcile reaches the UEFI
+// password step only for a device installed through Redfish, which is what a configuration without
+// deploymentMode falls back to.
+func zeroTrustDeployment(operatorConfig *operatorv1.DPFOperatorConfig) bool {
+	return dutil.DPUOptions{
+		DeploymentMode:      string(operatorConfig.Spec.DeploymentMode),
+		DPUInstallInterface: string(provisioningv1.InstallViaRedFish),
+	}.ZeroTrustProvisioningFlow()
+}
+
 // syncDynamicFields refreshes the device fields that are read from the BMC on every reconcile.
-// It runs last so that a BMC that is only reachable after certificate recovery is not blocked by
-// it. A failure always stops reconcile (see handleDynamicFieldsError).
+// It runs after the certificate steps, so that a BMC that is only reachable after certificate
+// recovery is not blocked by it, and before the UEFI password step, so that a certificate DPF does
+// not trust is found and recovered before a UEFI password change is sent. A failure always stops
+// reconcile (see handleDynamicFieldsError).
 func (r *DPUDeviceReconciler) syncDynamicFields(ctx context.Context, dpuDevice *provisioningv1.DPUDevice, state *reconcileState) (ctrl.Result, bool, error) {
 	err := r.reconcileDynamicFields(ctx, dpuDevice)
 	if err == nil {

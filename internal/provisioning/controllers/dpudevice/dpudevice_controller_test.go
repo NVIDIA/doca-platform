@@ -2990,6 +2990,42 @@ var _ = Describe("DPUDeviceController Non exported", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(other).To(BeNil())
 		})
+
+		DescribeTable("should return the other device while it still uses the secret outside its spec",
+			func(otherStatus provisioningv1.DPUDeviceStatus) {
+				dpuDevice := &provisioningv1.DPUDevice{
+					ObjectMeta: metav1.ObjectMeta{Name: "device-a", Namespace: testNamespace},
+					Spec: provisioningv1.DPUDeviceSpec{
+						BMCCredentialSecretName: ptr.To(perDeviceSecretV1),
+					},
+				}
+				// device-b has moved its spec to v2, but still uses v1.
+				otherDevice := &provisioningv1.DPUDevice{
+					ObjectMeta: metav1.ObjectMeta{Name: "device-b", Namespace: testNamespace},
+					Spec: provisioningv1.DPUDeviceSpec{
+						BMCCredentialSecretName: ptr.To(perDeviceSecretV2),
+					},
+					Status: otherStatus,
+				}
+				Expect(fakeClient.Create(ctx, otherDevice)).To(Succeed())
+
+				other, err := reconciler.findOtherDeviceUsingBMCCredentialSecret(ctx, dpuDevice)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(other).NotTo(BeNil())
+				Expect(other.Name).To(Equal("device-b"))
+			},
+			Entry("its status still names the secret, during its rotation", provisioningv1.DPUDeviceStatus{
+				BMCCredentialSecretName: ptr.To(perDeviceSecretV1),
+			}),
+			Entry("its UEFI still holds the secret's uefiPassword", provisioningv1.DPUDeviceStatus{
+				BMCCredentialSecretName: ptr.To(perDeviceSecretV2),
+				UEFIPasswordSecretName:  ptr.To(perDeviceSecretV1),
+			}),
+			Entry("a change to the secret's uefiPassword waits for a reboot", provisioningv1.DPUDeviceStatus{
+				BMCCredentialSecretName:      ptr.To(perDeviceSecretV2),
+				UEFIPasswordStagedSecretName: ptr.To(perDeviceSecretV1),
+			}),
+		)
 	})
 
 	Context("credential finalizer management", func() {

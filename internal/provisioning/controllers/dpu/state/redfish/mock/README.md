@@ -111,10 +111,11 @@ All responses follow the Redfish specification with:
 The mock models the DPU UEFI menu password as BF3 and BF4 BMCs handle it:
 
 - **BF3**: `PATCH Bios/Settings` with `CurrentUefiPassword` and `UefiPassword` stages a change, and `GET Bios/Settings` shows it in clear text until the next Arm boot. The boot applies the change only when the current password matches and the new one has 12 to 64 characters; either way it consumes it. `GET Bios` lists both attributes empty, with a `DateTime` that changes at each boot.
-- **BF4**: `Bios.ChangePassword` for `ArmBios` checks the old password, the length (15 to 25) and ASCII, but not the character classes. From a 200 on, the BMC treats the new password as current; the UEFI applies it at the next Arm boot. Refusals of a wrong old password, a length, another `PasswordName` or a BMC that needs a UEFI boot first use the 401 `ResourceAtUriUnauthorized` form a BF4 BMC answers with or, after `SetUEFIPasswordDocumentedErrors(true)`, the documented 400 `GeneralError` form. A non-ASCII new password always gets 400 `PropertyValueFormatError`.
+- **BF4**: `Bios.ChangePassword` for `ArmBios` checks the old password, the length (15 to 25) and ASCII, but not the character classes. From a 200 on, the BMC treats the new password as current; the UEFI applies it at the next Arm boot. A second change while one waits replaces it, and a refused change (wrong old password, length or ASCII) cancels it. Refusals of a wrong old password, a length, another `PasswordName` or a BMC that needs a UEFI boot first use the 401 `ResourceAtUriUnauthorized` form a BF4 BMC answers with or, after `SetUEFIPasswordDocumentedErrors(true)`, the documented 400 `GeneralError` form. A non-ASCII new password always gets 400 `PropertyValueFormatError`.
 - **CMX**: no `Bios.ChangePassword` action (404). BF3 answers it with 500.
 - A `Bios/Settings` PATCH with UEFI password attributes gets 400 `PropertyUnknown` on BF4 and CMX, and on BF3 until the UEFI has booted after a BMC factory reset.
 - Arm boots through the system, chassis and SoC resets apply or consume a staged change. A BMC factory reset drops a staged change and the BMC's UEFI password state until the UEFI boots again (BF4 answers "UEFI must set password first"); the UEFI keeps its password.
+- Every Arm boot dates itself: on BF3 in the `Bios` `DateTime` attribute, on BF4 in `BootProgress.LastStateTime` of the system. Before the first boot a BF4 reports a date in 1970, as a BF3 always does.
 
 ## Testing
 
@@ -261,6 +262,21 @@ Returns the password the UEFI holds: the one its menu accepts, not a staged one.
 
 #### SetUEFIPasswordDocumentedErrors(documented bool)
 Makes BF4 `Bios.ChangePassword` refuse with the documented 400 `GeneralError` form instead of the 401 `ResourceAtUriUnauthorized` form a BF4 BMC answers with.
+
+#### BootArm()
+Models an Arm boot that does not go through Redfish, such as a reboot from the DPU OS: the UEFI applies or consumes a staged change, and the boot is dated.
+
+#### ResetUEFIPasswordState()
+Applies what a BMC factory reset does to the UEFI password state, without the rest of the reset: the staged change is dropped, and until the next Arm boot a BF3 BMC lists no UEFI password attribute and a BF4 BMC answers "UEFI must set password first".
+
+#### SetUEFIClock(now func() time.Time)
+Sets the clock that dates Arm boots (the BF3 `DateTime`, the BF4 `LastStateTime`), so that a test can put a boot after a change it staged.
+
+#### FailNextUEFIPasswordChange(status int, apply bool)
+Makes the next UEFI password change, a BF4 `Bios.ChangePassword` or a `Bios/Settings` PATCH with UEFI password attributes, answer `status` with an empty body. With `apply`, the mock first handles the change as usual, as a BMC whose answer is lost does; without it, the change is dropped.
+
+#### UEFIPasswordChangeRequests() int
+Returns how many UEFI password changes the mock received.
 
 ## Contributing
 
