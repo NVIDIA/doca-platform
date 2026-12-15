@@ -1660,15 +1660,15 @@ func TestExposeMemosDevice(t *testing.T) {
 	assertCallOrder(t, mock.methodsCalled(), []string{
 		"doca_nvme_set_config",
 		"doca_nvme_subsystem_create",
-		"doca_nvme_subsystem_ns_create",
+		"doca_nvme_ns_create",
 		"pci_switch_port_create",
-		"doca_nvme_subsystem_controller_create",
-		"doca_nvme_subsystem_controller_hotplug",
+		"doca_nvme_controller_create",
+		"doca_nvme_controller_hotplug",
 	})
 
 	// The namespace is a KV namespace over the MEMOS volume: that pairing is what
 	// makes the volume reachable by host KV clients.
-	nsParams := mock.paramsFor("doca_nvme_subsystem_ns_create")
+	nsParams := mock.paramsFor("doca_nvme_ns_create")
 	if nsParams["csi"] != CSIKV {
 		t.Errorf("csi = %v, want %v", nsParams["csi"], CSIKV)
 	}
@@ -1691,18 +1691,31 @@ func TestExposeMemosDevice(t *testing.T) {
 	}
 
 	// The controller binds to the switch port that was just created.
-	if got := mock.paramsFor("doca_nvme_subsystem_controller_create")["vuid"]; got != funcVUID {
+	if got := mock.paramsFor("doca_nvme_controller_create")["vuid"]; got != funcVUID {
 		t.Errorf("controller vuid = %v, want %v", got, funcVUID)
 	}
 	if got := mock.paramsFor("pci_switch_port_create")["type"]; got != PCIPortTypeNVMe {
 		t.Errorf("port type = %v, want %v", got, PCIPortTypeNVMe)
 	}
-	hotplugParams := mock.paramsFor("doca_nvme_subsystem_controller_hotplug")
-	if hotplugParams["subsystem_name"] != "nvme_subsys_memos_vol_1" {
-		t.Errorf("hotplug subsystem_name = %v, want the volume's subsystem nvme_subsys_memos_vol_1", hotplugParams["subsystem_name"])
+	// The namespace and controller are named after the volume, prefixed so they
+	// do not collide with the MEMOS volume in SNAP's service-wide name registry.
+	if got := nsParams["ns_name"]; got != "nvme_ns_memos_vol_1" {
+		t.Errorf("ns_name = %v, want nvme_ns_memos_vol_1", got)
 	}
-	if hotplugParams["cntl_id"] != 0 {
-		t.Errorf("hotplug cntl_id = %v, want 0", hotplugParams["cntl_id"])
+	ctrlParams := mock.paramsFor("doca_nvme_controller_create")
+	if ctrlParams["ctrl_name"] != "nvme_ctrl_memos_vol_1" || ctrlParams["ctrl_id"] != 0 {
+		t.Errorf("ctrl_name/ctrl_id = %v/%v, want nvme_ctrl_memos_vol_1/0", ctrlParams["ctrl_name"], ctrlParams["ctrl_id"])
+	}
+	// A namespace is active only on controllers it is attached to, so the
+	// controller attaches it at create.
+	if got, _ := ctrlParams["ns_list"].([]string); !slices.Equal(got, []string{"nvme_ns_memos_vol_1"}) {
+		t.Errorf("ns_list = %v, want [nvme_ns_memos_vol_1]", ctrlParams["ns_list"])
+	}
+	if mock.countOf("doca_nvme_controller_attach_ns") != 0 {
+		t.Errorf("a new controller attaches through ns_list, not attach_ns")
+	}
+	if got := mock.paramsFor("doca_nvme_controller_hotplug")["ctrl_name"]; got != "nvme_ctrl_memos_vol_1" {
+		t.Errorf("hotplug ctrl_name = %v, want nvme_ctrl_memos_vol_1", got)
 	}
 	if mock.countOf("pci_switch_port_set_power") != 0 {
 		t.Errorf("pci_switch_port_set_power should not run; hotplug is what publishes the controller")
@@ -1727,7 +1740,7 @@ func TestExposeMemosDeviceClaimsAStaticFunction(t *testing.T) {
 	for _, method := range []string{
 		"pci_switch_port_create",
 		"pci_switch_port_set_power",
-		"doca_nvme_subsystem_controller_hotplug",
+		"doca_nvme_controller_hotplug",
 	} {
 		if mock.countOf(method) != 0 {
 			t.Errorf("%s should not run for a static function", method)
@@ -1766,10 +1779,10 @@ func TestExposeMemosDeviceIsIdempotent(t *testing.T) {
 	// function and a host-visible namespace.
 	for _, method := range []string{
 		"doca_nvme_subsystem_create",
-		"doca_nvme_subsystem_ns_create",
+		"doca_nvme_ns_create",
 		"pci_switch_port_create",
-		"doca_nvme_subsystem_controller_create",
-		"doca_nvme_subsystem_controller_hotplug",
+		"doca_nvme_controller_create",
+		"doca_nvme_controller_hotplug",
 	} {
 		if count := mock.countOf(method); count != 1 {
 			t.Errorf("%s called %d times across two calls, want 1", method, count)
@@ -1798,6 +1811,7 @@ func TestExposeMemosDeviceReusesExistingNamespaceSubsystem(t *testing.T) {
 			NQN:           oldSubsystem,
 		}},
 		nvmeNamespaces: []DocaNvmeNamespace{{
+			NSName:        "legacy_ns",
 			NSID:          5,
 			CSI:           CSIKV,
 			Backend:       "memos_vol_1",
@@ -1835,7 +1849,7 @@ func TestExposeMemosDeviceReusesExistingNamespaceSubsystem(t *testing.T) {
 	if mock.countOf("doca_nvme_subsystem_create") != 0 {
 		t.Errorf("a new subsystem was created; the existing namespace's subsystem must be reused")
 	}
-	if mock.countOf("doca_nvme_subsystem_ns_create") != 0 {
+	if mock.countOf("doca_nvme_ns_create") != 0 {
 		t.Errorf("a new namespace was created; the existing one must be reused")
 	}
 
@@ -1846,9 +1860,117 @@ func TestExposeMemosDeviceReusesExistingNamespaceSubsystem(t *testing.T) {
 	if got := mock.nvmeControllers[0].SubsystemName; got != oldSubsystem {
 		t.Errorf("controller subsystem = %q, want the namespace's %q", got, oldSubsystem)
 	}
-	if got := mock.paramsFor("doca_nvme_subsystem_controller_create")["subsystem_name"]; got != oldSubsystem {
+	if got := mock.paramsFor("doca_nvme_controller_create")["subsystem_name"]; got != oldSubsystem {
 		t.Errorf("controller_create subsystem_name = %v, want %q", got, oldSubsystem)
 	}
+	// The existing namespace keeps its own name, so the controller attaches that.
+	if got, _ := mock.paramsFor("doca_nvme_controller_create")["ns_list"].([]string); !slices.Equal(got, []string{"legacy_ns"}) {
+		t.Errorf("ns_list = %v, want the existing namespace's [legacy_ns]", mock.paramsFor("doca_nvme_controller_create")["ns_list"])
+	}
+}
+
+// TestExposeMemosDeviceAttachesNamespaceToExistingController covers a retry
+// whose controller already exists but does not have the namespace attached, for
+// example because the namespace was recreated after the controller. The retry
+// must attach it, or the host would see a controller with no namespace.
+func TestExposeMemosDeviceAttachesNamespaceToExistingController(t *testing.T) {
+	mock := testMemosHotplugMock()
+	c := &client{rpcClient: mock}
+
+	_, _, _, funcVUID, err := c.ExposeMemosDevice(
+		testMemosDPUStatus(), testMemosHotplugSpec(), testMemosParameters())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	delete(mock.attachments, "nvme_ctrl_memos_vol_1")
+	mock.calls, mock.params = nil, nil
+
+	status := testMemosDPUStatus()
+	status.PCIDevices[0].FuncVUID = funcVUID
+	if _, _, _, _, err := c.ExposeMemosDevice(status, testMemosHotplugSpec(), testMemosParameters()); err != nil {
+		t.Fatalf("unexpected error on retry: %v", err)
+	}
+
+	if mock.countOf("doca_nvme_controller_create") != 0 {
+		t.Errorf("the existing controller must be reused")
+	}
+	params := mock.paramsFor("doca_nvme_controller_attach_ns")
+	if params["ctrl_name"] != "nvme_ctrl_memos_vol_1" || params["ns_name"] != "nvme_ns_memos_vol_1" {
+		t.Errorf("attach_ns params = %v, want nvme_ctrl_memos_vol_1 / nvme_ns_memos_vol_1", params)
+	}
+
+	// Once attached, a further retry leaves the attachment alone.
+	mock.calls, mock.params = nil, nil
+	if _, _, _, _, err := c.ExposeMemosDevice(status, testMemosHotplugSpec(), testMemosParameters()); err != nil {
+		t.Fatalf("unexpected error on the second retry: %v", err)
+	}
+	if mock.countOf("doca_nvme_controller_attach_ns") != 0 {
+		t.Errorf("an attached namespace must not be attached again")
+	}
+}
+
+// TestExposeMemosDeviceRecoversControllerWithoutFuncVUID covers a retry whose
+// previous call created the controller but never got its VUID onto the CR, for
+// example because the status update failed. The controller is found by its
+// volume-derived name, so the retry reuses its function instead of claiming
+// another one and colliding on the controller name.
+func TestExposeMemosDeviceRecoversControllerWithoutFuncVUID(t *testing.T) {
+	t.Run("hotplug", func(t *testing.T) {
+		mock := testMemosHotplugMock()
+		c := &client{rpcClient: mock}
+
+		_, pciBDF, _, funcVUID, err := c.ExposeMemosDevice(
+			testMemosDPUStatus(), testMemosHotplugSpec(), testMemosParameters())
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+
+		_, pciBDF2, _, funcVUID2, err := c.ExposeMemosDevice(
+			testMemosDPUStatus(), testMemosHotplugSpec(), testMemosParameters())
+		if err != nil {
+			t.Fatalf("unexpected error on retry: %v", err)
+		}
+		if funcVUID2 != funcVUID || pciBDF2 != pciBDF {
+			t.Errorf("retry returned (%q, %q), want the original (%q, %q)", funcVUID2, pciBDF2, funcVUID, pciBDF)
+		}
+		for _, method := range []string{"pci_switch_port_create", "doca_nvme_controller_create", "doca_nvme_controller_hotplug"} {
+			if count := mock.countOf(method); count != 1 {
+				t.Errorf("%s called %d times across two calls, want 1", method, count)
+			}
+		}
+	})
+
+	t.Run("static", func(t *testing.T) {
+		mock := testMemosStaticMock()
+		mock.nvmeFunctions = append(mock.nvmeFunctions, DocaNvmeEmulationFunction{
+			VUID:   "MT2333XZ0NVMES1D0F1",
+			Kind:   FunctionKindStatic,
+			BDF:    "5f:00.1",
+			EmuMgr: "mlx5_0",
+		})
+		c := &client{rpcClient: mock}
+
+		_, pciBDF, _, funcVUID, err := c.ExposeMemosDevice(
+			testMemosDPUStatus(), snapstoragev1.VolumeAttachmentSpec{}, testMemosParameters())
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		// SNAP reports the claimed function as carrying the controller, so it is
+		// no longer free.
+		mock.nvmeFunctions[0].Controller = "nvme_ctrl_memos_vol_1"
+
+		_, pciBDF2, _, funcVUID2, err := c.ExposeMemosDevice(
+			testMemosDPUStatus(), snapstoragev1.VolumeAttachmentSpec{}, testMemosParameters())
+		if err != nil {
+			t.Fatalf("unexpected error on retry: %v", err)
+		}
+		if funcVUID2 != funcVUID || pciBDF2 != pciBDF {
+			t.Errorf("retry returned (%q, %q), want the original (%q, %q)", funcVUID2, pciBDF2, funcVUID, pciBDF)
+		}
+		if count := mock.countOf("doca_nvme_controller_create"); count != 1 {
+			t.Errorf("doca_nvme_controller_create called %d times across two calls, want 1", count)
+		}
+	})
 }
 
 func TestExposeMemosDeviceDefaultsToEverySupportedManager(t *testing.T) {
@@ -1954,16 +2076,21 @@ func TestDestroyMemosDevice(t *testing.T) {
 	// Hotunplug retracts the namespace from the host before anything backing it
 	// is torn down, and the port is only destroyed once nothing is bound to it.
 	assertCallOrder(t, mock.methodsCalled(), []string{
-		"doca_nvme_subsystem_controller_hotunplug",
-		"doca_nvme_subsystem_controller_destroy",
-		"doca_nvme_subsystem_ns_destroy",
+		"doca_nvme_controller_hotunplug",
+		"doca_nvme_controller_destroy",
+		"doca_nvme_ns_destroy",
 		"doca_nvme_subsystem_destroy",
 		"pci_switch_port_destroy",
 	})
 
-	unplugParams := mock.paramsFor("doca_nvme_subsystem_controller_hotunplug")
-	if unplugParams["cntl_id"] != 0 {
-		t.Errorf("hotunplug cntl_id = %v, want 0", unplugParams["cntl_id"])
+	if got := mock.paramsFor("doca_nvme_controller_hotunplug")["ctrl_name"]; got != "nvme_ctrl_memos_vol_1" {
+		t.Errorf("hotunplug ctrl_name = %v, want nvme_ctrl_memos_vol_1", got)
+	}
+	if got := mock.paramsFor("doca_nvme_controller_destroy")["ctrl_name"]; got != "nvme_ctrl_memos_vol_1" {
+		t.Errorf("controller destroy ctrl_name = %v, want nvme_ctrl_memos_vol_1", got)
+	}
+	if got := mock.paramsFor("doca_nvme_ns_destroy")["ns_name"]; got != "nvme_ns_memos_vol_1" {
+		t.Errorf("ns destroy ns_name = %v, want nvme_ns_memos_vol_1", got)
 	}
 	if mock.countOf("pci_switch_port_set_power") != 0 {
 		t.Errorf("pci_switch_port_set_power should not run; hotunplug is what retracts the controller")
@@ -1999,7 +2126,7 @@ func TestDestroyMemosDeviceRecoversAfterFailedTeardown(t *testing.T) {
 
 	// The first teardown fails at controller destroy, which runs after the
 	// hotunplug that clears the port's BDF.
-	mock.failMethod = "doca_nvme_subsystem_controller_destroy"
+	mock.failMethod = "doca_nvme_controller_destroy"
 	if err := c.DestroyMemosDevice(funcVUID, nsid, pciBDF, true, "memos_vol_1"); err == nil {
 		t.Fatalf("expected the injected controller-destroy failure")
 	}
@@ -2018,8 +2145,8 @@ func TestDestroyMemosDeviceRecoversAfterFailedTeardown(t *testing.T) {
 	}
 
 	assertCallOrder(t, mock.methodsCalled(), []string{
-		"doca_nvme_subsystem_controller_destroy",
-		"doca_nvme_subsystem_ns_destroy",
+		"doca_nvme_controller_destroy",
+		"doca_nvme_ns_destroy",
 		"doca_nvme_subsystem_destroy",
 		"pci_switch_port_destroy",
 	})
@@ -2052,7 +2179,7 @@ func TestDestroyMemosDeviceReleasesSubsystemAfterControllerDestroyed(t *testing.
 
 	// The first teardown fails at namespace destroy, which runs after the
 	// controller has already been destroyed.
-	mock.failMethod = "doca_nvme_subsystem_ns_destroy"
+	mock.failMethod = "doca_nvme_ns_destroy"
 	if err := c.DestroyMemosDevice(funcVUID, nsid, pciBDF, true, "memos_vol_1"); err == nil {
 		t.Fatalf("expected the injected namespace-destroy failure")
 	}
@@ -2073,7 +2200,7 @@ func TestDestroyMemosDeviceReleasesSubsystemAfterControllerDestroyed(t *testing.
 
 	// The retry has no controller to name the subsystem, so it must fall back to
 	// the volume name to find and release the namespace and subsystem.
-	if mock.countOf("doca_nvme_subsystem_ns_destroy") != 1 {
+	if mock.countOf("doca_nvme_ns_destroy") != 1 {
 		t.Errorf("expected the namespace to be destroyed on retry, calls=%v", mock.methodsCalled())
 	}
 	if mock.countOf("doca_nvme_subsystem_destroy") != 1 {
@@ -2107,7 +2234,7 @@ func TestDestroyMemosDeviceKeepsAStaticFunction(t *testing.T) {
 	for _, method := range []string{
 		"pci_switch_port_set_power",
 		"pci_switch_port_destroy",
-		"doca_nvme_subsystem_controller_hotunplug",
+		"doca_nvme_controller_hotunplug",
 	} {
 		if mock.countOf(method) != 0 {
 			t.Errorf("%s should not run for a static function", method)
@@ -2120,9 +2247,8 @@ func TestDestroyMemosDeviceKeepsAStaticFunction(t *testing.T) {
 
 // TestExposeMemosDeviceIsolatesVolumesInDistinctSubsystems attaches two volumes
 // and proves each lands in its own subsystem holding exactly one namespace and
-// one controller. That is what keeps a PCI function seeing only its own volume's
-// namespace: nothing associates a namespace with a controller other than sharing
-// a subsystem, so distinct subsystems are what isolate the attachments.
+// one controller, with only its own namespace attached. That is what keeps a PCI
+// function seeing only its own volume's namespace.
 func TestExposeMemosDeviceIsolatesVolumesInDistinctSubsystems(t *testing.T) {
 	mock := testMemosHotplugMock()
 	c := &client{rpcClient: mock}
@@ -2165,6 +2291,12 @@ func TestExposeMemosDeviceIsolatesVolumesInDistinctSubsystems(t *testing.T) {
 				volume, entry.namespaces, entry.controllers)
 		}
 	}
+	for _, volume := range []string{"memos_vol_1", "memos_vol_2"} {
+		attached := mock.attachments[memosControllerName(volume)]
+		if !slices.Equal(attached, []string{memosNamespaceName(volume)}) {
+			t.Errorf("controller of %q has %v attached, want only its own namespace", volume, attached)
+		}
+	}
 }
 
 // TestDestroyMemosDeviceLeavesOtherVolumesIntact tears one volume down and proves
@@ -2195,7 +2327,7 @@ func TestDestroyMemosDeviceLeavesOtherVolumesIntact(t *testing.T) {
 	if mock.countOf("doca_nvme_subsystem_destroy") != 1 {
 		t.Errorf("the detached volume's dedicated subsystem should be destroyed")
 	}
-	if mock.countOf("doca_nvme_subsystem_ns_destroy") != 1 {
+	if mock.countOf("doca_nvme_ns_destroy") != 1 {
 		t.Errorf("expected the requested namespace to be destroyed")
 	}
 
@@ -2242,9 +2374,9 @@ func TestDestroyMemosDeviceToleratesMissingObjects(t *testing.T) {
 	}
 
 	for _, method := range []string{
-		"doca_nvme_subsystem_controller_hotunplug",
-		"doca_nvme_subsystem_controller_destroy",
-		"doca_nvme_subsystem_ns_destroy",
+		"doca_nvme_controller_hotunplug",
+		"doca_nvme_controller_destroy",
+		"doca_nvme_ns_destroy",
 		"pci_switch_port_destroy",
 	} {
 		if mock.countOf(method) != 0 {

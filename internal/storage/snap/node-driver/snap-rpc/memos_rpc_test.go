@@ -38,6 +38,8 @@ type MockMemosClient struct {
 	nvmeSubsystems  []DocaNvmeSubsystem
 	nvmeNamespaces  []DocaNvmeNamespace
 	nvmeControllers []DocaNvmeController
+	// attachments maps a controller name to the namespaces attached to it.
+	attachments map[string][]string
 
 	// failMethod makes that one method return an error.
 	failMethod string
@@ -163,7 +165,7 @@ func (m *MockMemosClient) payloadFor(method string, params map[string]interface{
 	case "doca_nvme_set_config":
 		return nil, nil
 	case "doca_nvme_get_subsystems":
-		return m.nvmeSubsystems, nil
+		return m.subsystemsWithControllers(), nil
 	case "doca_nvme_get_namespaces":
 		return m.nvmeNamespaces, nil
 	case "doca_nvme_get_controllers":
@@ -183,43 +185,79 @@ func (m *MockMemosClient) payloadFor(method string, params map[string]interface{
 		}
 		m.nvmeSubsystems = kept
 		return nil, nil
-	case "doca_nvme_subsystem_ns_create":
+	case "doca_nvme_ns_create":
+		nsName := params["ns_name"].(string)
+		if m.nameTaken(nsName) {
+			return nil, fmt.Errorf("an object named '%s' already exists", nsName)
+		}
 		m.nvmeNamespaces = append(m.nvmeNamespaces, DocaNvmeNamespace{
+			NSName:        nsName,
 			NSID:          params["ns_id"].(int),
 			CSI:           params["csi"].(string),
+			NGUID:         params["nguid"].(string),
 			Backend:       params["backend_name"].(string),
 			SubsystemName: params["subsystem_name"].(string),
 		})
 		return nil, nil
-	case "doca_nvme_subsystem_ns_destroy":
-		kept := m.nvmeNamespaces[:0]
-		for _, ns := range m.nvmeNamespaces {
-			if ns.SubsystemName != params["subsystem_name"].(string) || ns.NSID != params["ns_id"].(int) {
-				kept = append(kept, ns)
+	case "doca_nvme_ns_destroy":
+		nsName := params["ns_name"].(string)
+		for ctrlName, attached := range m.attachments {
+			if slices.Contains(attached, nsName) {
+				return nil, fmt.Errorf("namespace '%s' is attached to controller '%s'; detach it first", nsName, ctrlName)
 			}
 		}
-		m.nvmeNamespaces = kept
-		return nil, nil
-	case "doca_nvme_subsystem_controller_create":
-		m.nvmeControllers = append(m.nvmeControllers, DocaNvmeController{
-			CntlID:        params["cntl_id"].(int),
-			SubsystemName: params["subsystem_name"].(string),
-			VUID:          params["vuid"].(string),
+		m.nvmeNamespaces = slices.DeleteFunc(m.nvmeNamespaces, func(ns DocaNvmeNamespace) bool {
+			return ns.NSName == nsName
 		})
 		return nil, nil
-	case "doca_nvme_subsystem_controller_destroy":
-		kept := m.nvmeControllers[:0]
-		for _, ctrl := range m.nvmeControllers {
-			if ctrl.SubsystemName != params["subsystem_name"].(string) || ctrl.CntlID != params["cntl_id"].(int) {
-				kept = append(kept, ctrl)
+	case "doca_nvme_controller_create":
+		ctrlName := params["ctrl_name"].(string)
+		if m.nameTaken(ctrlName) {
+			return nil, fmt.Errorf("an object named '%s' already exists", ctrlName)
+		}
+		subsystemName := params["subsystem_name"].(string)
+		nsList, _ := params["ns_list"].([]string)
+		for _, nsName := range nsList {
+			if !m.namespaceInSubsystem(nsName, subsystemName) {
+				return nil, fmt.Errorf("namespace '%s' is not in subsystem '%s'", nsName, subsystemName)
 			}
 		}
-		m.nvmeControllers = kept
+		m.nvmeControllers = append(m.nvmeControllers, DocaNvmeController{
+			CtrlName:      ctrlName,
+			CtrlID:        params["ctrl_id"].(int),
+			SubsystemName: subsystemName,
+			VUID:          params["vuid"].(string),
+		})
+		m.attach(ctrlName, nsList...)
 		return nil, nil
-	case "doca_nvme_subsystem_controller_hotplug":
+	case "doca_nvme_controller_destroy":
+		ctrlName := params["ctrl_name"].(string)
+		m.nvmeControllers = slices.DeleteFunc(m.nvmeControllers, func(ctrl DocaNvmeController) bool {
+			return ctrl.CtrlName == ctrlName
+		})
+		delete(m.attachments, ctrlName)
+		return nil, nil
+	case "doca_nvme_controller_attach_ns":
+		ctrlName, nsName := params["ctrl_name"].(string), params["ns_name"].(string)
+		ctrl, found := m.controllerByName(ctrlName)
+		if !found {
+			return nil, fmt.Errorf("controller '%s' not found", ctrlName)
+		}
+		if !m.namespaceInSubsystem(nsName, ctrl.SubsystemName) {
+			return nil, fmt.Errorf("namespace '%s' is not in subsystem '%s'", nsName, ctrl.SubsystemName)
+		}
+		m.attach(ctrlName, nsName)
+		return nil, nil
+	case "doca_nvme_controller_detach_ns":
+		ctrlName, nsName := params["ctrl_name"].(string), params["ns_name"].(string)
+		m.attachments[ctrlName] = slices.DeleteFunc(m.attachments[ctrlName], func(name string) bool {
+			return name == nsName
+		})
+		return nil, nil
+	case "doca_nvme_controller_hotplug":
 		m.setSwitchPortPowerForController(params, true)
 		return nil, nil
-	case "doca_nvme_subsystem_controller_hotunplug":
+	case "doca_nvme_controller_hotunplug":
 		m.setSwitchPortPowerForController(params, false)
 		return nil, nil
 	}
@@ -227,17 +265,66 @@ func (m *MockMemosClient) payloadFor(method string, params map[string]interface{
 	return nil, fmt.Errorf("unexpected method %s", method)
 }
 
-// setSwitchPortPowerForController powers the PCI switch port bound to the
-// controller named by subsystem_name and cntl_id. Hotplug is what assigns the
-// BDF the host sees.
-func (m *MockMemosClient) setSwitchPortPowerForController(params map[string]interface{}, on bool) {
-	subsystem, _ := params["subsystem_name"].(string)
-	cntlID, _ := params["cntl_id"].(int)
-	for _, ctrl := range m.nvmeControllers {
-		if ctrl.SubsystemName == subsystem && ctrl.CntlID == cntlID {
-			m.setSwitchPortPowerByVUID(ctrl.VUID, on)
-			return
+// nameTaken reports whether a controller or namespace already uses name; SNAP
+// keeps both in one service-wide registry.
+func (m *MockMemosClient) nameTaken(name string) bool {
+	if _, found := m.controllerByName(name); found {
+		return true
+	}
+	return slices.ContainsFunc(m.nvmeNamespaces, func(ns DocaNvmeNamespace) bool { return ns.NSName == name })
+}
+
+// controllerByName returns the mock's controller with the given name.
+func (m *MockMemosClient) controllerByName(ctrlName string) (DocaNvmeController, bool) {
+	return DocaNvmeFindControllerByName(m.nvmeControllers, ctrlName)
+}
+
+// namespaceInSubsystem reports whether the named namespace belongs to the
+// subsystem; SNAP only attaches a namespace to controllers of its subsystem.
+func (m *MockMemosClient) namespaceInSubsystem(nsName, subsystemName string) bool {
+	return slices.ContainsFunc(m.nvmeNamespaces, func(ns DocaNvmeNamespace) bool {
+		return ns.NSName == nsName && ns.SubsystemName == subsystemName
+	})
+}
+
+// attach records the namespaces as active on the controller, ignoring ones
+// already attached.
+func (m *MockMemosClient) attach(ctrlName string, nsNames ...string) {
+	if m.attachments == nil {
+		m.attachments = map[string][]string{}
+	}
+	for _, nsName := range nsNames {
+		if !slices.Contains(m.attachments[ctrlName], nsName) {
+			m.attachments[ctrlName] = append(m.attachments[ctrlName], nsName)
 		}
+	}
+}
+
+// subsystemsWithControllers is the doca_nvme_get_subsystems view: each
+// subsystem with its controllers and the namespaces attached to them.
+func (m *MockMemosClient) subsystemsWithControllers() []DocaNvmeSubsystem {
+	subsystems := make([]DocaNvmeSubsystem, 0, len(m.nvmeSubsystems))
+	for _, subsystem := range m.nvmeSubsystems {
+		subsystem.Controllers = nil
+		for _, ctrl := range m.nvmeControllers {
+			if ctrl.SubsystemName == subsystem.SubsystemName {
+				subsystem.Controllers = append(subsystem.Controllers, DocaNvmeSubsystemController{
+					CtrlName:         ctrl.CtrlName,
+					CtrlID:           ctrl.CtrlID,
+					ActiveNamespaces: slices.Clone(m.attachments[ctrl.CtrlName]),
+				})
+			}
+		}
+		subsystems = append(subsystems, subsystem)
+	}
+	return subsystems
+}
+
+// setSwitchPortPowerForController powers the PCI switch port bound to the
+// controller named by ctrl_name. Hotplug is what assigns the BDF the host sees.
+func (m *MockMemosClient) setSwitchPortPowerForController(params map[string]interface{}, on bool) {
+	if ctrl, found := m.controllerByName(params["ctrl_name"].(string)); found {
+		m.setSwitchPortPowerByVUID(ctrl.VUID, on)
 	}
 }
 
@@ -308,7 +395,7 @@ func TestDocaNvmeSetConfig(t *testing.T) {
 
 func TestDocaNvmeNextControllerID(t *testing.T) {
 	// Controller IDs start at 0, unlike namespace IDs.
-	controllers := []DocaNvmeController{{SubsystemName: "subsys0", CntlID: 0}}
+	controllers := []DocaNvmeController{{SubsystemName: "subsys0", CtrlID: 0}}
 
 	if got := DocaNvmeNextControllerID(controllers, "subsys0"); got != 1 {
 		t.Errorf("next controller ID = %d, want 1", got)
@@ -435,44 +522,135 @@ func TestPCISwitchForType(t *testing.T) {
 	}
 }
 
-func TestDocaNvmeSubsystemControllerHotplug(t *testing.T) {
-	t.Run("sends subsystem name and controller ID", func(t *testing.T) {
+func TestDocaNvmeControllerHotplug(t *testing.T) {
+	t.Run("addresses the controller by name only", func(t *testing.T) {
 		client := &MockMemosClient{}
 
-		if err := DocaNvmeSubsystemControllerHotplug(NewMemosJSONRPCClient(client), "cmx0", 1); err != nil {
+		if err := DocaNvmeControllerHotplug(NewMemosJSONRPCClient(client), "nvme_ctrl_vol1"); err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
 
-		params := client.paramsFor("doca_nvme_subsystem_controller_hotplug")
-		if params["subsystem_name"] != "cmx0" {
-			t.Errorf("subsystem_name = %v, want cmx0", params["subsystem_name"])
-		}
-		if params["cntl_id"] != 1 {
-			t.Errorf("cntl_id = %v, want 1", params["cntl_id"])
+		params := client.paramsFor("doca_nvme_controller_hotplug")
+		want := map[string]interface{}{"ctrl_name": "nvme_ctrl_vol1"}
+		if fmt.Sprint(params) != fmt.Sprint(want) {
+			t.Errorf("params = %v, want %v", params, want)
 		}
 	})
 
-	t.Run("rejects an empty subsystem name", func(t *testing.T) {
+	t.Run("rejects an empty controller name", func(t *testing.T) {
 		client := &MockMemosClient{}
 
-		if err := DocaNvmeSubsystemControllerHotplug(NewMemosJSONRPCClient(client), "", 1); err == nil {
-			t.Fatalf("expected an error for an empty subsystem name")
+		if err := DocaNvmeControllerHotunplug(NewMemosJSONRPCClient(client), ""); err == nil {
+			t.Fatalf("expected an error for an empty controller name")
 		}
-		if client.countOf("doca_nvme_subsystem_controller_hotplug") != 0 {
-			t.Errorf("an invalid subsystem must not reach the RPC")
+		if client.countOf("doca_nvme_controller_hotunplug") != 0 {
+			t.Errorf("an invalid controller name must not reach the RPC")
+		}
+	})
+}
+
+func TestDocaNvmeControllerCreate(t *testing.T) {
+	t.Run("sends ctrl_name, ctrl_id and ns_list", func(t *testing.T) {
+		client := &MockMemosClient{
+			nvmeNamespaces: []DocaNvmeNamespace{{NSName: "nvme_ns_vol1", SubsystemName: "subsys0"}},
+		}
+
+		err := DocaNvmeControllerCreate(NewMemosJSONRPCClient(client), DocaNvmeControllerCreateRequest{
+			CtrlName:      "nvme_ctrl_vol1",
+			SubsystemName: "subsys0",
+			CtrlID:        2,
+			VUID:          "vuid0",
+			NSList:        []string{"nvme_ns_vol1"},
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+
+		params := client.paramsFor("doca_nvme_controller_create")
+		if params["ctrl_name"] != "nvme_ctrl_vol1" || params["ctrl_id"] != 2 {
+			t.Errorf("ctrl_name/ctrl_id = %v/%v, want nvme_ctrl_vol1/2", params["ctrl_name"], params["ctrl_id"])
+		}
+		if _, ok := params["cntl_id"]; ok {
+			t.Errorf("the renamed cntl_id must not be sent")
+		}
+		if !slices.Equal(params["ns_list"].([]string), []string{"nvme_ns_vol1"}) {
+			t.Errorf("ns_list = %v, want [nvme_ns_vol1]", params["ns_list"])
+		}
+		// A static PF rejects num_msix, so it must not be sent.
+		if _, ok := params["num_msix"]; ok {
+			t.Errorf("num_msix must not be sent")
 		}
 	})
 
-	t.Run("rejects a controller ID outside 0-0xFFEF", func(t *testing.T) {
+	t.Run("omits an empty ns_list", func(t *testing.T) {
 		client := &MockMemosClient{}
 
-		if err := DocaNvmeSubsystemControllerHotunplug(NewMemosJSONRPCClient(client), "cmx0", maxNvmeControllerID+1); err == nil {
-			t.Fatalf("expected an error for a controller ID above %#x", maxNvmeControllerID)
+		err := DocaNvmeControllerCreate(NewMemosJSONRPCClient(client), DocaNvmeControllerCreateRequest{
+			CtrlName:      "c",
+			SubsystemName: "s",
+			VUID:          "v",
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
 		}
-		if client.countOf("doca_nvme_subsystem_controller_hotunplug") != 0 {
-			t.Errorf("an invalid controller ID must not reach the RPC")
+		if _, ok := client.paramsFor("doca_nvme_controller_create")["ns_list"]; ok {
+			t.Errorf("ns_list should be omitted when empty")
 		}
 	})
+
+	t.Run("rejects a missing name or an out-of-range ID", func(t *testing.T) {
+		client := &MockMemosClient{}
+		rpc := NewMemosJSONRPCClient(client)
+
+		if err := DocaNvmeControllerCreate(rpc, DocaNvmeControllerCreateRequest{
+			SubsystemName: "s",
+			VUID:          "v",
+		}); err == nil {
+			t.Errorf("expected an error for an empty controller name")
+		}
+		if err := DocaNvmeControllerCreate(rpc, DocaNvmeControllerCreateRequest{
+			CtrlName:      "c",
+			SubsystemName: "s",
+			VUID:          "v",
+			CtrlID:        maxNvmeControllerID + 1,
+		}); err == nil {
+			t.Errorf("expected an error for a controller ID above %#x", maxNvmeControllerID)
+		}
+		if client.countOf("doca_nvme_controller_create") != 0 {
+			t.Errorf("an invalid request must not reach the RPC")
+		}
+	})
+}
+
+func TestDocaNvmeNsDestroyRequiresAName(t *testing.T) {
+	client := &MockMemosClient{}
+
+	if err := DocaNvmeNsDestroy(NewMemosJSONRPCClient(client), ""); err == nil {
+		t.Fatalf("expected an error for an empty namespace name")
+	}
+	if client.countOf("doca_nvme_ns_destroy") != 0 {
+		t.Errorf("an invalid namespace name must not reach the RPC")
+	}
+}
+
+func TestDocaNvmeNamespaceAttached(t *testing.T) {
+	subsystems := []DocaNvmeSubsystem{{
+		SubsystemName: "subsys0",
+		Controllers: []DocaNvmeSubsystemController{
+			{CtrlName: "ctrl0", ActiveNamespaces: []string{"ns0"}},
+			{CtrlName: "ctrl1"},
+		},
+	}}
+
+	if !DocaNvmeNamespaceAttached(subsystems, "subsys0", "ctrl0", "ns0") {
+		t.Errorf("ns0 should be attached to ctrl0")
+	}
+	if DocaNvmeNamespaceAttached(subsystems, "subsys0", "ctrl1", "ns0") {
+		t.Errorf("ns0 is not attached to ctrl1")
+	}
+	if DocaNvmeNamespaceAttached(subsystems, "subsys1", "ctrl0", "ns0") {
+		t.Errorf("a different subsystem must not match")
+	}
 }
 
 func TestPCISwitchPortSetPowerRejectsAnInvalidState(t *testing.T) {
@@ -674,8 +852,8 @@ func TestDecodeCapturedResponses(t *testing.T) {
 		// A KV namespace reports its MEMOS volume as the backend, which is how an
 		// attachment finds the namespace it already created.
 		const payload = `[
-		  {"ns_id":1,"csi":"kv","backend":"memos_vol_1","subsystem_name":"cmx0",
-		   "nqn":"nqn.2026-01.io.spdk:cmx0","inflight":0}
+		  {"ns_name":"nvme_ns_memos_vol_1","ns_id":1,"csi":"kv","nguid":"0123456789abcdef0123456789abcd01",
+		   "backend":"memos_vol_1","subsystem_name":"cmx0","nqn":"nqn.2026-01.io.spdk:cmx0","inflight":0}
 		]`
 
 		var namespaces []DocaNvmeNamespace
@@ -686,8 +864,54 @@ func TestDecodeCapturedResponses(t *testing.T) {
 		if len(namespaces) != 1 || namespaces[0].CSI != CSIKV {
 			t.Fatalf("unexpected namespaces: %+v", namespaces)
 		}
-		if ns, found := DocaNvmeFindNamespaceByBackend(namespaces, "memos_vol_1"); !found || ns.NSID != 1 {
-			t.Errorf("got (%+v, %v), want NSID 1", ns, found)
+		ns, found := DocaNvmeFindNamespaceByBackend(namespaces, "memos_vol_1")
+		if !found || ns.NSID != 1 || ns.NSName != "nvme_ns_memos_vol_1" {
+			t.Errorf("got (%+v, %v), want NSID 1 named nvme_ns_memos_vol_1", ns, found)
+		}
+		if ns.NGUID != "0123456789abcdef0123456789abcd01" {
+			t.Errorf("nguid = %q, want the reported one", ns.NGUID)
+		}
+	})
+
+	t.Run("doca_nvme_get_controllers", func(t *testing.T) {
+		// Controllers report ctrl_name and ctrl_id; cntl_id is gone.
+		const payload = `[
+		  {"ctrl_name":"nvme_ctrl_memos_vol_1","ctrl_id":0,"subsystem_name":"cmx0",
+		   "nqn":"nqn.2026-01.io.spdk:cmx0","vuid":"MT2333X00000HP0100000","num_io_queues":16,"mdts":12}
+		]`
+
+		var controllers []DocaNvmeController
+		if err := json.Unmarshal([]byte(payload), &controllers); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+
+		ctrl, found := DocaNvmeFindControllerByVUID(controllers, "MT2333X00000HP0100000")
+		if !found || ctrl.CtrlName != "nvme_ctrl_memos_vol_1" || ctrl.CtrlID != 0 {
+			t.Errorf("got (%+v, %v), want nvme_ctrl_memos_vol_1 with ID 0", ctrl, found)
+		}
+	})
+
+	t.Run("doca_nvme_get_subsystems", func(t *testing.T) {
+		// Each controller lists the namespaces attached to it.
+		const payload = `[
+		  {"subsystem_name":"nqn.2025-10.nvda.test","nqn":"nqn.2025-10.nvda.test",
+		   "namespaces":[{"ns_id":1,"nguid":"0123456789abcdef0123456789abcd01","instances":["nvme_ns1","nvme_ns1_b"]}],
+		   "controllers":[
+		     {"ctrl_name":"nvme_ctrl1","ctrl_id":1,"active_namespaces":["nvme_ns1"]},
+		     {"ctrl_name":"nvme_ctrl2","ctrl_id":2,"active_namespaces":["nvme_ns1_b"]}
+		   ]}
+		]`
+
+		var subsystems []DocaNvmeSubsystem
+		if err := json.Unmarshal([]byte(payload), &subsystems); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+
+		if !DocaNvmeNamespaceAttached(subsystems, "nqn.2025-10.nvda.test", "nvme_ctrl1", "nvme_ns1") {
+			t.Errorf("nvme_ns1 should be attached to nvme_ctrl1")
+		}
+		if DocaNvmeNamespaceAttached(subsystems, "nqn.2025-10.nvda.test", "nvme_ctrl2", "nvme_ns1") {
+			t.Errorf("nvme_ns1 is not attached to nvme_ctrl2")
 		}
 	})
 

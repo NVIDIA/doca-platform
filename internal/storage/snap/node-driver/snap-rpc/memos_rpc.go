@@ -29,6 +29,7 @@ package rpcclient
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 
 	"k8s.io/klog/v2"
@@ -124,10 +125,10 @@ func (client MemosJSONRPCClient) call(method string, params map[string]interface
  * static function, so the port is created and destroyed explicitly. Visibility
  * to the host is the controller hotplug RPC, not a raw port power change:
  *
- *	pci_switch_port_create                      allocate the PCIe function, returns its VUID
- *	doca_nvme_subsystem_controller_hotplug      make the controller visible to the host
- *	doca_nvme_subsystem_controller_hotunplug    retract the controller from the host
- *	pci_switch_port_destroy                     release the function after the controller is gone
+ *	pci_switch_port_create            allocate the PCIe function, returns its VUID
+ *	doca_nvme_controller_hotplug      make the controller visible to the host
+ *	doca_nvme_controller_hotunplug    retract the controller from the host
+ *	pci_switch_port_destroy           release the function after the controller is gone
  */
 
 // Power states accepted by PCISwitchPortSetPower.
@@ -310,19 +311,18 @@ func PCISwitchForType(switches []PCISwitch, portType string) (string, error) {
  * controller handles.
  */
 
-// Command Set Identifiers accepted by DocaNvmeSubsystemNsCreate. The KV command
-// set is what makes a namespace reachable by libdoca_kv on the host.
+// Command Set Identifiers accepted by DocaNvmeNsCreate. The KV command set is
+// what makes a namespace reachable by libdoca_kv on the host.
 const (
 	CSINVM = "nvm"
 	CSIKV  = "kv"
 )
 
-// maxIOQueues is the ceiling doca_nvme_subsystem_controller_create enforces on
-// num_queues.
+// maxIOQueues is the ceiling doca_nvme_controller_create enforces on num_queues.
 const maxIOQueues = 31
 
-// maxNvmeControllerID is the ceiling doca_nvme_subsystem_controller_hotplug and
-// hotunplug accept for cntl_id (0-0xFFEF).
+// maxNvmeControllerID is the ceiling doca_nvme_controller_create accepts for
+// ctrl_id (0-0xFFEF).
 const maxNvmeControllerID = 0xFFEF
 
 // DocaNvmeSubsystem is an entry of doca_nvme_get_subsystems.
@@ -336,12 +336,26 @@ type DocaNvmeSubsystem struct {
 	FR            string `json:"fr"`
 	NN            int64  `json:"nn"`
 	MNAN          int64  `json:"mnan"`
+	// Controllers lists each controller of the subsystem with the namespaces
+	// attached to it.
+	Controllers []DocaNvmeSubsystemController `json:"controllers"`
+}
+
+// DocaNvmeSubsystemController is a controller as doca_nvme_get_subsystems
+// reports it: its handle and the names of the namespaces attached to it.
+type DocaNvmeSubsystemController struct {
+	CtrlName         string   `json:"ctrl_name"`
+	CtrlID           int      `json:"ctrl_id"`
+	ActiveNamespaces []string `json:"active_namespaces"`
 }
 
 // DocaNvmeNamespace is an entry of doca_nvme_get_namespaces.
 type DocaNvmeNamespace struct {
+	// NSName is the handle the namespace destroy and attach RPCs take.
+	NSName        string `json:"ns_name"`
 	NSID          int    `json:"ns_id"`
 	CSI           string `json:"csi"`
+	NGUID         string `json:"nguid"`
 	Backend       string `json:"backend"`
 	SubsystemName string `json:"subsystem_name"`
 	NQN           string `json:"nqn"`
@@ -350,7 +364,9 @@ type DocaNvmeNamespace struct {
 
 // DocaNvmeController is an entry of doca_nvme_get_controllers.
 type DocaNvmeController struct {
-	CntlID        int    `json:"cntl_id"`
+	// CtrlName is the handle the controller destroy, hotplug and attach RPCs take.
+	CtrlName      string `json:"ctrl_name"`
+	CtrlID        int    `json:"ctrl_id"`
 	SubsystemName string `json:"subsystem_name"`
 	NQN           string `json:"nqn"`
 	VUID          string `json:"vuid"`
@@ -407,6 +423,8 @@ type DocaNvmeSubsystemCreateRequest struct {
 
 // DocaNvmeNamespaceCreateRequest describes an NVMe namespace to create.
 type DocaNvmeNamespaceCreateRequest struct {
+	// NSName must be unique across every object of the SNAP service.
+	NSName        string
 	SubsystemName string
 	NSID          int
 	// BackendName is the backend the namespace is bound to; for CMX this is the
@@ -421,14 +439,19 @@ type DocaNvmeNamespaceCreateRequest struct {
 
 // DocaNvmeControllerCreateRequest describes an NVMe controller to create.
 type DocaNvmeControllerCreateRequest struct {
+	// CtrlName must be unique across every object of the SNAP service.
+	CtrlName      string
 	SubsystemName string
-	CntlID        int
+	CtrlID        int
 	// VUID is the emulated function the controller is bound to, which for CMX is
 	// the PCI switch port.
 	VUID string
 	// NumQueues and MDTS leave the SNAP defaults when zero.
 	NumQueues int
 	MDTS      int
+	// NSList names the namespaces of the subsystem to attach at create. SNAP
+	// attaches all of them or fails the create.
+	NSList []string
 }
 
 // DocaNvmeGetSubsystems lists the NVMe subsystems.
@@ -517,11 +540,12 @@ func DocaNvmeGetNamespaces(client JSONRPCClient) ([]DocaNvmeNamespace, error) {
 	return namespaces, nil
 }
 
-// DocaNvmeSubsystemNsCreate creates an NVMe namespace over a backend. For CMX the
-// backend is a MEMOS volume, and creating the namespace opens it.
-func DocaNvmeSubsystemNsCreate(client JSONRPCClient, req DocaNvmeNamespaceCreateRequest) error {
-	if req.SubsystemName == "" || req.BackendName == "" {
-		return fmt.Errorf("subsystem name and backend name are required")
+// DocaNvmeNsCreate creates an NVMe namespace over a backend. For CMX the backend
+// is a MEMOS volume, and creating the namespace opens it. The namespace is not
+// active on any controller until it is attached to one.
+func DocaNvmeNsCreate(client JSONRPCClient, req DocaNvmeNamespaceCreateRequest) error {
+	if req.NSName == "" || req.SubsystemName == "" || req.BackendName == "" {
+		return fmt.Errorf("namespace name, subsystem name and backend name are required")
 	}
 	if req.NSID < 1 {
 		return fmt.Errorf("namespace ID must be at least 1, got %d", req.NSID)
@@ -536,6 +560,7 @@ func DocaNvmeSubsystemNsCreate(client JSONRPCClient, req DocaNvmeNamespaceCreate
 	}
 
 	params := map[string]interface{}{
+		"ns_name":        req.NSName,
 		"subsystem_name": req.SubsystemName,
 		"ns_id":          req.NSID,
 		"backend_name":   req.BackendName,
@@ -543,7 +568,7 @@ func DocaNvmeSubsystemNsCreate(client JSONRPCClient, req DocaNvmeNamespaceCreate
 		"nguid":          req.NGUID,
 	}
 
-	result, err := client.Call("doca_nvme_subsystem_ns_create", params)
+	result, err := client.Call("doca_nvme_ns_create", params)
 	if err != nil {
 		return fmt.Errorf("failed to create NVMe namespace: %w", err)
 	}
@@ -554,15 +579,19 @@ func DocaNvmeSubsystemNsCreate(client JSONRPCClient, req DocaNvmeNamespaceCreate
 	return nil
 }
 
-// DocaNvmeSubsystemNsDestroy detaches and destroys an NVMe namespace, releasing
-// its reference on the backend.
-func DocaNvmeSubsystemNsDestroy(client JSONRPCClient, subsystemName string, nsid int) error {
-	params := map[string]interface{}{
-		"subsystem_name": subsystemName,
-		"ns_id":          nsid,
+// DocaNvmeNsDestroy destroys an NVMe namespace, releasing its reference on the
+// backend. SNAP refuses a namespace that is still attached to a controller, so
+// it has to be detached, or its controller destroyed, first.
+func DocaNvmeNsDestroy(client JSONRPCClient, nsName string) error {
+	if nsName == "" {
+		return fmt.Errorf("namespace name is required")
 	}
 
-	result, err := client.Call("doca_nvme_subsystem_ns_destroy", params)
+	params := map[string]interface{}{
+		"ns_name": nsName,
+	}
+
+	result, err := client.Call("doca_nvme_ns_destroy", params)
 	if err != nil {
 		return fmt.Errorf("failed to destroy NVMe namespace: %w", err)
 	}
@@ -591,23 +620,27 @@ func DocaNvmeGetControllers(client JSONRPCClient) ([]DocaNvmeController, error) 
 	return controllers, nil
 }
 
-// DocaNvmeSubsystemControllerCreate creates an NVMe controller bound to an
-// emulated function. The controller lifecycle is inferred, so there is nothing
-// to start or resume afterwards.
-func DocaNvmeSubsystemControllerCreate(client JSONRPCClient, req DocaNvmeControllerCreateRequest) error {
-	if req.SubsystemName == "" || req.VUID == "" {
-		return fmt.Errorf("subsystem name and VUID are required")
+// DocaNvmeControllerCreate creates an NVMe controller bound to an emulated
+// function, attaching the namespaces in req.NSList. The controller lifecycle is
+// inferred, so there is nothing to start or resume afterwards.
+//
+// num_msix is never sent: it is required only for a VF, which this path does not
+// create, and a static PF rejects it.
+func DocaNvmeControllerCreate(client JSONRPCClient, req DocaNvmeControllerCreateRequest) error {
+	if req.CtrlName == "" || req.SubsystemName == "" || req.VUID == "" {
+		return fmt.Errorf("controller name, subsystem name and VUID are required")
 	}
-	if req.CntlID < 0 {
-		return fmt.Errorf("controller ID must not be negative, got %d", req.CntlID)
+	if req.CtrlID < 0 || req.CtrlID > maxNvmeControllerID {
+		return fmt.Errorf("controller ID %d is out of range 0-%#x", req.CtrlID, maxNvmeControllerID)
 	}
 	if req.NumQueues > maxIOQueues {
 		return fmt.Errorf("num_queues %d exceeds the maximum of %d", req.NumQueues, maxIOQueues)
 	}
 
 	params := map[string]interface{}{
+		"ctrl_name":      req.CtrlName,
 		"subsystem_name": req.SubsystemName,
-		"cntl_id":        req.CntlID,
+		"ctrl_id":        req.CtrlID,
 		"vuid":           req.VUID,
 	}
 	if req.NumQueues > 0 {
@@ -616,8 +649,11 @@ func DocaNvmeSubsystemControllerCreate(client JSONRPCClient, req DocaNvmeControl
 	if req.MDTS > 0 {
 		params["mdts"] = req.MDTS
 	}
+	if len(req.NSList) > 0 {
+		params["ns_list"] = req.NSList
+	}
 
-	result, err := client.Call("doca_nvme_subsystem_controller_create", params)
+	result, err := client.Call("doca_nvme_controller_create", params)
 	if err != nil {
 		return fmt.Errorf("failed to create NVMe controller: %w", err)
 	}
@@ -628,78 +664,80 @@ func DocaNvmeSubsystemControllerCreate(client JSONRPCClient, req DocaNvmeControl
 	return nil
 }
 
-// DocaNvmeSubsystemControllerDestroy destroys an NVMe controller.
-func DocaNvmeSubsystemControllerDestroy(client JSONRPCClient, subsystemName string, cntlID int) error {
+// DocaNvmeControllerDestroy destroys an NVMe controller, detaching every
+// namespace attached to it.
+func DocaNvmeControllerDestroy(client JSONRPCClient, ctrlName string) error {
+	return docaNvmeControllerCall(client, "doca_nvme_controller_destroy", "destroy", ctrlName)
+}
+
+// DocaNvmeControllerHotplug makes a controller visible to the host on the PCI
+// bus. It is only valid for a controller bound to a hotplug PCI function; a
+// controller on a static function is rejected by the service. The call blocks
+// until the PCI function reaches a stable power state.
+func DocaNvmeControllerHotplug(client JSONRPCClient, ctrlName string) error {
+	return docaNvmeControllerCall(client, "doca_nvme_controller_hotplug", "hotplug", ctrlName)
+}
+
+// DocaNvmeControllerHotunplug makes a controller invisible to the host on the
+// PCI bus. Same restrictions as hotplug.
+func DocaNvmeControllerHotunplug(client JSONRPCClient, ctrlName string) error {
+	return docaNvmeControllerCall(client, "doca_nvme_controller_hotunplug", "hotunplug", ctrlName)
+}
+
+// docaNvmeControllerCall issues one of the controller RPCs whose only argument
+// is the controller name.
+func docaNvmeControllerCall(client JSONRPCClient, method, action, ctrlName string) error {
+	if ctrlName == "" {
+		return fmt.Errorf("controller name is required")
+	}
+
 	params := map[string]interface{}{
-		"subsystem_name": subsystemName,
-		"cntl_id":        cntlID,
+		"ctrl_name": ctrlName,
 	}
 
-	result, err := client.Call("doca_nvme_subsystem_controller_destroy", params)
+	result, err := client.Call(method, params)
 	if err != nil {
-		return fmt.Errorf("failed to destroy NVMe controller: %w", err)
+		return fmt.Errorf("failed to %s NVMe controller: %w", action, err)
 	}
 
 	resultBytes, _ := json.MarshalIndent(result, "", "  ")
-	klog.V(4).Infof("NVMe controller destroyed successfully: %s", string(resultBytes))
+	klog.V(4).Infof("NVMe controller %s %s succeeded: %s", ctrlName, action, string(resultBytes))
 
 	return nil
 }
 
-// DocaNvmeSubsystemControllerHotplug makes a controller visible to the host on
-// the PCI bus. It is only valid for a controller bound to a hotplug PCI
-// function; a controller on a static function is rejected by the service. The
-// call blocks until the PCI function reaches a stable power state.
-func DocaNvmeSubsystemControllerHotplug(client JSONRPCClient, subsystemName string, cntlID int) error {
-	params, err := docaNvmeControllerPlugParams(subsystemName, cntlID)
-	if err != nil {
-		return err
+// DocaNvmeControllerAttachNs makes a namespace active on a controller of its
+// subsystem.
+func DocaNvmeControllerAttachNs(client JSONRPCClient, ctrlName, nsName string) error {
+	return docaNvmeControllerNsCall(client, "doca_nvme_controller_attach_ns", "attach", ctrlName, nsName)
+}
+
+// DocaNvmeControllerDetachNs retracts a namespace from a controller.
+func DocaNvmeControllerDetachNs(client JSONRPCClient, ctrlName, nsName string) error {
+	return docaNvmeControllerNsCall(client, "doca_nvme_controller_detach_ns", "detach", ctrlName, nsName)
+}
+
+// docaNvmeControllerNsCall issues one of the RPCs that act on a namespace of a
+// controller, which take the controller and namespace names.
+func docaNvmeControllerNsCall(client JSONRPCClient, method, action, ctrlName, nsName string) error {
+	if ctrlName == "" || nsName == "" {
+		return fmt.Errorf("controller name and namespace name are required")
 	}
 
-	result, err := client.Call("doca_nvme_subsystem_controller_hotplug", params)
+	params := map[string]interface{}{
+		"ctrl_name": ctrlName,
+		"ns_name":   nsName,
+	}
+
+	result, err := client.Call(method, params)
 	if err != nil {
-		return fmt.Errorf("failed to hotplug NVMe controller: %w", err)
+		return fmt.Errorf("failed to %s NVMe namespace %s on controller %s: %w", action, nsName, ctrlName, err)
 	}
 
 	resultBytes, _ := json.MarshalIndent(result, "", "  ")
-	klog.V(4).Infof("NVMe controller hotplugged successfully: %s", string(resultBytes))
+	klog.V(4).Infof("NVMe namespace %s %s on controller %s succeeded: %s", nsName, action, ctrlName, string(resultBytes))
 
 	return nil
-}
-
-// DocaNvmeSubsystemControllerHotunplug makes a controller invisible to the host
-// on the PCI bus. Same parameters and restrictions as hotplug.
-func DocaNvmeSubsystemControllerHotunplug(client JSONRPCClient, subsystemName string, cntlID int) error {
-	params, err := docaNvmeControllerPlugParams(subsystemName, cntlID)
-	if err != nil {
-		return err
-	}
-
-	result, err := client.Call("doca_nvme_subsystem_controller_hotunplug", params)
-	if err != nil {
-		return fmt.Errorf("failed to hotunplug NVMe controller: %w", err)
-	}
-
-	resultBytes, _ := json.MarshalIndent(result, "", "  ")
-	klog.V(4).Infof("NVMe controller hotunplugged successfully: %s", string(resultBytes))
-
-	return nil
-}
-
-// docaNvmeControllerPlugParams is the shared argument set of hotplug and
-// hotunplug: an existing subsystem and a controller ID in 0-0xFFEF.
-func docaNvmeControllerPlugParams(subsystemName string, cntlID int) (map[string]interface{}, error) {
-	if subsystemName == "" {
-		return nil, fmt.Errorf("subsystem name is required")
-	}
-	if cntlID < 0 || cntlID > maxNvmeControllerID {
-		return nil, fmt.Errorf("controller ID %d is out of range 0-%#x", cntlID, maxNvmeControllerID)
-	}
-
-	return map[string]interface{}{
-		"subsystem_name": subsystemName,
-		"cntl_id":        cntlID,
-	}, nil
 }
 
 // DocaNvmeGetEmulationFunctions lists the NVMe emulation functions with their
@@ -862,19 +900,45 @@ func DocaNvmeFindControllerByVUID(controllers []DocaNvmeController, vuid string)
 	return DocaNvmeController{}, false
 }
 
+// DocaNvmeFindControllerByName locates a controller by its service-wide name.
+func DocaNvmeFindControllerByName(controllers []DocaNvmeController, ctrlName string) (DocaNvmeController, bool) {
+	for _, ctrl := range controllers {
+		if ctrl.CtrlName == ctrlName {
+			return ctrl, true
+		}
+	}
+	return DocaNvmeController{}, false
+}
+
 // DocaNvmeNextControllerID returns the lowest free controller ID in a subsystem.
 // Controller IDs are caller-assigned and start at 0.
 func DocaNvmeNextControllerID(controllers []DocaNvmeController, subsystemName string) int {
 	used := make(map[int]struct{}, len(controllers))
 	for _, ctrl := range controllers {
 		if ctrl.SubsystemName == subsystemName {
-			used[ctrl.CntlID] = struct{}{}
+			used[ctrl.CtrlID] = struct{}{}
 		}
 	}
 
-	for cntlID := 0; ; cntlID++ {
-		if _, taken := used[cntlID]; !taken {
-			return cntlID
+	for ctrlID := 0; ; ctrlID++ {
+		if _, taken := used[ctrlID]; !taken {
+			return ctrlID
 		}
 	}
+}
+
+// DocaNvmeNamespaceAttached reports whether nsName is attached to ctrlName in
+// subsystemName, as doca_nvme_get_subsystems lists it.
+func DocaNvmeNamespaceAttached(subsystems []DocaNvmeSubsystem, subsystemName, ctrlName, nsName string) bool {
+	for _, subsystem := range subsystems {
+		if subsystem.SubsystemName != subsystemName {
+			continue
+		}
+		for _, ctrl := range subsystem.Controllers {
+			if ctrl.CtrlName == ctrlName {
+				return slices.Contains(ctrl.ActiveNamespaces, nsName)
+			}
+		}
+	}
+	return false
 }

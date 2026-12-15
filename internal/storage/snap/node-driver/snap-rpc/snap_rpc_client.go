@@ -784,13 +784,30 @@ func memosSubsystemName(volumeName string) string {
 	return memosSubsystemNamePrefix + volumeName
 }
 
+// Namespace and controller names share the same service-wide registry as the
+// subsystem and the MEMOS volume, so they are prefixed the same way.
+const (
+	memosNamespaceNamePrefix  = "nvme_ns_"
+	memosControllerNamePrefix = "nvme_ctrl_"
+)
+
+// memosNamespaceName returns the name of the KV namespace fronting volumeName.
+func memosNamespaceName(volumeName string) string {
+	return memosNamespaceNamePrefix + volumeName
+}
+
+// memosControllerName returns the name of the controller exposing volumeName.
+func memosControllerName(volumeName string) string {
+	return memosControllerNamePrefix + volumeName
+}
+
 // memosVolumeSubsystem derives the dedicated NVMe subsystem for one CMX volume:
 // its handle (used by the doca_nvme RPCs) and its NQN (what the host enumerates).
 //
 // Each volume gets a subsystem of its own so that its namespace is visible only
 // to that volume's controller, and therefore only to that volume's PCI function.
-// A single subsystem shared across volumes would instead expose every namespace
-// to every controller in it, letting one host reach another volume's data.
+// The namespace is also attached only to that controller, but the dedicated
+// subsystem keeps the isolation from resting on the attachment alone.
 func memosVolumeSubsystem(baseNQN, volumeName string) (name, nqn string) {
 	return memosSubsystemName(volumeName), baseNQN + ":" + volumeName
 }
@@ -813,8 +830,8 @@ func (c *client) ExposeMemosDevice(dpuStatus snapstoragev1.VolumeAttachmentStatu
 	recorded := dpuStatus.PrimaryPCIDevice()
 	volumeName := recorded.DeviceName
 	funcVUID := recorded.FuncVUID
-	// The namespace listing does not report the NGUID, so the value recorded on
-	// the CR is the only source once the namespace exists.
+	// The NGUID recorded on the CR wins; an existing namespace fills it in when
+	// the CR has none.
 	hostNGUID := recorded.BdevAttrs.NVMeUUID
 
 	// The MEMOS path exposes the KV namespace over a static NVMe function or a
@@ -848,11 +865,16 @@ func (c *client) ExposeMemosDevice(dpuStatus snapstoragev1.VolumeAttachmentStatu
 	}
 
 	subsystemName, subsystemNQN := memosVolumeSubsystem(cfg.subsystemNQN, volumeName)
+	nsName := memosNamespaceName(volumeName)
 	nsid := 0
 	if ns, exists := DocaNvmeFindNamespaceByBackend(namespaces, volumeName); exists {
 		nsid = ns.NSID
+		nsName = ns.NSName
 		subsystemName = ns.SubsystemName
-		klog.Infof("NVMe KV namespace already exists: NSID=%d, subsystem=%s", nsid, subsystemName)
+		if hostNGUID == "" {
+			hostNGUID = ns.NGUID
+		}
+		klog.Infof("NVMe KV namespace already exists: name=%s, NSID=%d, subsystem=%s", nsName, nsid, subsystemName)
 	} else {
 		err = DocaNvmeSubsystemCreate(c.memosRPC(), DocaNvmeSubsystemCreateRequest{
 			SubsystemName: subsystemName,
@@ -870,7 +892,8 @@ func (c *client) ExposeMemosDevice(dpuStatus snapstoragev1.VolumeAttachmentStatu
 			hostNGUID = newHostNGUID()
 		}
 
-		err = DocaNvmeSubsystemNsCreate(c.memosRPC(), DocaNvmeNamespaceCreateRequest{
+		err = DocaNvmeNsCreate(c.memosRPC(), DocaNvmeNamespaceCreateRequest{
+			NSName:        nsName,
 			SubsystemName: subsystemName,
 			NSID:          nsid,
 			BackendName:   volumeName,
@@ -880,7 +903,21 @@ func (c *client) ExposeMemosDevice(dpuStatus snapstoragev1.VolumeAttachmentStatu
 		if err != nil {
 			return 0, "", hostNGUID, funcVUID, err
 		}
-		klog.Infof("Created NVMe KV namespace: NSID=%d, NGUID=%s, backend=%s", nsid, hostNGUID, volumeName)
+		klog.Infof("Created NVMe KV namespace: name=%s, NSID=%d, NGUID=%s, backend=%s", nsName, nsid, hostNGUID, volumeName)
+	}
+
+	controllers, err := DocaNvmeGetControllers(c.memosRPC())
+	if err != nil {
+		return nsid, "", hostNGUID, funcVUID, err
+	}
+
+	// The controller name is derived from the volume, so an existing controller
+	// identifies this attachment's function even when the CR lost the VUID.
+	// Choosing another function instead would leak it and fail the create below
+	// on the name SNAP already holds.
+	if ctrl, exists := DocaNvmeFindControllerByName(controllers, memosControllerName(volumeName)); exists && ctrl.VUID != funcVUID {
+		klog.Infof("NVMe controller %s already exists on function %s, reusing it instead of %q", ctrl.CtrlName, ctrl.VUID, funcVUID)
+		funcVUID = ctrl.VUID
 	}
 
 	// The controller binds to an emulated function. A hotplug attachment gets its
@@ -898,25 +935,27 @@ func (c *client) ExposeMemosDevice(dpuStatus snapstoragev1.VolumeAttachmentStatu
 		return nsid, "", hostNGUID, funcVUID, err
 	}
 
-	controllers, err := DocaNvmeGetControllers(c.memosRPC())
-	if err != nil {
-		return nsid, "", hostNGUID, funcVUID, err
-	}
-
 	// A function carries at most one controller, so the port decides whether a
-	// controller already exists for this attachment.
-	var cntlID int
+	// controller already exists for this attachment. A new controller attaches
+	// the namespace at create; an existing one is checked, since a namespace is
+	// active only on the controllers it is attached to.
+	var ctrlName string
 	if ctrl, exists := DocaNvmeFindControllerByVUID(controllers, funcVUID); exists {
-		klog.Infof("NVMe controller already exists: subsystem=%s cntlID=%d", ctrl.SubsystemName, ctrl.CntlID)
+		klog.Infof("NVMe controller already exists: name=%s subsystem=%s ctrlID=%d", ctrl.CtrlName, ctrl.SubsystemName, ctrl.CtrlID)
 		subsystemName = ctrl.SubsystemName
-		cntlID = ctrl.CntlID
+		ctrlName = ctrl.CtrlName
+		if err := c.ensureMemosNamespaceAttached(subsystemName, ctrlName, nsName); err != nil {
+			return nsid, "", hostNGUID, funcVUID, err
+		}
 	} else {
-		cntlID = DocaNvmeNextControllerID(controllers, subsystemName)
-		err = DocaNvmeSubsystemControllerCreate(c.memosRPC(), DocaNvmeControllerCreateRequest{
+		ctrlName = memosControllerName(volumeName)
+		err = DocaNvmeControllerCreate(c.memosRPC(), DocaNvmeControllerCreateRequest{
+			CtrlName:      ctrlName,
 			SubsystemName: subsystemName,
-			CntlID:        cntlID,
+			CtrlID:        DocaNvmeNextControllerID(controllers, subsystemName),
 			VUID:          funcVUID,
 			NumQueues:     cfg.numQueues,
+			NSList:        []string{nsName},
 		})
 		if err != nil {
 			return nsid, "", hostNGUID, funcVUID, err
@@ -924,7 +963,7 @@ func (c *client) ExposeMemosDevice(dpuStatus snapstoragev1.VolumeAttachmentStatu
 	}
 
 	if hotplug {
-		pciBDF, err = c.hotplugMemosController(subsystemName, cntlID, funcVUID)
+		pciBDF, err = c.hotplugMemosController(ctrlName, funcVUID)
 		if err != nil {
 			return nsid, "", hostNGUID, funcVUID, err
 		}
@@ -1029,7 +1068,7 @@ func (c *client) resolveMemosStaticFunction(funcVUID string) (string, string, er
 // returns the PCI address the function is assigned once it is visible. A
 // controller on a static function must not take this path: the service rejects
 // it, because that function is always present.
-func (c *client) hotplugMemosController(subsystemName string, cntlID int, vuid string) (string, error) {
+func (c *client) hotplugMemosController(ctrlName, vuid string) (string, error) {
 	switches, err := PCISwitchShowInfo(c.memosRPC())
 	if err != nil {
 		return "", err
@@ -1037,7 +1076,7 @@ func (c *client) hotplugMemosController(subsystemName string, cntlID int, vuid s
 
 	port, _, _ := FindPCISwitchPort(switches, vuid)
 	if port.Power != PCIPortStatePowerOn {
-		if err := DocaNvmeSubsystemControllerHotplug(c.memosRPC(), subsystemName, cntlID); err != nil {
+		if err := DocaNvmeControllerHotplug(c.memosRPC(), ctrlName); err != nil {
 			return "", err
 		}
 
@@ -1062,7 +1101,23 @@ func (c *client) hotplugMemosController(subsystemName string, cntlID int, vuid s
 		return function.BDF, nil
 	}
 
-	return "", fmt.Errorf("no PCI address reported for hotplugged controller %d in subsystem %s", cntlID, subsystemName)
+	return "", fmt.Errorf("no PCI address reported for hotplugged controller %s", ctrlName)
+}
+
+// ensureMemosNamespaceAttached attaches the namespace to an existing controller
+// unless it is already active there. This covers a retry whose controller
+// predates the namespace, which ns_list at create could not have attached.
+func (c *client) ensureMemosNamespaceAttached(subsystemName, ctrlName, nsName string) error {
+	subsystems, err := DocaNvmeGetSubsystems(c.memosRPC())
+	if err != nil {
+		return err
+	}
+	if DocaNvmeNamespaceAttached(subsystems, subsystemName, ctrlName, nsName) {
+		return nil
+	}
+
+	klog.Infof("Attaching NVMe namespace %s to existing controller %s", nsName, ctrlName)
+	return DocaNvmeControllerAttachNs(c.memosRPC(), ctrlName, nsName)
 }
 
 // newHostNGUID generates a host-visible namespace identifier: 32 hex characters,
@@ -1112,16 +1167,18 @@ func (c *client) DestroyMemosDevice(funcVUID string, nsid int, pciAddr string, h
 	// Hotunplug retracts the namespace from the host before anything backing it
 	// is torn down. A static function is always present and cannot be unplugged.
 	if hasCtrl && hotplug {
-		if err := DocaNvmeSubsystemControllerHotunplug(c.memosRPC(), subsystemName, ctrl.CntlID); err != nil {
+		if err := DocaNvmeControllerHotunplug(c.memosRPC(), ctrl.CtrlName); err != nil {
 			return err
 		}
 	}
 
+	// Destroying the controller detaches its namespaces, which the namespace
+	// destroy below requires.
 	if hasCtrl {
-		if err := DocaNvmeSubsystemControllerDestroy(c.memosRPC(), subsystemName, ctrl.CntlID); err != nil {
+		if err := DocaNvmeControllerDestroy(c.memosRPC(), ctrl.CtrlName); err != nil {
 			return err
 		}
-		klog.Infof("Successfully destroyed NVMe controller %d in subsystem %s", ctrl.CntlID, subsystemName)
+		klog.Infof("Successfully destroyed NVMe controller %s in subsystem %s", ctrl.CtrlName, subsystemName)
 	}
 
 	namespaces, err := DocaNvmeGetNamespaces(c.memosRPC())
@@ -1130,11 +1187,11 @@ func (c *client) DestroyMemosDevice(funcVUID string, nsid int, pciAddr string, h
 	}
 
 	if ns, exists := DocaNvmeFindNamespace(namespaces, subsystemName, nsid); exists {
-		if err := DocaNvmeSubsystemNsDestroy(c.memosRPC(), subsystemName, nsid); err != nil {
+		if err := DocaNvmeNsDestroy(c.memosRPC(), ns.NSName); err != nil {
 			return err
 		}
-		klog.Infof("Successfully destroyed NVMe namespace ID %d in subsystem %s, releasing backend %s",
-			nsid, subsystemName, ns.Backend)
+		klog.Infof("Successfully destroyed NVMe namespace %s (ID %d) in subsystem %s, releasing backend %s",
+			ns.NSName, nsid, subsystemName, ns.Backend)
 	}
 
 	if err := c.destroyIdleNvmeSubsystem(subsystemName); err != nil {
