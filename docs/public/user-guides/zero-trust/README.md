@@ -39,10 +39,6 @@ guides with corresponding deployment guides.
 
 * [DOCA XPlane and DOCA Weave on BlueField-4](use-cases/weave-bf4/README.md)
 
-### SNAP DMA SF (BlueField-4)
-
-* [SNAP DMA SF configuration on BlueField-4](use-cases/snap-bf4/README.md)
-
 ### VPC
 
 * [Virtual Private Cloud](use-cases/vpc/README.md)

@@ -1,8 +1,8 @@
 ---
-title: "SNAP DMA SF configuration (BlueField-4)"
+title: "BlueField-4 SNAP DMA SF configuration"
 ---
 
-# BF4 SNAP DMA SF configuration
+# BlueField-4 SNAP DMA SF configuration
 
 On BlueField-4 socket-direct systems the SNAP DOCA service needs a **DMA SF** —
 a dedicated SF with the well-known `sfnum 8000`, created on the ibdev-less ECPF
@@ -49,7 +49,7 @@ spec:
   the only knob, and the DMA SF is not expressed as a `spec.scalableFunctions`
   group. Its MAC is a deterministic derivation over the ECPF address and sfnum.
   Workload SFs (pools, `count`, `device`) are declared separately; see
-  [ScalableFunction](../../../../developer-guides/api/dpuflavor.md#scalablefunction).
+  [ScalableFunction](../developer-guides/api/dpuflavor.md#scalablefunction).
   (on BlueField-4 with DMA, size workload `count` as `PF_TOTAL_SF - 1`) to accomodate this SF.
 - Secondary-ECPF silencing (`ENABLE_SD_MERGED_ESWITCH`) and the
   `/run/mellanox/snap_emulation_managers` export remain the vendor script's

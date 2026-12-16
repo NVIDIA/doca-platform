@@ -1,3 +1,7 @@
+---
+title: "BlueField-4 Socket Direct considerations"
+---
+
 # BlueField-4 Socket Direct considerations
 
 This document describes networking and storage considerations when DPF manages a BlueField-4 DPU in Socket Direct mode.

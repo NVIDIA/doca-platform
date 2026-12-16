@@ -29,3 +29,5 @@ This page contains advanced configuration documentation for the DOCA Platform Fr
 * [Telemetry Level Labels](telemetry-level-labels.md) - Per-DPU generation of the DOCA telemetry `level_labels.ini` from DPUDevice values with a DPUFlavorTemplate
 * [Service Readiness](service-readiness.md) - Holding a DPU out of service, and optionally holding the host at the start of its OS initialization, until the DPU reaches a chosen readiness gate
 * [In-Place Reconfiguration on DPUFlavor Change](inplace-reconfig.md) - Applying config-only DPUFlavor changes to provisioned DPUs without reimaging, triggered by a DPUSet annotation
+* [BlueField-4 Socket Direct considerations](bf4-socket-direct.md) - Networking and storage considerations when DPF manages a BlueField-4 DPU in Socket Direct mode
+* [BlueField-4 SNAP DMA SF configuration](bf4-snap-dma-sf.md) - Creating the SNAP DMA SF from the DPU agent with the DPUFlavor `dma` field on BlueField-4 Socket Direct systems
