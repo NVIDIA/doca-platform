@@ -945,9 +945,9 @@ DPFOperatorConfig/dpfoperatorconfig         dpf-operator-system  Ready: True   S
     │ └─DPUServiceChain/ovn-wkdhz           dpf-operator-system  Ready: True   Success       2h
     ├─DPUSets
     │ └─DPUSet/hbn-only-dpuset1             dpf-operator-system
-    │   ├─BFB/bf-bundle                     dpf-operator-system    Ready: True   Ready       2h     File: bf-bundle-3.2.1-34_25.11_ubuntu-24.04_64k_prod.bfb, DOCA: 3.2.1
+    │   ├─BFB/bf-bundle                     dpf-operator-system    Ready: True   Success     2h     File: bf-bundle-3.2.1-34_25.11_ubuntu-24.04_64k_prod.bfb, DOCA: 3.2.1
     │   └─DPUs
-    │     └─2 DPUs...                       dpf-operator-system    Ready: True   DPUReady    2h     See dpu-node-mt2310xz03lr-mt2310xz03lr, dpu-node-mt2310xz03m2-mt2310xz03m2
+    │     └─2 DPUs...                       dpf-operator-system    Ready: True   Success     2h     See dpu-node-mt2310xz03lr-mt2310xz03lr, dpu-node-mt2310xz03m2-mt2310xz03m2
     └─Services
       ├─DPUServiceTemplates
       │ └─2 DPUServiceTemplates...          dpf-operator-system    Ready: True   Success     2h     See ovn-dts, ovn-ovn

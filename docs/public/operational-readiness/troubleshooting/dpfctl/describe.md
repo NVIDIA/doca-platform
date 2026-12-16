@@ -41,16 +41,16 @@ Example output of `dpfctl describe all`:
 NAME                                                  NAMESPACE            STATUS       REASON             SINCE  MESSAGE
 DPFOperatorConfig/dpfoperatorconfig                   dpf-operator-system  Ready: True  Success            23h
 ├─DPUClusters
-│ └─DPUCluster/dpu-cplane-tenant1                     dpu-cplane-tenant1   Ready: True  HealthCheckPassed  4d20h
+│ └─DPUCluster/dpu-cplane-tenant1                     dpu-cplane-tenant1   Ready: True  Success            4d20h
 ├─DPUDeployments
 │ └─DPUDeployment/vpc-ovn                             dpf-operator-system  Ready: True  Success            23h
 │   ├─DPUServiceChains
 │   │ └─DPUServiceChain/vpc-ovn-trsq6                 dpf-operator-system  Ready: True  Success            23h
 │   ├─DPUSets
 │   │ └─DPUSet/vpc-ovn-dpuset1                        dpf-operator-system
-│   │   ├─BFB/bf-bundle                               dpf-operator-system  Ready: True  Ready              3d17h  File: bf-bundle-3.2.1-34_25.11_ubuntu-24.04_64k_prod.bfb, DOCA: 3.2.1
+│   │   ├─BFB/bf-bundle                               dpf-operator-system  Ready: True  Success            3d17h  File: bf-bundle-3.2.1-34_25.11_ubuntu-24.04_64k_prod.bfb, DOCA: 3.2.1
 │   │   └─DPUs
-│   │     └─4 DPUs...                                 dpf-operator-system  Ready: True  DPUReady           3d17h  See dpu-node-mt2310xz03lr-mt2310xz03lr, dpu-node-mt2310xz03m2-mt2310xz03m2,
+│   │     └─4 DPUs...                                 dpf-operator-system  Ready: True  Success            3d17h  See dpu-node-mt2310xz03lr-mt2310xz03lr, dpu-node-mt2310xz03m2-mt2310xz03m2,
 │   │                                                                                                             dpu-node-mt2425601x13-mt2425601x13, dpu-node-mt2425601xqy-mt2425601xqy
 │   └─Services
 │     ├─DPUServiceTemplates
@@ -116,9 +116,9 @@ DPFOperatorConfig/dpfoperatorconfig  dpf-operator-system  Ready: True  Success  
 │ └─4 DPUServices...                 dpf-operator-system  Ready: True  Success   3d1h   See ovn-central-9558p, ovn-controller-v5bkr, vpc-ovn-controller-7sbp6, vpc-ovn-node-r84zn
 ├─DPUSets
 │ └─DPUSet/vpc-ovn-dpuset1           dpf-operator-system
-│   ├─BFB/bf-bundle                  dpf-operator-system  Ready: True  Ready     3d17h  File: bf-bundle-3.2.1-34_25.11_ubuntu-24.04_64k_prod.bfb, DOCA: 3.2.1
+│   ├─BFB/bf-bundle                  dpf-operator-system  Ready: True  Success   3d17h  File: bf-bundle-3.2.1-34_25.11_ubuntu-24.04_64k_prod.bfb, DOCA: 3.2.1
 │   └─DPUs
-│     └─4 DPUs...                    dpf-operator-system  Ready: True  DPUReady  3d17h  See dpu-node-mt2310xz03lr-mt2310xz03lr, dpu-node-mt2310xz03m2-mt2310xz03m2,
+│     └─4 DPUs...                    dpf-operator-system  Ready: True  Success   3d17h  See dpu-node-mt2310xz03lr-mt2310xz03lr, dpu-node-mt2310xz03m2-mt2310xz03m2,
 │                                                                                       dpu-node-mt2425601x13-mt2425601x13, dpu-node-mt2425601xqy-mt2425601xqy
 └─System Components                  dpf-operator-system
   └─DPUServices

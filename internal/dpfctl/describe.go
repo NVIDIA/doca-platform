@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -27,6 +28,7 @@ import (
 	operatorv1 "github.com/nvidia/doca-platform/api/operator/v1alpha1"
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	storagev1 "github.com/nvidia/doca-platform/api/storage/v1alpha1"
+	dpfctlutil "github.com/nvidia/doca-platform/internal/dpfctl/util"
 	operatorcontroller "github.com/nvidia/doca-platform/internal/operator/controllers"
 	"github.com/nvidia/doca-platform/internal/operator/inventory"
 	"github.com/nvidia/doca-platform/internal/provisioning/controllers/util"
@@ -53,6 +55,11 @@ type objectScope struct {
 	client client.Client
 	tree   ObjectTree
 	opts   ObjectTreeOptions
+	// dpuSets are the DPUSets that the discovery added to the tree, also the ones that the tree then
+	// folds into a group. Their BFB and BlueFieldSoftware are not listed as standalone. A DPUSet that
+	// is left out, because of the resource filter or because its DPUDeployment is gone, is not here.
+	// The copies of the scope share this map.
+	dpuSets map[types.NamespacedName]*provisioningv1.DPUSet
 }
 
 type funcs func(context.Context, *ObjectTree, objectScope, *operatorv1.DPFOperatorConfig, func(map[string]string) bool) (*ObjectTree, error)
@@ -105,9 +112,10 @@ func Discover(ctx context.Context, c client.Client, opts ObjectTreeOptions, subC
 	}
 
 	scope := objectScope{
-		client: c,
-		tree:   *tree,
-		opts:   opts,
+		client:  c,
+		tree:    *tree,
+		opts:    opts,
+		dpuSets: map[types.NamespacedName]*provisioningv1.DPUSet{},
 	}
 
 	// Only use skipFunc when showing all resources
@@ -249,6 +257,9 @@ func DiscoverDPUSets(ctx context.Context, tree *ObjectTree, scope objectScope, d
 
 	// Add standalone BFBs that are not referenced by any DPUSet
 	if err := addStandaloneBFBs(ctx, scope, dpfOperatorConfig); err != nil {
+		return nil, err
+	}
+	if err := addStandaloneBlueFieldSoftware(ctx, scope, dpfOperatorConfig); err != nil {
 		return nil, err
 	}
 
@@ -453,6 +464,7 @@ func addDPUSets(ctx context.Context, o objectScope, root client.Object, matchLab
 			APIVersion: provisioningv1.GroupVersion.String(),
 		}
 		addToTree = append(addToTree, &dpuSet)
+		o.dpuSets[client.ObjectKeyFromObject(&dpuSet)] = dpuSet.DeepCopy()
 
 		// Add DPUNodes (and their children) under this DPUSet
 		if err := addDPUNodesForDPUSet(ctx, o, dpuSet.DeepCopy()); err != nil {
@@ -481,6 +493,21 @@ func addDPUSets(ctx context.Context, o objectScope, root client.Object, matchLab
 			}
 		}
 
+		if dpuSet.Spec.DPUTemplate.Spec.BlueFieldSoftware != nil && dpuSet.Spec.DPUTemplate.Spec.BlueFieldSoftware.Name != "" {
+			software := &provisioningv1.BlueFieldSoftware{}
+			key := client.ObjectKey{
+				Namespace: dpuSet.Namespace,
+				Name:      dpuSet.Spec.DPUTemplate.Spec.BlueFieldSoftware.Name,
+			}
+			err := o.client.Get(ctx, key, software)
+			if err != nil && !apierrors.IsNotFound(err) {
+				return err
+			}
+			if err == nil {
+				o.tree.Add(dpuSet.DeepCopy(), createBlueFieldSoftwareVirtualObject(software))
+			}
+		}
+
 		if err := addDPUs(ctx, o, dpuSet.DeepCopy(), client.MatchingLabels{
 			util.DPUSetNameLabel:      dpuSet.Name,
 			util.DPUSetNamespaceLabel: dpuSet.Namespace,
@@ -493,34 +520,56 @@ func addDPUSets(ctx context.Context, o objectScope, root client.Object, matchLab
 	return nil
 }
 
-func createBFBVirtualObject(bfb *provisioningv1.BFB) *unstructured.Unstructured {
-	virtBfb := VirtualObjectForVisualization(bfb, provisioningv1.BFBKind)
-	readyCondition := metav1.Condition{
-		Type:               string(provisioningv1.BFBReady),
-		Status:             metav1.ConditionFalse,
-		LastTransitionTime: bfb.ObjectMeta.GetCreationTimestamp(),
-		Reason:             string(bfb.Status.Phase),
-	}
-	if bfb.Status.Phase == provisioningv1.BFBReady {
-		readyCondition = metav1.Condition{
-			Type:               string(provisioningv1.BFBReady),
-			Status:             metav1.ConditionTrue,
-			LastTransitionTime: bfb.ObjectMeta.GetCreationTimestamp(),
-			Reason:             string(bfb.Status.Phase),
-			Message:            fmt.Sprintf("File: %s", filepath.Base(bfb.Spec.URL)),
-		}
-		if bfb.Status.Versions.DOCA != "" {
-			readyCondition.Message += fmt.Sprintf(", DOCA: %s", bfb.Status.Versions.DOCA)
-		}
-	}
-
-	virtBfb.Object["status"] = map[string]interface{}{
-		"conditions": []metav1.Condition{readyCondition},
-	}
-	return virtBfb
+// conditionedObject is an object that reports status conditions.
+type conditionedObject interface {
+	client.Object
+	GetConditions() []metav1.Condition
 }
 
-// addStandaloneBFBs adds BFBs that are not referenced by any DPUSet or are referenced by a non-existent DPUSet.
+// createBFBVirtualObject returns the BFB as it is shown in the tree, with its file and DOCA version.
+func createBFBVirtualObject(bfb *provisioningv1.BFB) *unstructured.Unstructured {
+	message := fmt.Sprintf("File: %s", filepath.Base(bfb.Spec.URL))
+	if bfb.Status.Versions.DOCA != "" {
+		message += fmt.Sprintf(", DOCA: %s", bfb.Status.Versions.DOCA)
+	}
+	return createSoftwareVirtualObject(bfb, provisioningv1.BFBKind,
+		string(bfb.Status.Phase), bfb.Status.Phase == provisioningv1.BFBReady, message)
+}
+
+// createBlueFieldSoftwareVirtualObject returns the BlueFieldSoftware as it is shown in the tree,
+// with its DOCA version.
+func createBlueFieldSoftwareVirtualObject(software *provisioningv1.BlueFieldSoftware) *unstructured.Unstructured {
+	message := ""
+	if software.Status.Versions != nil && software.Status.Versions.DOCA != "" {
+		message = fmt.Sprintf("DOCA: %s", software.Status.Versions.DOCA)
+	}
+	return createSoftwareVirtualObject(software, provisioningv1.BlueFieldKind,
+		string(software.Status.Phase), software.Status.Phase == provisioningv1.BlueFieldSoftwareReady, message)
+}
+
+// createSoftwareVirtualObject returns obj as it is shown in the tree: with its conditions, and with
+// message on a Ready condition that is True and has no message of its own. An object that an
+// earlier release left without a Ready condition gets one from its phase.
+func createSoftwareVirtualObject(obj conditionedObject, kind string, phase string, phaseReady bool, message string) *unstructured.Unstructured {
+	virtObj := VirtualObjectForVisualization(obj, kind)
+	conds := slices.Clone(obj.GetConditions())
+	ready := slices.IndexFunc(conds, func(c metav1.Condition) bool {
+		return c.Type == string(conditions.TypeReady)
+	})
+	if ready < 0 {
+		conds = append(conds, dpfctlutil.ReadyFromPhase(phase, phaseReady, obj.GetCreationTimestamp()))
+		ready = len(conds) - 1
+	}
+	if conds[ready].Status == metav1.ConditionTrue && conds[ready].Message == "" {
+		conds[ready].Message = message
+	}
+	virtObj.Object["status"] = map[string]interface{}{
+		"conditions": conds,
+	}
+	return virtObj
+}
+
+// addStandaloneBFBs adds the BFBs that are not shown as part of a DPUSet.
 func addStandaloneBFBs(ctx context.Context, o objectScope, root client.Object) error {
 	if !showResource(o.opts, provisioningv1.BFBKind) {
 		return nil
@@ -532,21 +581,15 @@ func addStandaloneBFBs(ctx context.Context, o objectScope, root client.Object) e
 		return err
 	}
 
-	// Get all DPUSets to find which BFBs are referenced
-	dpuSetList := &provisioningv1.DPUSetList{}
-	if err := o.client.List(ctx, dpuSetList); err != nil {
-		return err
-	}
-
-	// Build a map of BFB names that are referenced by existing DPUSets
-	referencedBFBs := make(map[types.NamespacedName]bool)
-	for _, dpuSet := range dpuSetList.Items {
+	// Build a set of the BFBs that are shown with the DPUSets that the discovery added
+	referencedBFBs := make(map[types.NamespacedName]struct{})
+	for _, dpuSet := range o.dpuSets {
 		if dpuSet.Spec.DPUTemplate.Spec.BFB != nil && dpuSet.Spec.DPUTemplate.Spec.BFB.Name != "" {
 			nn := types.NamespacedName{
 				Name:      dpuSet.Spec.DPUTemplate.Spec.BFB.Name,
 				Namespace: dpuSet.Namespace,
 			}
-			referencedBFBs[nn] = true
+			referencedBFBs[nn] = struct{}{}
 		}
 	}
 
@@ -558,7 +601,7 @@ func addStandaloneBFBs(ctx context.Context, o objectScope, root client.Object) e
 		}
 
 		// Skip BFBs that are already shown as part of a DPUSet
-		if referencedBFBs[client.ObjectKeyFromObject(&bfb)] {
+		if _, ok := referencedBFBs[client.ObjectKeyFromObject(&bfb)]; ok {
 			continue
 		}
 
@@ -567,6 +610,44 @@ func addStandaloneBFBs(ctx context.Context, o objectScope, root client.Object) e
 	}
 
 	o.tree.AddMultipleWithHeader(root, addToTree, "BFBs", GroupingObject(true))
+	return nil
+}
+
+// addStandaloneBlueFieldSoftware adds the BlueFieldSoftware objects that are not shown as part of a DPUSet.
+func addStandaloneBlueFieldSoftware(ctx context.Context, o objectScope, root client.Object) error {
+	if !showResource(o.opts, provisioningv1.BlueFieldKind) {
+		return nil
+	}
+
+	softwareList := &provisioningv1.BlueFieldSoftwareList{}
+	if err := o.client.List(ctx, softwareList); err != nil {
+		return err
+	}
+
+	referenced := make(map[types.NamespacedName]struct{})
+	for _, dpuSet := range o.dpuSets {
+		if dpuSet.Spec.DPUTemplate.Spec.BlueFieldSoftware != nil && dpuSet.Spec.DPUTemplate.Spec.BlueFieldSoftware.Name != "" {
+			nn := types.NamespacedName{
+				Name:      dpuSet.Spec.DPUTemplate.Spec.BlueFieldSoftware.Name,
+				Namespace: dpuSet.Namespace,
+			}
+			referenced[nn] = struct{}{}
+		}
+	}
+
+	addToTree := []client.Object{}
+	for _, software := range softwareList.Items {
+		if !isObjDebug(&software, o.opts.ShowResources) {
+			continue
+		}
+		// Skip the ones that are already shown as part of a DPUSet.
+		if _, ok := referenced[client.ObjectKeyFromObject(&software)]; ok {
+			continue
+		}
+		addToTree = append(addToTree, createBlueFieldSoftwareVirtualObject(&software))
+	}
+
+	o.tree.AddMultipleWithHeader(root, addToTree, "BlueFieldSoftwares", GroupingObject(true))
 	return nil
 }
 
@@ -602,20 +683,14 @@ func addDPUs(ctx context.Context, o objectScope, root client.Object, matchLabels
 
 		conds := addAdditionalDPUConditions(dpu)
 
-		// TODO: remove this workaround as soon as all conditions gets initialized.
-		_, readyCondition := util.GetDPUCondition(&dpu.Status, string(provisioningv1.DPUReady))
-		if readyCondition != nil {
+		if conditions.Get(&dpu, conditions.TypeReady) != nil {
 			dpu.SetConditions(conds)
 			addToTree = append(addToTree, &dpu)
 			continue
 		}
-		// Set a fake Ready condition based on the status.Phase.
-		dpuStatus := metav1.ConditionFalse
-		if dpu.Status.Phase == provisioningv1.DPUReady {
-			dpuStatus = metav1.ConditionTrue
-		}
 
-		// Find the most recent lastTransitionTime in conditions to set the Age.
+		// An earlier release leaves a DPU without a Ready condition until it reaches the Ready phase.
+		// Show one from the phase, with the most recent lastTransitionTime of its conditions as the Age.
 		newestLastTransitionTime := metav1.NewTime(time.Time{})
 		for _, c := range conds {
 			if c.LastTransitionTime.After(newestLastTransitionTime.Time) {
@@ -625,12 +700,8 @@ func addDPUs(ctx context.Context, o objectScope, root client.Object, matchLabels
 		if !dpu.DeletionTimestamp.IsZero() && dpu.DeletionTimestamp.Time.After(newestLastTransitionTime.Time) {
 			newestLastTransitionTime = *dpu.DeletionTimestamp
 		}
-		conds = append(conds, metav1.Condition{
-			Type:               string(provisioningv1.DPUReady),
-			Status:             dpuStatus,
-			LastTransitionTime: newestLastTransitionTime,
-			Reason:             string(dpu.Status.Phase),
-		})
+		conds = append(conds, dpfctlutil.ReadyFromPhase(string(dpu.Status.Phase),
+			dpu.Status.Phase == provisioningv1.DPUReady, newestLastTransitionTime))
 		dpu.SetConditions(conds)
 		addToTree = append(addToTree, &dpu)
 	}

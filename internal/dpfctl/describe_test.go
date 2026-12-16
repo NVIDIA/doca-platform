@@ -126,6 +126,219 @@ func Test_dpfctlTreeDiscovery(t *testing.T) {
 			},
 		},
 		{
+			name: "Add BFB with its Ready condition",
+			objectsTree: []objectsWithConditions{
+				{
+					object:     defaultDPFOperatorConfig(),
+					conditions: getTrueCondition(),
+				},
+				{
+					object:       defaultBFBWithVersion("test"),
+					customStatus: getBFBStatus(readyConditionStatus(metav1.ConditionTrue, "Success", "")),
+				},
+			},
+			expectedPrefix: []string{
+				"DPFOperatorConfig/test  default  Ready: True  Success",
+				"└─BFBs",
+				"  └─BFB/test            default  Ready: True  Success  0s  File: bf-bundle-2.9.1-50.bfb, DOCA: 2.9.1",
+			},
+		},
+		{
+			name: "Add BFB with a failed download",
+			objectsTree: []objectsWithConditions{
+				{
+					object:     defaultDPFOperatorConfig(),
+					conditions: getTrueCondition(),
+				},
+				{
+					object: defaultBFBWithVersion("test"),
+					customStatus: map[string]interface{}{
+						"phase":      "Error",
+						"conditions": readyConditionStatus(metav1.ConditionFalse, "Failure", "download failed"),
+					},
+				},
+			},
+			expectedPrefix: []string{
+				"DPFOperatorConfig/test   default  Ready: True  Success",
+				"└─BFBs",
+				"  └─BFB/test             default",
+				"                └─Ready           False        Failure  0s  download failed",
+			},
+		},
+		{
+			name: "Add DPUSet with BlueFieldSoftware and standalone BlueFieldSoftware",
+			objectsTree: []objectsWithConditions{
+				{
+					object:     defaultDPFOperatorConfig(),
+					conditions: getTrueCondition(),
+				},
+				{
+					object:     defaultDPUSetWithBlueFieldSoftware(),
+					conditions: getTrueCondition(),
+				},
+				{
+					object:       defaultBlueFieldSoftware("test"),
+					customStatus: getBlueFieldSoftwareStatus(readyConditionStatus(metav1.ConditionTrue, "Success", "")),
+				},
+				{
+					object:       defaultBlueFieldSoftware("another"),
+					customStatus: getBlueFieldSoftwareStatus(nil),
+				},
+			},
+			expectedPrefix: []string{
+				"DPFOperatorConfig/test         default  Ready: True  Success",
+				"├─BlueFieldSoftwares",
+				"│ └─BlueFieldSoftware/another  default  Ready: True  Ready    0s  DOCA: 4.0.0",
+				"└─DPUSets",
+				"  └─DPUSet/test                default  Ready: True  Success",
+				"    └─BlueFieldSoftware/test   default  Ready: True  Success  0s  DOCA: 4.0.0",
+			},
+		},
+		{
+			name: "Show only BlueFieldSoftware, also the one a DPUSet references",
+			objectsTree: []objectsWithConditions{
+				{
+					object:     defaultDPFOperatorConfig(),
+					conditions: getTrueCondition(),
+				},
+				{
+					object:     defaultDPUSetWithBlueFieldSoftware(),
+					conditions: getTrueCondition(),
+				},
+				{
+					object:       defaultBlueFieldSoftware("test"),
+					customStatus: getBlueFieldSoftwareStatus(readyConditionStatus(metav1.ConditionTrue, "Success", "")),
+				},
+				{
+					object:       defaultBlueFieldSoftware("another"),
+					customStatus: getBlueFieldSoftwareStatus(readyConditionStatus(metav1.ConditionTrue, "Success", "")),
+				},
+			},
+			opts: ObjectTreeOptions{
+				ShowResources: "BlueFieldSoftware",
+			},
+			expectedPrefix: []string{
+				"DPFOperatorConfig/test         default  Ready: True  Success",
+				"└─BlueFieldSoftwares",
+				"  ├─BlueFieldSoftware/another  default  Ready: True  Success  0s  DOCA: 4.0.0",
+				"  └─BlueFieldSoftware/test     default  Ready: True  Success  0s  DOCA: 4.0.0",
+			},
+		},
+		{
+			name: "Show only BFB, also the one a DPUSet references",
+			objectsTree: []objectsWithConditions{
+				{
+					object:     defaultDPFOperatorConfig(),
+					conditions: getTrueCondition(),
+				},
+				{
+					object:     defaultDPUSet(),
+					conditions: getTrueCondition(),
+				},
+				{
+					object:       defaultBFBWithVersion("test"),
+					customStatus: getBFBStatus(),
+				},
+				{
+					object:       defaultBFBWithVersion("another-bfb"),
+					customStatus: getBFBStatus(),
+				},
+			},
+			opts: ObjectTreeOptions{
+				ShowResources: "BFB",
+			},
+			expectedPrefix: []string{
+				"DPFOperatorConfig/test  default  Ready: True  Success",
+				"└─BFBs",
+				"  ├─BFB/another-bfb     default  Ready: True  Ready    0s  File: bf-bundle-2.9.1-50.bfb, DOCA: 2.9.1",
+				"  └─BFB/test            default  Ready: True  Ready    0s  File: bf-bundle-2.9.1-50.bfb, DOCA: 2.9.1",
+			},
+		},
+		{
+			name: "Add BFB of a DPUSet that is not shown because its DPUDeployment is gone",
+			objectsTree: []objectsWithConditions{
+				{
+					object:     defaultDPFOperatorConfig(),
+					conditions: getTrueCondition(),
+				},
+				{
+					object:     defaultDPUSetOfMissingDPUDeployment(),
+					conditions: getTrueCondition(),
+				},
+				{
+					object:       defaultBFBWithVersion("test"),
+					customStatus: getBFBStatus(),
+				},
+			},
+			expectedPrefix: []string{
+				"DPFOperatorConfig/test  default  Ready: True  Success",
+				"└─BFBs",
+				"  └─BFB/test            default  Ready: True  Ready    0s  File: bf-bundle-2.9.1-50.bfb, DOCA: 2.9.1",
+			},
+		},
+		{
+			name: "Not add BFBs as standalone when their DPUDeployments are shown as a group",
+			objectsTree: []objectsWithConditions{
+				{
+					object:     defaultDPFOperatorConfig(),
+					conditions: getTrueCondition(),
+				},
+				{
+					object:     defaultDPUDeployment(),
+					conditions: getTrueCondition(),
+				},
+				{
+					object:     defaultDPUSetFromDPUDeployment(),
+					conditions: getTrueCondition(),
+				},
+				{
+					object:       defaultBFBWithVersion("test"),
+					customStatus: getBFBStatus(),
+				},
+				{
+					object:     secondDPUDeployment(),
+					conditions: getTrueCondition(),
+				},
+				{
+					object:     secondDPUSetFromDPUDeployment(),
+					conditions: getTrueCondition(),
+				},
+				{
+					object:       defaultBFBWithVersion("second"),
+					customStatus: getBFBStatus(),
+				},
+			},
+			opts: ObjectTreeOptions{
+				Grouping: true,
+			},
+			expectedPrefix: []string{
+				"DPFOperatorConfig/test   default  Ready: True  Success",
+				"└─DPUDeployments",
+				"  └─2 DPUDeployments...  default  Ready: True  Success  0s  See second, test",
+			},
+		},
+		{
+			name: "Add DPU without a Ready condition",
+			objectsTree: []objectsWithConditions{
+				{
+					object:     defaultDPFOperatorConfig(),
+					conditions: getTrueCondition(),
+				},
+				{
+					object: defaultDPU(),
+					customStatus: map[string]interface{}{
+						"phase": "OS Installing",
+					},
+				},
+			},
+			expectedPrefix: []string{
+				"DPFOperatorConfig/test   default  Ready: True  Success",
+				"└─DPUs",
+				"  └─DPU/orphaned-dpu     default",
+				"                └─Ready           False        OS Installing",
+			},
+		},
+		{
 			name: "Add DPU",
 			objectsTree: []objectsWithConditions{
 				{object: defaultDPFOperatorConfig(), conditions: getTrueCondition()},
@@ -1216,13 +1429,102 @@ func defaultBFBWithVersion(name string) *provisioningv1.BFB {
 	}
 }
 
-func getBFBStatus() map[string]interface{} {
-	return map[string]interface{}{
+// getBFBStatus returns the status of a BFB in the Ready phase. Without conditions it is the status
+// an earlier release leaves behind.
+func getBFBStatus(conditions ...[]interface{}) map[string]interface{} {
+	status := map[string]interface{}{
 		"phase": "Ready",
 		"versions": map[string]interface{}{
 			"doca": "2.9.1",
 		},
 	}
+	if len(conditions) > 0 {
+		status["conditions"] = conditions[0]
+	}
+	return status
+}
+
+// getBlueFieldSoftwareStatus returns the status of a BlueFieldSoftware in the Ready phase. Without
+// conditions it is the status an earlier release leaves behind.
+func getBlueFieldSoftwareStatus(conditions []interface{}) map[string]interface{} {
+	status := map[string]interface{}{
+		"phase": "Ready",
+		"versions": map[string]interface{}{
+			"doca": "4.0.0",
+		},
+	}
+	if conditions != nil {
+		status["conditions"] = conditions
+	}
+	return status
+}
+
+// readyConditionStatus returns a Ready condition in the form the status of an unstructured object takes.
+func readyConditionStatus(status metav1.ConditionStatus, reason, message string) []interface{} {
+	return []interface{}{
+		map[string]interface{}{
+			"type":               string(conditions.TypeReady),
+			"status":             string(status),
+			"reason":             reason,
+			"message":            message,
+			"lastTransitionTime": time.Now().UTC().Format(time.RFC3339),
+		},
+	}
+}
+
+// defaultBlueFieldSoftware returns a BlueFieldSoftware with the given name.
+func defaultBlueFieldSoftware(name string) *provisioningv1.BlueFieldSoftware {
+	return &provisioningv1.BlueFieldSoftware{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: "default",
+		},
+		Spec: provisioningv1.BlueFieldSpec{
+			OsIso: "https://dummy/bf4-os.iso",
+		},
+	}
+}
+
+// defaultDPUSetOfMissingDPUDeployment returns a DPUSet labeled as the child of a DPUDeployment that
+// does not exist.
+func defaultDPUSetOfMissingDPUDeployment() *provisioningv1.DPUSet {
+	dpuSet := defaultDPUSet()
+	dpuSet.Labels = map[string]string{
+		dpuservicev1.ParentDPUDeploymentNameLabel: "default_missing",
+	}
+	return dpuSet
+}
+
+// secondDPUDeployment returns a DPUDeployment named "second" that uses the BFB "second".
+func secondDPUDeployment() *dpuservicev1.DPUDeployment {
+	dpuDeployment := defaultDPUDeployment()
+	dpuDeployment.Name = "second"
+	dpuDeployment.Spec.DPUs.BFB = ptr.To("second")
+	return dpuDeployment
+}
+
+// secondDPUSetFromDPUDeployment returns the DPUSet of the DPUDeployment "second". It references the
+// BFB "second".
+func secondDPUSetFromDPUDeployment() *provisioningv1.DPUSet {
+	dpuSet := defaultDPUSetFromDPUDeployment()
+	dpuSet.Name = "second-from-dpudeployment"
+	dpuSet.Labels = map[string]string{
+		dpuservicev1.ParentDPUDeploymentNameLabel: "default_second",
+	}
+	dpuSet.Spec.DPUTemplate.Spec.BFB = &provisioningv1.BFBReference{
+		Name: "second",
+	}
+	return dpuSet
+}
+
+// defaultDPUSetWithBlueFieldSoftware returns a DPUSet that references the BlueFieldSoftware "test".
+func defaultDPUSetWithBlueFieldSoftware() *provisioningv1.DPUSet {
+	dpuSet := defaultDPUSet()
+	dpuSet.Spec.DPUTemplate.Spec.BFB = nil
+	dpuSet.Spec.DPUTemplate.Spec.BlueFieldSoftware = &provisioningv1.BlueFieldSoftwareReference{
+		Name: "test",
+	}
+	return dpuSet
 }
 
 func getTrueCondition() []metav1.Condition {

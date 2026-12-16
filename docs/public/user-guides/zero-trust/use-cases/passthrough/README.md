@@ -574,7 +574,7 @@ DPFOperatorConfig/dpfoperatorconfig             dpf-operator-system  Ready: True
 │ └─4 DPUServiceInterfaces...                   dpf-operator-system  Ready: True  Success        78m    See p0, p1, pf0hpf, pf1hpf
 └─DPUSets
   └─DPUSet/passthrough                          dpf-operator-system
-    ├─BFB/bf-bundle                             dpf-operator-system  Ready: True  Ready          78m    File: bf-bundle-3.2.1-34_25.11_ubuntu-24.04_64k_prod.bfb, DOCA: 3.2.1
+    ├─BFB/bf-bundle                             dpf-operator-system  Ready: True  Success        78m    File: bf-bundle-3.2.1-34_25.11_ubuntu-24.04_64k_prod.bfb, DOCA: 3.2.1
     └─DPUs
       ├─DPU/dpu-node-mt2402xz0f6v-mt2402xz0f6v  dpf-operator-system
       │             └─Ready                                          False        OS Installing  1s
@@ -649,9 +649,9 @@ DPFOperatorConfig/dpfoperatorconfig  dpf-operator-system  Ready: True  Success  
 │ └─4 DPUServiceInterfaces...        dpf-operator-system  Ready: True  Success   54m    See p0, p1, pf0hpf, pf1hpf
 └─DPUSets
   └─DPUSet/passthrough               dpf-operator-system
-    ├─BFB/bf-bundle                  dpf-operator-system  Ready: True  Ready     54m    File: bf-bundle-3.2.1-34_25.11_ubuntu-24.04_64k_prod.bfb, DOCA: 3.2.1
+    ├─BFB/bf-bundle                  dpf-operator-system  Ready: True  Success   54m    File: bf-bundle-3.2.1-34_25.11_ubuntu-24.04_64k_prod.bfb, DOCA: 3.2.1
     └─DPUs
-      └─2 DPUs...                    dpf-operator-system  Ready: True  DPUReady  2m33s  See dpu-node-mt2402xz0f6v-mt2402xz0f6v, dpu-node-mt2404xz0c98-mt2404xz0c98
+      └─2 DPUs...                    dpf-operator-system  Ready: True  Success   2m33s  See dpu-node-mt2402xz0f6v-mt2402xz0f6v, dpu-node-mt2404xz0c98-mt2404xz0c98
 ```
 
 #### Test Traffic

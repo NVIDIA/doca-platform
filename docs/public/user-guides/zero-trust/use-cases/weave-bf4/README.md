@@ -1099,7 +1099,7 @@ DPFOperatorConfig/dpfoperatorconfig                      dpf-operator-system  Re
     │   ├─DPUNodes
     │   │ └─2 DPUNodes...                                dpf-operator-system  Ready: True  Ready     34m    See dpu-node-mt2610604v1p, dpu-node-mt2614604ee5
     │   └─DPUs
-    │     └─2 DPUs...                                    dpf-operator-system  Ready: True  DPUReady  34m    See dpu-node-mt2610604v1p-mt2610604v1p, dpu-node-mt2614604ee5-mt2614604ee5
+    │     └─2 DPUs...                                    dpf-operator-system  Ready: True  Success   34m    See dpu-node-mt2610604v1p-mt2610604v1p, dpu-node-mt2614604ee5-mt2614604ee5
     └─Services
       ├─DPUServiceTemplates
       │ ├─DPUServiceTemplate/doca-weave-dhcp-agent       dpf-operator-system  Ready: True  Success   147m

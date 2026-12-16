@@ -95,8 +95,8 @@ func (ct *ClusterTarget) EnsureTunnel(ctx context.Context) error {
 		if err := ct.hostClient.Get(ctx, client.ObjectKeyFromObject(ct.dpuCluster), fresh); err != nil {
 			return fmt.Errorf("check DPUCluster %s readiness: %w", ct.Name, err)
 		}
-		if fresh.Status.Phase != provisioningv1.PhaseReady {
-			return fmt.Errorf("DPUCluster %s is not ready (phase: %s), skipping tunnel reconnect", ct.Name, fresh.Status.Phase)
+		if !util.IsReady(fresh, fresh.Status.Phase == provisioningv1.PhaseReady) {
+			return fmt.Errorf("DPUCluster %s is not ready (%s), skipping tunnel reconnect", ct.Name, util.NotReadyReason(fresh, string(fresh.Status.Phase)))
 		}
 	}
 
@@ -226,8 +226,8 @@ func getDPUClusterTargets(ctx context.Context, hostClient client.Client, hostRES
 			continue
 		}
 
-		if dc.Status.Phase != provisioningv1.PhaseReady {
-			util.Warn("DPUCluster %s/%s is not ready (phase: %s), skipping", dc.Namespace, dc.Name, dc.Status.Phase)
+		if !util.IsReady(dc, dc.Status.Phase == provisioningv1.PhaseReady) {
+			util.Warn("DPUCluster %s/%s is not ready (%s), skipping", dc.Namespace, dc.Name, util.NotReadyReason(dc, string(dc.Status.Phase)))
 			continue
 		}
 

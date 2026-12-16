@@ -891,7 +891,7 @@ DPFOperatorConfig/dpfoperatorconfig                 dpf-operator-system
     │ └─4 DPUServiceInterfaces...                   dpf-operator-system  Ready: True  Success               11m    See doca-hbn-p0-if-mcqp4, doca-hbn-p1-if-6x2hh, doca-hbn-pf0hpf-if-q9lvk, doca-hbn-pf1hpf-if-979t7
     ├─DPUSets
     │ └─DPUSet/hbn-dpuset1                          dpf-operator-system
-    │   ├─BFB/bf-bundle                             dpf-operator-system  Ready: True  Ready                 13m    File: bf-bundle-3.2.1-34_25.11_ubuntu-24.04_64k_prod.bfb, DOCA: 3.2.1
+    │   ├─BFB/bf-bundle                             dpf-operator-system  Ready: True  Success               13m    File: bf-bundle-3.2.1-34_25.11_ubuntu-24.04_64k_prod.bfb, DOCA: 3.2.1
     │   └─DPUs
     │     ├─DPU/dpu-node-mt2402xz0f6v-mt2402xz0f6v  dpf-operator-system
     │     │             └─Ready                                          False        OS Installing         8m39s
@@ -973,9 +973,9 @@ DPFOperatorConfig/dpfoperatorconfig    dpf-operator-system  Ready: True  Success
     │ └─4 DPUServiceInterfaces...      dpf-operator-system  Ready: True  Success   48s    See doca-hbn-p0-if-mls69, doca-hbn-p1-if-dv6ds, doca-hbn-pf0hpf-if-q9lvk, doca-hbn-pf1hpf-if-979t7
     ├─DPUSets
     │ └─DPUSet/hbn-dpuset1             dpf-operator-system
-    │   ├─BFB/bf-bundle                dpf-operator-system  Ready: True  Ready     91m    File: bf-bundle-3.2.1-34_25.11_ubuntu-24.04_64k_prod.bfb, DOCA: 3.2.1
+    │   ├─BFB/bf-bundle                dpf-operator-system  Ready: True  Success   91m    File: bf-bundle-3.2.1-34_25.11_ubuntu-24.04_64k_prod.bfb, DOCA: 3.2.1
     │   └─DPUs
-    │     └─2 DPUs...                  dpf-operator-system  Ready: True  DPUReady  25m    See dpu-node-mt2402xz0f6v-mt2402xz0f6v, dpu-node-mt2404xz0c98-mt2404xz0c98
+    │     └─2 DPUs...                  dpf-operator-system  Ready: True  Success   25m    See dpu-node-mt2402xz0f6v-mt2402xz0f6v, dpu-node-mt2404xz0c98-mt2404xz0c98
     └─Services
       ├─DPUServiceTemplates
       │ └─DPUServiceTemplate/doca-hbn  dpf-operator-system  Ready: True  Success   91m
@@ -1757,7 +1757,7 @@ DPFOperatorConfig/dpfoperatorconfig                 dpf-operator-system
     │                                                                                                       doca-hbn-pf1hpf-if-cnbz8, doca-hbn-pf1vf10-if-7r6r6
     ├─DPUSets
     │ └─DPUSet/hbn-dpuset1                          dpf-operator-system
-    │   ├─BFB/bf-bundle                             dpf-operator-system  Ready: True  Ready          105s   File: bf-bundle-3.2.1-34_25.11_ubuntu-24.04_64k_prod.bfb, DOCA: 3.2.1
+    │   ├─BFB/bf-bundle                             dpf-operator-system  Ready: True  Success        105s   File: bf-bundle-3.2.1-34_25.11_ubuntu-24.04_64k_prod.bfb, DOCA: 3.2.1
     │   └─DPUs
     │     ├─DPU/dpu-node-mt2402xz0f6v-mt2402xz0f6v  dpf-operator-system
     │     │             └─Ready                                          False        OS Installing  72s
@@ -1841,9 +1841,9 @@ DPFOperatorConfig/dpfoperatorconfig    dpf-operator-system  Ready: True  Success
     │                                                                                     doca-hbn-pf1hpf-if-cnbz8, doca-hbn-pf1vf10-if-7r6r6
     ├─DPUSets
     │ └─DPUSet/hbn-dpuset1             dpf-operator-system
-    │   ├─BFB/bf-bundle                dpf-operator-system  Ready: True  Ready     28m    File: bf-bundle-3.2.1-34_25.11_ubuntu-24.04_64k_prod.bfb, DOCA: 3.2.1
+    │   ├─BFB/bf-bundle                dpf-operator-system  Ready: True  Success   28m    File: bf-bundle-3.2.1-34_25.11_ubuntu-24.04_64k_prod.bfb, DOCA: 3.2.1
     │   └─DPUs
-    │     └─2 DPUs...                  dpf-operator-system  Ready: True  DPUReady  5m52s  See dpu-node-mt2402xz0f6v-mt2402xz0f6v, dpu-node-mt2404xz0c98-mt2404xz0c98
+    │     └─2 DPUs...                  dpf-operator-system  Ready: True  Success   5m52s  See dpu-node-mt2402xz0f6v-mt2402xz0f6v, dpu-node-mt2404xz0c98-mt2404xz0c98
     └─Services
       ├─DPUServiceTemplates
       │ └─DPUServiceTemplate/doca-hbn  dpf-operator-system  Ready: True  Success   28m

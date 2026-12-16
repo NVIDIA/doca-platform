@@ -473,7 +473,7 @@ $ kubectl -n dpf-operator-system exec deploy/dpf-operator-controller-manager -- 
 NAME                                                        NAMESPACE            STATUS        REASON             SINCE  MESSAGE
 DPFOperatorConfig/dpfoperatorconfig                         dpf-operator-system  Ready: Trye   Success            31s
 ├─DPUClusters
-│ └─DPUCluster/dpu-cplane-tenant1                           dpu-cplane-tenant1   Ready: True   HealthCheckPassed  27h
+│ └─DPUCluster/dpu-cplane-tenant1                           dpu-cplane-tenant1   Ready: True   Success            27h
 ├─DPUDeployments
 │ └─DPUDeployment/firefly                                   dpf-operator-system  Ready: True   Success            12m
 │   ├─DPUServices

@@ -830,9 +830,9 @@ DPFOperatorConfig/dpfoperatorconfig    dpf-operator-system  Ready: True   Succes
     │ └─4 DPUServices...               dpf-operator-system  Ready: True   Success   55m    See ovn-central-fdjg9, ovn-controller-bj85w, vpc-ovn-controller-f8qgn, vpc-ovn-node-7bhd8
     └─DPUSets
       └─DPUSet/vpc-ovn-dpuset1         dpf-operator-system
-        ├─BFB/bf-bundle                dpf-operator-system  Ready: True   Ready     58m    File: bf-bundle-3.2.1-34_25.11_ubuntu-24.04_64k_prod.bfb, DOCA: 3.2.1
-        ├─DPU/worker1-0000-c8-00       dpf-operator-system  Ready: True   DPUReady  2m13s
-        └─DPU/worker2-0000-c8-00       dpf-operator-system  Ready: True   DPUReady  2m30s
+        ├─BFB/bf-bundle                dpf-operator-system  Ready: True   Success   58m    File: bf-bundle-3.2.1-34_25.11_ubuntu-24.04_64k_prod.bfb, DOCA: 3.2.1
+        ├─DPU/worker1-0000-c8-00       dpf-operator-system  Ready: True   Success   2m13s
+        └─DPU/worker2-0000-c8-00       dpf-operator-system  Ready: True   Success   2m30s
 ```
 
 ### 5. Additional VPC Resources Deployment
