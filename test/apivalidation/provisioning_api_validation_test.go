@@ -17,10 +17,13 @@ limitations under the License.
 package apivalidation_test
 
 import (
+	"context"
 	"fmt"
 	"strings"
+	"testing"
 
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
+	"github.com/nvidia/doca-platform/internal/provisioning/webhooks"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -1402,5 +1405,619 @@ func getMinimalDPUSet(namespace string) *provisioningv1.DPUSet {
 				},
 			},
 		},
+	}
+}
+
+// hostVFFlavorForAdmission builds a DPUFlavor with the given global NVConfig parameters and host port 0 NVConfig parameters.
+func hostVFFlavorForAdmission(globalParams, hostParams []string) *provisioningv1.DPUFlavor {
+	flavor := &provisioningv1.DPUFlavor{
+		Spec: provisioningv1.DPUFlavorSpec{
+			NVConfig: []provisioningv1.NVConfig{
+				{
+					Parameters: globalParams,
+				},
+			},
+		},
+	}
+	if hostParams != nil {
+		flavor.Spec.HostNetworkInterfaceConfigs = []provisioningv1.NetworkInterfaceConfig{
+			{
+				PortNumber: 0,
+				NVConfig: &provisioningv1.NVConfig{
+					Parameters: hostParams,
+				},
+			},
+		}
+	}
+	return flavor
+}
+
+// TestValidateCreateRejectsHostVFLimitViolation verifies that create rejects any host VF limit violation.
+func TestValidateCreateRejectsHostVFLimitViolation(t *testing.T) {
+	flavor := hostVFFlavorForAdmission(
+		[]string{"NUM_OF_VFS=8"},
+		[]string{"PF_NUM_OF_VF_VALID=1", "PF_NUM_OF_VF=6"},
+	)
+	_, err := (&webhooks.DPUFlavor{}).ValidateCreate(context.Background(), flavor)
+	if err == nil || !strings.Contains(err.Error(), "NUM_OF_VFS (8) exceeds host port 0 PF_NUM_OF_VF (6)") {
+		t.Fatalf("expected create to reject the violation, got %v", err)
+	}
+}
+
+// TestValidateUpdateGrandfathersExistingHostVFLimitViolation verifies that an unrelated update to a flavor with a pre-existing violation is allowed with a warning.
+func TestValidateUpdateGrandfathersExistingHostVFLimitViolation(t *testing.T) {
+	oldFlavor := hostVFFlavorForAdmission(
+		[]string{"NUM_OF_VFS=8"},
+		[]string{"PF_NUM_OF_VF_VALID=1", "PF_NUM_OF_VF=6"},
+	)
+	newFlavor := oldFlavor.DeepCopy()
+	newFlavor.Labels = map[string]string{"owner": "team-a"}
+
+	warnings, err := (&webhooks.DPUFlavor{}).ValidateUpdate(context.Background(), oldFlavor, newFlavor)
+	if err != nil {
+		t.Fatalf("expected unrelated update of a pre-existing violation to be allowed, got %v", err)
+	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "existing host VF limit violation kept or reduced") {
+		t.Fatalf("expected one grandfathering warning, got %v", warnings)
+	}
+}
+
+// TestValidateUpdateAllowsReducingExistingHostVFLimitViolation verifies that lowering NUM_OF_VFS on a flavor with a pre-existing violation succeeds with a warning, while raising it further is rejected.
+func TestValidateUpdateAllowsReducingExistingHostVFLimitViolation(t *testing.T) {
+	oldFlavor := hostVFFlavorForAdmission(
+		[]string{"NUM_OF_VFS=8"},
+		[]string{"PF_NUM_OF_VF_VALID=1", "PF_NUM_OF_VF=6"},
+	)
+
+	reduced := hostVFFlavorForAdmission(
+		[]string{"NUM_OF_VFS=7"},
+		[]string{"PF_NUM_OF_VF_VALID=1", "PF_NUM_OF_VF=6"},
+	)
+	warnings, err := (&webhooks.DPUFlavor{}).ValidateUpdate(context.Background(), oldFlavor, reduced)
+	if err != nil {
+		t.Fatalf("expected reducing an existing violation from 8 to 7 to be allowed, got %v", err)
+	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "NUM_OF_VFS (7) exceeds host port 0 PF_NUM_OF_VF (6)") {
+		t.Fatalf("expected one warning for the reduced violation, got %v", warnings)
+	}
+
+	worsened := hostVFFlavorForAdmission(
+		[]string{"NUM_OF_VFS=9"},
+		[]string{"PF_NUM_OF_VF_VALID=1", "PF_NUM_OF_VF=6"},
+	)
+	_, err = (&webhooks.DPUFlavor{}).ValidateUpdate(context.Background(), oldFlavor, worsened)
+	if err == nil || !strings.Contains(err.Error(), "NUM_OF_VFS (9) exceeds host port 0 PF_NUM_OF_VF (6)") {
+		t.Fatalf("expected worsening an existing violation from 8 to 9 to be rejected, got %v", err)
+	}
+}
+
+// TestValidateUpdatePCIOverageCorrectionIsAllowed verifies that raising the port limits that cause a PCI-address VF overage
+// is allowed with a warning, while lowering them again is rejected as a new overage.
+func TestValidateUpdatePCIOverageCorrectionIsAllowed(t *testing.T) {
+	pciFlavor := func(portLimit string) *provisioningv1.DPUFlavor {
+		return &provisioningv1.DPUFlavor{
+			Spec: provisioningv1.DPUFlavorSpec{
+				NVConfig: []provisioningv1.NVConfig{
+					{Device: ptr.To("p0"), Parameters: []string{"NUM_OF_VFS=" + portLimit}},
+					{Device: ptr.To("p1"), Parameters: []string{"NUM_OF_VFS=" + portLimit}},
+				},
+				VirtualFunctions: []provisioningv1.VirtualFunction{
+					{Device: ptr.To("0000:03:00.0"), Count: ptr.To(int32(6))},
+				},
+			},
+		}
+	}
+
+	// Port limits of 4 overflow the 6-VF PCI group. Raising them to 6 or 8 removes the overage and must be allowed.
+	oldFlavor := pciFlavor("4")
+	for _, limit := range []string{"6", "8"} {
+		if _, err := (&webhooks.DPUFlavor{}).ValidateUpdate(context.Background(), oldFlavor, pciFlavor(limit)); err != nil {
+			t.Fatalf("expected raising port limits from 4 to %s to be allowed, got %v", limit, err)
+		}
+	}
+
+	// Lowering the limits from 8 back to 4 introduces the overage and must be rejected.
+	raisedFlavor := pciFlavor("8")
+	_, err := (&webhooks.DPUFlavor{}).ValidateUpdate(context.Background(), raisedFlavor, pciFlavor("4"))
+	if err == nil || !strings.Contains(err.Error(), "exceeds the firmware VF limit (4) of every port") {
+		t.Fatalf("expected lowering port limits from 8 to 4 to be rejected, got %v", err)
+	}
+}
+
+// TestValidateUpdateRejectsNewHostVFLimitViolation verifies that an update which newly violates the host VF limit is rejected.
+// Host port config is immutable, so the only way to introduce a violation on update is to raise NUM_OF_VFS above an unchanged host PF_NUM_OF_VF.
+func TestValidateUpdateRejectsNewHostVFLimitViolation(t *testing.T) {
+	oldFlavor := hostVFFlavorForAdmission(
+		[]string{"NUM_OF_VFS=6"},
+		[]string{"PF_NUM_OF_VF_VALID=1", "PF_NUM_OF_VF=6"},
+	)
+	newFlavor := hostVFFlavorForAdmission(
+		[]string{"NUM_OF_VFS=8"},
+		[]string{"PF_NUM_OF_VF_VALID=1", "PF_NUM_OF_VF=6"},
+	)
+
+	_, err := (&webhooks.DPUFlavor{}).ValidateUpdate(context.Background(), oldFlavor, newFlavor)
+	if err == nil || !strings.Contains(err.Error(), "NUM_OF_VFS (8) exceeds host port 0 PF_NUM_OF_VF (6)") {
+		t.Fatalf("expected update introducing a violation to be rejected, got %v", err)
+	}
+}
+
+// TestValidateUpdateRejectsRaisingNUMOfVFsWhenPFValidUnset verifies that grandfathering a missing PF_NUM_OF_VF_VALID flag does not hide a newly exceeded host PF_NUM_OF_VF limit on update.
+func TestValidateUpdateRejectsRaisingNUMOfVFsWhenPFValidUnset(t *testing.T) {
+	oldFlavor := hostVFFlavorForAdmission(
+		[]string{"NUM_OF_VFS=8"},
+		[]string{"PF_NUM_OF_VF=8"},
+	)
+	newFlavor := hostVFFlavorForAdmission(
+		[]string{"NUM_OF_VFS=20"},
+		[]string{"PF_NUM_OF_VF=8"},
+	)
+	_, err := (&webhooks.DPUFlavor{}).ValidateUpdate(context.Background(), oldFlavor, newFlavor)
+	if err == nil || !strings.Contains(err.Error(), "NUM_OF_VFS (20) exceeds host port 0 PF_NUM_OF_VF (8)") {
+		t.Fatalf("expected update raising NUM_OF_VFS above PF_NUM_OF_VF to be rejected even when PF_NUM_OF_VF_VALID is unset, got %v", err)
+	}
+}
+
+// TestValidateUpdateRejectsLoweringPFNumOfVFBelowVirtualFunctions verifies that lowering PF_NUM_OF_VF below virtualFunctions count is rejected.
+func TestValidateUpdateRejectsLoweringPFNumOfVFBelowVirtualFunctions(t *testing.T) {
+	oldFlavor := &provisioningv1.DPUFlavor{
+		Spec: provisioningv1.DPUFlavorSpec{
+			NVConfig: []provisioningv1.NVConfig{
+				{
+					Device:     ptr.To("*"),
+					Parameters: []string{"PF_NUM_OF_VF_VALID=1", "PF_NUM_OF_VF=8"},
+				},
+			},
+			VirtualFunctions: []provisioningv1.VirtualFunction{
+				{
+					Device: ptr.To("p0"),
+					Count:  ptr.To(int32(6)),
+				},
+			},
+		},
+	}
+
+	// Lowering from 8 to 6 stays >= virtualFunctions count (6) and is allowed.
+	okFlavor := oldFlavor.DeepCopy()
+	okFlavor.Spec.NVConfig[0].Parameters = []string{"PF_NUM_OF_VF_VALID=1", "PF_NUM_OF_VF=6"}
+	if _, err := (&webhooks.DPUFlavor{}).ValidateUpdate(context.Background(), oldFlavor, okFlavor); err != nil {
+		t.Fatalf("expected lowering PF_NUM_OF_VF to match virtualFunctions count to succeed, got %v", err)
+	}
+
+	// Lowering from 8 to 4 falls below virtualFunctions count (6) and is rejected.
+	badFlavor := oldFlavor.DeepCopy()
+	badFlavor.Spec.NVConfig[0].Parameters = []string{"PF_NUM_OF_VF_VALID=1", "PF_NUM_OF_VF=4"}
+	_, err := (&webhooks.DPUFlavor{}).ValidateUpdate(context.Background(), oldFlavor, badFlavor)
+	if err == nil || !strings.Contains(err.Error(), "virtualFunctions count (6) on device p0 exceeds firmware VF limit (4)") {
+		t.Fatalf("expected update lowering PF_NUM_OF_VF below virtualFunctions count to be rejected, got %v", err)
+	}
+}
+
+// validateFlavorCreateErr runs DPUFlavor.ValidateCreate and returns the error message (empty if allowed).
+func validateFlavorCreateErr(flavor *provisioningv1.DPUFlavor) string {
+	_, err := (&webhooks.DPUFlavor{}).ValidateCreate(context.Background(), flavor)
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
+// TestDPUVirtualFunctionLimitViolationsParsingAndPCIOverage verifies hex firmware limits, negative firmware limits,
+// and PCI-address VF groups that exceed every port's firmware limit.
+func TestDPUVirtualFunctionLimitViolationsParsingAndPCIOverage(t *testing.T) {
+	pciVFs := func(count int32) []provisioningv1.VirtualFunction {
+		return []provisioningv1.VirtualFunction{{Device: ptr.To("0000:03:00.0"), Count: ptr.To(count)}}
+	}
+	nvconfigPorts := func(p0, p1 string) []provisioningv1.NVConfig {
+		return []provisioningv1.NVConfig{
+			{Device: ptr.To("p0"), Parameters: []string{p0}},
+			{Device: ptr.To("p1"), Parameters: []string{p1}},
+		}
+	}
+	cases := []struct {
+		name           string
+		nvconfig       []provisioningv1.NVConfig
+		vfs            []provisioningv1.VirtualFunction
+		wantViolations []string
+	}{
+		{
+			name:           "hex firmware limit is enforced",
+			nvconfig:       []provisioningv1.NVConfig{{Device: ptr.To("*"), Parameters: []string{"NUM_OF_VFS=0x8"}}},
+			vfs:            []provisioningv1.VirtualFunction{{Device: ptr.To("*"), Count: ptr.To(int32(9))}},
+			wantViolations: []string{"on device * exceeds firmware VF limit (8)"},
+		},
+		{
+			name:           "octal firmware limit is enforced as firmware reads it",
+			nvconfig:       []provisioningv1.NVConfig{{Device: ptr.To("*"), Parameters: []string{"NUM_OF_VFS=010"}}},
+			vfs:            []provisioningv1.VirtualFunction{{Device: ptr.To("*"), Count: ptr.To(int32(9))}},
+			wantViolations: []string{"on device * exceeds firmware VF limit (8)"},
+		},
+		{
+			name:           "negative firmware limit is rejected",
+			nvconfig:       []provisioningv1.NVConfig{{Device: ptr.To("*"), Parameters: []string{"NUM_OF_VFS=-1"}}},
+			vfs:            []provisioningv1.VirtualFunction{{Device: ptr.To("*"), Count: ptr.To(int32(2))}},
+			wantViolations: []string{"firmware VF limit on device * is negative (-1)"},
+		},
+		{
+			name:           "PCI address demand above every port limit is a definite overage",
+			nvconfig:       nvconfigPorts("NUM_OF_VFS=4", "NUM_OF_VFS=4"),
+			vfs:            pciVFs(6),
+			wantViolations: []string{"exceeds the firmware VF limit (4) of every port"},
+		},
+		{
+			name:           "PCI address demand within the largest port limit stays unverifiable",
+			nvconfig:       nvconfigPorts("NUM_OF_VFS=8", "NUM_OF_VFS=4"),
+			vfs:            pciVFs(6),
+			wantViolations: []string{"cannot be verified against per-port firmware VF limits"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			flavor := &provisioningv1.DPUFlavor{
+				Spec: provisioningv1.DPUFlavorSpec{
+					NVConfig:         tc.nvconfig,
+					VirtualFunctions: tc.vfs,
+				},
+			}
+			gotErr := validateFlavorCreateErr(flavor)
+			for _, want := range tc.wantViolations {
+				if !strings.Contains(gotErr, want) {
+					t.Fatalf("expected error containing %q, got %q", want, gotErr)
+				}
+			}
+		})
+	}
+}
+
+// TestHostVFLimitViolations verifies which host port NVConfig combinations are reported as VF limit violations.
+func TestHostVFLimitViolations(t *testing.T) {
+	cases := []struct {
+		name          string
+		flavor        *provisioningv1.DPUFlavor
+		wantViolation string
+	}{
+		{
+			name:   "matching NUM_OF_VFS and host PF_NUM_OF_VF has no violation",
+			flavor: hostVFFlavorForAdmission([]string{"NUM_OF_VFS=8"}, []string{"PF_NUM_OF_VF_VALID=1", "PF_NUM_OF_VF=8"}),
+		},
+		{
+			name:          "NUM_OF_VFS exceeding host PF_NUM_OF_VF is a violation",
+			flavor:        hostVFFlavorForAdmission([]string{"NUM_OF_VFS=8"}, []string{"PF_NUM_OF_VF_VALID=1", "PF_NUM_OF_VF=6"}),
+			wantViolation: "NUM_OF_VFS (8) exceeds host port 0 PF_NUM_OF_VF (6)",
+		},
+		{
+			name:          "host PF_NUM_OF_VF_VALID=1 without positive PF_NUM_OF_VF is a violation",
+			flavor:        hostVFFlavorForAdmission(nil, []string{"PF_NUM_OF_VF_VALID=1"}),
+			wantViolation: "host port 0 enables PF_NUM_OF_VF_VALID without a positive PF_NUM_OF_VF",
+		},
+		{
+			name:          "host PF_NUM_OF_VF without PF_NUM_OF_VF_VALID is a violation",
+			flavor:        hostVFFlavorForAdmission([]string{"NUM_OF_VFS=8"}, []string{"PF_NUM_OF_VF=8"}),
+			wantViolation: "host port 0 sets PF_NUM_OF_VF without PF_NUM_OF_VF_VALID=1",
+		},
+		{
+			name:          "host PF_NUM_OF_VF with PF_NUM_OF_VF_VALID=0 is a violation",
+			flavor:        hostVFFlavorForAdmission([]string{"NUM_OF_VFS=8"}, []string{"PF_NUM_OF_VF_VALID=0", "PF_NUM_OF_VF=8"}),
+			wantViolation: "host port 0 sets PF_NUM_OF_VF without PF_NUM_OF_VF_VALID=1",
+		},
+		{
+			name:   "disabling host PF_NUM_OF_VF_VALID with PF_NUM_OF_VF=0 is allowed",
+			flavor: hostVFFlavorForAdmission([]string{"NUM_OF_VFS=8"}, []string{"PF_NUM_OF_VF_VALID=0", "PF_NUM_OF_VF=0"}),
+		},
+		{
+			name:   "hex PF_NUM_OF_VF_VALID=0x1 with matching PF_NUM_OF_VF is allowed",
+			flavor: hostVFFlavorForAdmission([]string{"NUM_OF_VFS=8"}, []string{"PF_NUM_OF_VF_VALID=0x1", "PF_NUM_OF_VF=8"}),
+		},
+		{
+			name:   "octal PF_NUM_OF_VF_VALID=01 with matching PF_NUM_OF_VF is allowed",
+			flavor: hostVFFlavorForAdmission([]string{"NUM_OF_VFS=8"}, []string{"PF_NUM_OF_VF_VALID=01", "PF_NUM_OF_VF=8"}),
+		},
+		{
+			name:   "hex PF_NUM_OF_VF_VALID=0x0 with PF_NUM_OF_VF=0 is allowed",
+			flavor: hostVFFlavorForAdmission([]string{"NUM_OF_VFS=8"}, []string{"PF_NUM_OF_VF_VALID=0x0", "PF_NUM_OF_VF=0"}),
+		},
+		{
+			name:          "host PF_NUM_OF_VF=0 without PF_NUM_OF_VF_VALID is a violation",
+			flavor:        hostVFFlavorForAdmission([]string{"NUM_OF_VFS=8"}, []string{"PF_NUM_OF_VF=0"}),
+			wantViolation: "host port 0 sets PF_NUM_OF_VF without PF_NUM_OF_VF_VALID=1",
+		},
+		{
+			name:          "host negative PF_NUM_OF_VF is a violation",
+			flavor:        hostVFFlavorForAdmission([]string{"NUM_OF_VFS=8"}, []string{"PF_NUM_OF_VF_VALID=1", "PF_NUM_OF_VF=-1"}),
+			wantViolation: "host port 0 PF_NUM_OF_VF is negative (-1)",
+		},
+		{
+			name:          "hex NUM_OF_VFS exceeding host PF_NUM_OF_VF is a violation",
+			flavor:        hostVFFlavorForAdmission([]string{"NUM_OF_VFS=0x8"}, []string{"PF_NUM_OF_VF_VALID=1", "PF_NUM_OF_VF=6"}),
+			wantViolation: "NUM_OF_VFS (8) exceeds host port 0 PF_NUM_OF_VF (6)",
+		},
+		{
+			name:          "host NUM_OF_VFS differing from spec.nvconfig NUM_OF_VFS is a violation",
+			flavor:        hostVFFlavorForAdmission([]string{"NUM_OF_VFS=8"}, []string{"NUM_OF_VFS=6"}),
+			wantViolation: "host port 0 NUM_OF_VFS (6) must match spec.nvconfig NUM_OF_VFS (8)",
+		},
+		{
+			name:   "host NUM_OF_VFS matching spec.nvconfig NUM_OF_VFS is allowed",
+			flavor: hostVFFlavorForAdmission([]string{"NUM_OF_VFS=8"}, []string{"NUM_OF_VFS=8"}),
+		},
+		{
+			name:   "no host nvconfig has no violation",
+			flavor: hostVFFlavorForAdmission([]string{"NUM_OF_VFS=8"}, nil),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gotErr := validateFlavorCreateErr(tc.flavor)
+			if tc.wantViolation == "" {
+				if gotErr != "" {
+					t.Fatalf("expected no error, got %q", gotErr)
+				}
+				return
+			}
+			if !strings.Contains(gotErr, tc.wantViolation) {
+				t.Fatalf("expected error containing %q, got %q", tc.wantViolation, gotErr)
+			}
+		})
+	}
+}
+
+// TestDPUVirtualFunctionLimitViolationsWildcardChecksEveryPort verifies that a wildcard VF group is checked against every port limit it can reach, not only a wildcard firmware entry.
+func TestDPUVirtualFunctionLimitViolationsWildcardChecksEveryPort(t *testing.T) {
+	wildcard8 := []provisioningv1.VirtualFunction{
+		{
+			Device: ptr.To("*"),
+			Count:  ptr.To(int32(8)),
+		},
+	}
+	cases := []struct {
+		name     string
+		nvconfig []provisioningv1.NVConfig
+		vfs      []provisioningv1.VirtualFunction
+		// wantViolations lists substrings expected in each violation; empty means no violations.
+		wantViolations []string
+	}{
+		{
+			name: "wildcard VF exceeds a smaller explicit port limit with no wildcard firmware entry",
+			nvconfig: []provisioningv1.NVConfig{
+				{
+					Device:     ptr.To("p0"),
+					Parameters: []string{"NUM_OF_VFS=8"},
+				},
+				{
+					Device:     ptr.To("p1"),
+					Parameters: []string{"NUM_OF_VFS=4"},
+				},
+			},
+			vfs:            wildcard8,
+			wantViolations: []string{"on device p1 exceeds firmware VF limit (4)"},
+		},
+		{
+			name: "wildcard VF exceeds the wildcard firmware fallback used by unlisted ports",
+			nvconfig: []provisioningv1.NVConfig{
+				{
+					Device:     ptr.To("*"),
+					Parameters: []string{"NUM_OF_VFS=4"},
+				},
+			},
+			vfs:            wildcard8,
+			wantViolations: []string{"on device * exceeds firmware VF limit (4)"},
+		},
+		{
+			name: "wildcard VF within every declared port limit has no violation",
+			nvconfig: []provisioningv1.NVConfig{
+				{
+					Device:     ptr.To("p0"),
+					Parameters: []string{"NUM_OF_VFS=8"},
+				},
+				{
+					Device:     ptr.To("p1"),
+					Parameters: []string{"NUM_OF_VFS=8"},
+				},
+			},
+			vfs: wildcard8,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			flavor := &provisioningv1.DPUFlavor{
+				Spec: provisioningv1.DPUFlavorSpec{
+					NVConfig:         tc.nvconfig,
+					VirtualFunctions: tc.vfs,
+				},
+			}
+			gotErr := validateFlavorCreateErr(flavor)
+			if len(tc.wantViolations) == 0 {
+				if gotErr != "" {
+					t.Fatalf("expected no error, got %q", gotErr)
+				}
+				return
+			}
+			for _, want := range tc.wantViolations {
+				if !strings.Contains(gotErr, want) {
+					t.Fatalf("expected error containing %q, got %q", want, gotErr)
+				}
+			}
+		})
+	}
+}
+
+// TestDPUVirtualFunctionLimitViolationsSumDoesNotOverflow verifies that two large VF groups on the same port cannot wrap their sum past the firmware limit and pass admission.
+func TestDPUVirtualFunctionLimitViolationsSumDoesNotOverflow(t *testing.T) {
+	flavor := &provisioningv1.DPUFlavor{
+		Spec: provisioningv1.DPUFlavorSpec{
+			NVConfig: []provisioningv1.NVConfig{
+				{
+					Device:     ptr.To("p0"),
+					Parameters: []string{"NUM_OF_VFS=8"},
+				},
+			},
+			VirtualFunctions: []provisioningv1.VirtualFunction{
+				{
+					Device: ptr.To("p0"),
+					// math.MaxInt32; two groups of this size overflow an int32 sum.
+					Count: ptr.To(int32(2147483647)),
+				},
+				{
+					Device: ptr.To("p0"),
+					Count:  ptr.To(int32(1)),
+				},
+			},
+		},
+	}
+
+	gotErr := validateFlavorCreateErr(flavor)
+	if !strings.Contains(gotErr, "exceeds firmware VF limit (8)") {
+		t.Fatalf("expected oversized summed VF count on p0 to be rejected, got %q", gotErr)
+	}
+}
+
+// TestHostVFLimitViolationsRejectsDifferingNUMOfVFs verifies that differing NUM_OF_VFS values across nvconfig entries are rejected when host interface NVConfig is present, and allowed for DPU-only flavors.
+func TestHostVFLimitViolationsRejectsDifferingNUMOfVFs(t *testing.T) {
+	dpuOnly := &provisioningv1.DPUFlavor{
+		Spec: provisioningv1.DPUFlavorSpec{
+			NVConfig: []provisioningv1.NVConfig{
+				{
+					Device:     ptr.To("p0"),
+					Parameters: []string{"NUM_OF_VFS=8"},
+				},
+				{
+					Device:     ptr.To("p1"),
+					Parameters: []string{"NUM_OF_VFS=4"},
+				},
+			},
+		},
+	}
+
+	if gotErr := validateFlavorCreateErr(dpuOnly); gotErr != "" {
+		t.Fatalf("expected DPU-only flavor with per-port NUM_OF_VFS to pass, got %q", gotErr)
+	}
+
+	withHostNVConfig := dpuOnly.DeepCopy()
+	withHostNVConfig.Spec.HostNetworkInterfaceConfigs = []provisioningv1.NetworkInterfaceConfig{
+		{
+			PortNumber: 0,
+			NVConfig: &provisioningv1.NVConfig{
+				Parameters: []string{"PF_NUM_OF_VF_VALID=1", "PF_NUM_OF_VF=8"},
+			},
+		},
+	}
+
+	gotErr := validateFlavorCreateErr(withHostNVConfig)
+	if !strings.Contains(gotErr, "NUM_OF_VFS must have one value") {
+		t.Fatalf("expected error for differing NUM_OF_VFS values with host NVConfig, got %q", gotErr)
+	}
+}
+
+// TestHostVFLimitViolationsDefaultsNUMOfVFsWhenAbsent verifies that a host PF limit below the host agent default of 16 is reported when NUM_OF_VFS is not declared.
+func TestHostVFLimitViolationsDefaultsNUMOfVFsWhenAbsent(t *testing.T) {
+	flavor := hostVFFlavorForAdmission(nil, []string{"PF_NUM_OF_VF_VALID=1", "PF_NUM_OF_VF=8"})
+
+	gotErr := validateFlavorCreateErr(flavor)
+	if !strings.Contains(gotErr, "NUM_OF_VFS (16) exceeds host port 0 PF_NUM_OF_VF (8)") {
+		t.Fatalf("expected the absent NUM_OF_VFS to default to 16 and exceed PF_NUM_OF_VF=8, got %q", gotErr)
+	}
+}
+
+// TestDPUVirtualFunctionLimitViolationsPCISelectors verifies that PCI-address VF selectors are rejected when combined with per-port firmware limits or port-name VF selectors, and checked against wildcard limits otherwise.
+func TestDPUVirtualFunctionLimitViolationsPCISelectors(t *testing.T) {
+	tests := []struct {
+		name           string
+		nvconfig       []provisioningv1.NVConfig
+		vfs            []provisioningv1.VirtualFunction
+		wantViolations []string
+	}{
+		{
+			name: "PCI selector rejected with per-port firmware limit",
+			nvconfig: []provisioningv1.NVConfig{
+				{
+					Device:     ptr.To("p0"),
+					Parameters: []string{"NUM_OF_VFS=4"},
+				},
+			},
+			vfs: []provisioningv1.VirtualFunction{
+				{
+					Device: ptr.To("0000:03:00.0"),
+					Count:  ptr.To(int32(8)),
+				},
+			},
+			wantViolations: []string{"uses a PCI address that cannot be verified"},
+		},
+		{
+			name: "PCI selector rejected when mixed with port-name selector under wildcard limit",
+			nvconfig: []provisioningv1.NVConfig{
+				{
+					Device:     ptr.To("*"),
+					Parameters: []string{"NUM_OF_VFS=8"},
+				},
+			},
+			vfs: []provisioningv1.VirtualFunction{
+				{
+					Device: ptr.To("p0"),
+					Count:  ptr.To(int32(6)),
+				},
+				{
+					Device: ptr.To("0000:03:00.0"),
+					Count:  ptr.To(int32(4)),
+				},
+			},
+			wantViolations: []string{"uses a PCI address that cannot be verified"},
+		},
+		{
+			name: "PCI-only selector allowed when within wildcard limit",
+			nvconfig: []provisioningv1.NVConfig{
+				{
+					Device:     ptr.To("*"),
+					Parameters: []string{"NUM_OF_VFS=8"},
+				},
+			},
+			vfs: []provisioningv1.VirtualFunction{
+				{
+					Device: ptr.To("0000:03:00.0"),
+					Count:  ptr.To(int32(4)),
+				},
+			},
+		},
+		{
+			name: "PCI-only selector rejected when exceeding wildcard limit",
+			nvconfig: []provisioningv1.NVConfig{
+				{
+					Device:     ptr.To("*"),
+					Parameters: []string{"NUM_OF_VFS=4"},
+				},
+			},
+			vfs: []provisioningv1.VirtualFunction{
+				{
+					Device: ptr.To("0000:03:00.0"),
+					Count:  ptr.To(int32(8)),
+				},
+			},
+			wantViolations: []string{"virtualFunctions count (8) on device 0000:03:00.0 exceeds firmware VF limit (4)"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			flavor := &provisioningv1.DPUFlavor{
+				Spec: provisioningv1.DPUFlavorSpec{
+					NVConfig:         tc.nvconfig,
+					VirtualFunctions: tc.vfs,
+				},
+			}
+			gotErr := validateFlavorCreateErr(flavor)
+			if len(tc.wantViolations) == 0 {
+				if gotErr != "" {
+					t.Fatalf("expected no error, got %q", gotErr)
+				}
+				return
+			}
+			for _, want := range tc.wantViolations {
+				if !strings.Contains(gotErr, want) {
+					t.Fatalf("expected error containing %q, got %q", want, gotErr)
+				}
+			}
+		})
 	}
 }

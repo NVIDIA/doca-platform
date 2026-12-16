@@ -17,6 +17,8 @@ limitations under the License.
 package util
 
 import (
+	"math"
+
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -120,5 +122,40 @@ var _ = Describe("ValidateScalableFunctions", func() {
 
 	It("accepts an empty list", func() {
 		Expect(ValidateScalableFunctions(&provisioningv1.DPUFlavor{})).To(Succeed())
+	})
+})
+
+var _ = Describe("ExtractNVConfigIntParam", func() {
+	It("parses decimal, hex with 0x and 0X prefixes, and octal for leading zeros as firmware does", func() {
+		for _, tc := range []struct {
+			value string
+			want  int
+		}{
+			{value: "8", want: 8},
+			{value: "0", want: 0},
+			{value: "0x8", want: 8},
+			{value: "0X10", want: 16},
+			{value: "010", want: 8},
+			{value: "-8", want: -8},
+			{value: "-010", want: -8},
+			{value: "-0x8", want: -8},
+			{value: "-9223372036854775808", want: math.MinInt},
+		} {
+			got, ok := ExtractNVConfigIntParam([]provisioningv1.NVConfig{{Parameters: []string{"NUM_OF_VFS=" + tc.value}}}, "NUM_OF_VFS")
+			Expect(ok).To(BeTrue(), tc.value)
+			Expect(got).To(Equal(tc.want), tc.value)
+		}
+	})
+
+	It("ignores values that are invalid in their base, such as 09 octal", func() {
+		_, ok := ExtractNVConfigIntParam([]provisioningv1.NVConfig{{Parameters: []string{"NUM_OF_VFS=09"}}}, "NUM_OF_VFS")
+		Expect(ok).To(BeFalse())
+	})
+
+	It("skips values that are not integers and keeps searching later parameters", func() {
+		nvconfigs := []provisioningv1.NVConfig{{Parameters: []string{"NUM_OF_VFS=abc", "NUM_OF_VFS=0x4"}}}
+		got, ok := ExtractNVConfigIntParam(nvconfigs, "NUM_OF_VFS")
+		Expect(ok).To(BeTrue())
+		Expect(got).To(Equal(4))
 	})
 })

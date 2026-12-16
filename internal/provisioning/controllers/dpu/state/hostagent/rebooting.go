@@ -24,6 +24,7 @@ import (
 	dutil "github.com/nvidia/doca-platform/internal/provisioning/controllers/dpu/util"
 	cutil "github.com/nvidia/doca-platform/internal/provisioning/controllers/util"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
@@ -48,7 +49,12 @@ func Rebooting(ctx context.Context, dpu *provisioningv1.DPU, ctrlCtx *dutil.Cont
 	}
 	if skipHW {
 		logger.Info("skip-hw-provisioning label set - skipping power cycle")
-		cutil.SetDPUCondition(state, cutil.DPUCondition(provisioningv1.DPUCondRebooted, "", ""))
+		reason := ""
+		if dpu.Status.PreviousPhase == provisioningv1.DPUHostNetworkConfiguration {
+			reason = cutil.ReasonHostNVConfigPowerCycleCompleted
+		}
+		cutil.SetDPUCondition(state, cutil.DPUCondition(provisioningv1.DPUCondRebooted, reason, ""))
+		meta.RemoveStatusCondition(&state.Conditions, provisioningv1.DPUCondHostNetworkReady.String())
 		state.Phase = provisioningv1.DPUHostNetworkConfiguration
 		return *state, nil
 	}

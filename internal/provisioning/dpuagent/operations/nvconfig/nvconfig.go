@@ -81,17 +81,39 @@ func (n *ConfigureNVConfig) ShouldSkip(ctx *operations.Context) bool {
 		klog.Infof("NVConfig execute: no prior agent status condition found")
 		return false
 	}
-	// Re-run NV config when device-query reboot path is active;
-	// do not short-circuit on a prior NVConfigApplied.
-	if !ctx.RebootMethodDiscovery {
-		cond := meta.FindStatusCondition(ctx.LatestDPU.Status.AgentStatus.Conditions, CondNVConfigApplied)
-		if cond != nil && cond.Status == metav1.ConditionTrue {
-			klog.Infof("NVConfig skip: already configured (reason=%s lastTransition=%s)",
-				cond.Reason, cond.LastTransitionTime.Format(time.RFC3339))
-			return true
-		}
+	cond := meta.FindStatusCondition(ctx.LatestDPU.Status.AgentStatus.Conditions, CondNVConfigApplied)
+	if cond == nil || cond.Status != metav1.ConditionTrue {
+		return false
+	}
+	// Legacy boot-ID path always skips once NVConfigApplied is True.
+	// The device-query path must re-run while the DPU is still in DPU Config, so multi-pass
+	// deferred parameters can converge across reboots. Once the DPU has passed DPU Config,
+	// skip it so ARM boots do not run --with_default and clobber host PF NVConfig.
+	if !ctx.RebootMethodDiscovery || nvConfigCompletedPhase(ctx.LatestDPU.Status) {
+		klog.Infof("NVConfig skip: already configured (phase=%s previousPhase=%s reason=%s lastTransition=%s)",
+			ctx.LatestDPU.Status.Phase, ctx.LatestDPU.Status.PreviousPhase,
+			cond.Reason, cond.LastTransitionTime.Format(time.RFC3339))
+		return true
 	}
 	return false
+}
+
+// nvConfigCompletedPhase reports whether the DPU has already passed DPU Config, so DPU-side
+// NVConfig has converged. A DPURebooting entered from Host Network Configuration is the
+// host NVConfig power cycle, which also means DPU Config is complete.
+func nvConfigCompletedPhase(status provisioningv1.DPUStatus) bool {
+	switch status.Phase {
+	case provisioningv1.DPUHostNetworkConfiguration,
+		provisioningv1.DPUClusterConfig,
+		provisioningv1.DPUServiceReadiness,
+		provisioningv1.DPUNodeEffectRemoval,
+		provisioningv1.DPUReady:
+		return true
+	case provisioningv1.DPURebooting:
+		return status.PreviousPhase == provisioningv1.DPUHostNetworkConfiguration
+	default:
+		return false
+	}
 }
 
 func (n *ConfigureNVConfig) ShouldUpdateStatusBeforeContinue(ctx *operations.Context) bool {

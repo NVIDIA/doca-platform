@@ -202,11 +202,31 @@ const (
 	// clock is preventing.
 	ReasonDPUClockUnsynchronized = "DPUClockUnsynchronized"
 
+	// ReasonHostPowerCycleRequired is the DPU condition reason when host PF NVConfig changes require a host power cycle.
+	ReasonHostPowerCycleRequired = "HostPowerCycleRequired"
+	// ReasonHostPFVFLimitNotConfigured is the DPU condition reason when sriov_numvfs is missing because host PF VF limits are unset.
+	ReasonHostPFVFLimitNotConfigured = "HostPFVFLimitNotConfigured"
+	// ReasonHostNVConfigPowerCycleCompleted is the Rebooted condition reason when the reboot requested to apply
+	// host PF NVConfig has completed. It tells Host Network Configuration apart from the first reboot DPUConfig requests.
+	ReasonHostNVConfigPowerCycleCompleted = "HostNVConfigPowerCycleCompleted"
+	// ReasonHostNVConfigUnsupportedParam is the DPU condition reason when a host PF does not support a requested NVConfig parameter.
+	ReasonHostNVConfigUnsupportedParam = "HostNVConfigUnsupportedParam"
+
+	// DefaultNumOfVFs is the VF count the host agent uses when a DPUFlavor does not declare NUM_OF_VFS.
+	DefaultNumOfVFs = 16
+
 	// MaxDPUClockSkew is how far the DPU clock may sit from the host clock before it is treated as
 	// unsynchronized. It matches the BMC threshold applied to DPUDevices. DPU time is reported with
 	// one-second resolution, so a tighter tolerance would report normal jitter as skew.
 	MaxDPUClockSkew = time.Minute
 )
+
+// IsInPlaceReconfigInProgress reports whether DPUSet has set dpuReconfig.inProgress.
+// A nil status or a nil pointer is not in progress.
+func IsInPlaceReconfigInProgress(dpu *provisioningv1.DPU) bool {
+	status := dpu.Status.DPUReconfig
+	return status != nil && status.InProgress != nil && *status.InProgress
+}
 
 // DPUClockSkewMessage explains a DPU clock that sits further than MaxDPUClockSkew from the host
 // clock. It returns an empty string when no comparison was recorded or the two clocks agree.

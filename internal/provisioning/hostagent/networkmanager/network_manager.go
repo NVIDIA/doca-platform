@@ -21,16 +21,17 @@ package networkmanager
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
-	"strconv"
+	"reflect"
 	"sync"
 	"time"
 
 	operatorv1 "github.com/nvidia/doca-platform/api/operator/v1alpha1"
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
+	cutil "github.com/nvidia/doca-platform/internal/provisioning/controllers/util"
 	hostagenttypes "github.com/nvidia/doca-platform/internal/provisioning/hostagent/service/types"
 	hostutil "github.com/nvidia/doca-platform/internal/provisioning/hostagent/util"
 	"github.com/nvidia/doca-platform/internal/provisioning/hostagent/util/netconfig"
@@ -44,7 +45,7 @@ import (
 )
 
 const (
-	NumofVFDefaultValue = 16
+	NumofVFDefaultValue = cutil.DefaultNumOfVFs
 	condition           = string(provisioningv1.DPUCondHostNetworkReady)
 )
 
@@ -73,6 +74,8 @@ type NetworkManager struct {
 	rebinding map[string]struct{}
 	// rebindHostDriverPF performs the driver rebind for one PF.
 	rebindHostDriverPF func(context.Context, string, int) error
+	// applyHostNVConfig applies host PF NVConfig settings via mlxconfig.
+	applyHostNVConfig func(string, []hostutil.PortConfig) (bool, error)
 	// netBackend is the network configuration backend (NetworkManager or systemd-networkd)
 	netBackend netconfig.Backend
 }
@@ -89,6 +92,7 @@ func NewNetworkManager(client client.Client) *NetworkManager {
 		reqs:               make(map[string]NetworkRequest),
 		rebinding:          make(map[string]struct{}),
 		rebindHostDriverPF: rebindHostDriverPF,
+		applyHostNVConfig:  hostutil.ApplyHostNVConfig,
 	}
 }
 
@@ -193,23 +197,10 @@ func (nm *NetworkManager) processNetworkRequest(nr NetworkRequest) error {
 		return fmt.Errorf("failed to get DPU: %w", err)
 	}
 	if apierrors.IsNotFound(err) || dpu.UID != types.UID(nr.UID) {
-		klog.Infof("DPU %s/%s(UID: %s) not found, removing VF and network request for DPU ", nr.DPUNamespace, nr.DpuName, nr.UID)
-		if err = hostutil.RemoveVFFromBridge(nr.VFName); err != nil {
-			return fmt.Errorf("failed to remove VF: %w", err)
-		}
-		// Keep the request until the netplan file no longer lists the VF, so a failure is retried on the next tick.
-		if err = nm.refreshOOBBridgeName(); err != nil {
-			return fmt.Errorf("failed to refresh OOB bridge name: %w", err)
-		}
-		if err = hostutil.RefreshBridgeMembersConfig(hostutil.OOBBridge.GetBridgeName()); err != nil {
-			return fmt.Errorf("failed to refresh bridge members in netplan file: %w", err)
-		}
-		err = os.Remove(filepath.Join(NetworkRequestDir, nr.UID))
-		if err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("failed to remove network request file: %w", err)
-		}
-		delete(nm.reqs, nr.UID)
-		klog.Infof("removed VF and network request for DPU %s/%s(UID: %s)", nr.DPUNamespace, nr.DpuName, nr.UID)
+		return nm.cleanupDeletedDPU(nr)
+	}
+	if dpu.Status.Phase == provisioningv1.DPURebooting {
+		klog.V(3).Infof("Skipping network request for DPU %s/%s while rebooting", nr.DPUNamespace, nr.DpuName)
 		return nil
 	}
 	cpy := dpu.DeepCopy()
@@ -244,6 +235,10 @@ func (nm *NetworkManager) processNetworkRequest(nr NetworkRequest) error {
 		nm.reqs[nr.UID] = nr
 	}
 
+	if err := nm.syncHostNVConfig(dpu, &nr); err != nil {
+		return err
+	}
+
 	operations := []networkOperation{
 		{
 			name: "EnsureDriverBoundP0",
@@ -265,6 +260,16 @@ func (nm *NetworkManager) processNetworkRequest(nr NetworkRequest) error {
 					return nil
 				}
 				return pf.BindDriver("mlx5_core")
+			},
+		},
+		{
+			name: "ConfigureHostNVConfig",
+			f: func(nr NetworkRequest) error {
+				if nm.applyHostNVConfig == nil || !shouldApplyHostNVConfig(dpu.Status.Phase) {
+					return nil
+				}
+				_, err := nm.applyHostNVConfig(nr.PCIAddress, nr.PortConfigs)
+				return err
 			},
 		},
 		{
@@ -314,7 +319,7 @@ func (nm *NetworkManager) processNetworkRequest(nr NetworkRequest) error {
 		klog.V(3).Infof("Setting up host network. operation: %s", op.name)
 		if err := op.f(nr); err != nil {
 			klog.Errorf("failed to setup host network, network request: %+v, operation: %s, err: %v", nr, op.name, err)
-			reason := fmt.Sprintf("FailedTo%s", op.name)
+			reason := operationFailureReason(op.name, err)
 			hostutil.NewCondition(condition).Failure(err, reason).Set(&cpy.Status.Conditions)
 			if updateErr := nm.Status().Update(context.TODO(), cpy); updateErr != nil {
 				return fmt.Errorf("failed to update DPU status: %w, operation err: %w", updateErr, err)
@@ -466,14 +471,8 @@ func (nm *NetworkManager) getNumOfVFs(dpu *provisioningv1.DPU) (int, error) {
 	if err := nm.Get(context.TODO(), types.NamespacedName{Namespace: dpu.Namespace, Name: dpu.Spec.DPUFlavor}, flavor); err != nil {
 		return -1, fmt.Errorf("failed to get DPU flavor: %w", err)
 	}
-	regex := regexp.MustCompile(`^NUM_OF_VFS=([0-9]+)`)
-	for _, nvconfig := range flavor.Spec.NVConfig {
-		for _, parmeter := range nvconfig.Parameters {
-			matches := regex.FindStringSubmatch(parmeter)
-			if len(matches) == 2 {
-				return strconv.Atoi(matches[1])
-			}
-		}
+	if n, ok := cutil.ExtractNVConfigIntParam(flavor.Spec.NVConfig, "NUM_OF_VFS"); ok {
+		return n, nil
 	}
 	return NumofVFDefaultValue, nil
 }
@@ -537,6 +536,9 @@ func (nm *NetworkManager) getPFNetworkConfig(dpu *provisioningv1.DPU, pciAddress
 		if desiredConfig.DHCP != nil {
 			portConfig.DHCP = desiredConfig.DHCP
 		}
+		if desiredConfig.NVConfig != nil {
+			portConfig.NVConfig = desiredConfig.NVConfig
+		}
 
 		portConfigs = append(portConfigs, portConfig)
 	}
@@ -560,10 +562,94 @@ func (nm *NetworkManager) getDesiredPFConfig(dpu *provisioningv1.DPU) ([]hostuti
 			PortNumber: portNumber,
 			MTU:        config.MTU,
 			DHCP:       config.DHCP,
+			NVConfig:   config.NVConfig,
 		}
 
 		portConfigs = append(portConfigs, portConfig)
 	}
 
 	return portConfigs, nil
+}
+
+// cleanupDeletedDPU removes the VF, netplan entry, and persisted network request for a DPU that no longer exists.
+func (nm *NetworkManager) cleanupDeletedDPU(nr NetworkRequest) error {
+	klog.Infof("DPU %s/%s(UID: %s) not found, removing VF and network request for DPU ", nr.DPUNamespace, nr.DpuName, nr.UID)
+	if err := hostutil.RemoveVFFromBridge(nr.VFName); err != nil {
+		return fmt.Errorf("failed to remove VF: %w", err)
+	}
+	// Keep the request until the netplan file no longer lists the VF, so a failure is retried on the next tick.
+	if err := nm.refreshOOBBridgeName(); err != nil {
+		return fmt.Errorf("failed to refresh OOB bridge name: %w", err)
+	}
+	if err := hostutil.RefreshBridgeMembersConfig(hostutil.OOBBridge.GetBridgeName()); err != nil {
+		return fmt.Errorf("failed to refresh bridge members in netplan file: %w", err)
+	}
+	if err := os.Remove(filepath.Join(NetworkRequestDir, nr.UID)); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("failed to remove network request file: %w", err)
+	}
+	delete(nm.reqs, nr.UID)
+	klog.Infof("removed VF and network request for DPU %s/%s(UID: %s)", nr.DPUNamespace, nr.DpuName, nr.UID)
+	return nil
+}
+
+// syncHostNVConfig refreshes host NVConfig on nr from the DPU's flavor and persists nr if anything changed.
+func (nm *NetworkManager) syncHostNVConfig(dpu *provisioningv1.DPU, nr *NetworkRequest) error {
+	nvConfigChanged, err := nm.refreshHostNVConfig(dpu, nr)
+	if err != nil {
+		return fmt.Errorf("failed to refresh host NVConfig: %w", err)
+	}
+	if nvConfigChanged {
+		if err := writeNetworkRequestFile(nr); err != nil {
+			return fmt.Errorf("failed to update network request file with host NVConfig: %w", err)
+		}
+		nm.reqs[nr.UID] = *nr
+	}
+	return nil
+}
+
+// refreshHostNVConfig copies the host NVConfig currently declared in the DPU's flavor into the port configs of nr.
+// It reports whether nr changed. Only NVConfig is refreshed; MTU and DHCP keep their saved values.
+func (nm *NetworkManager) refreshHostNVConfig(dpu *provisioningv1.DPU, nr *NetworkRequest) (bool, error) {
+	desired, err := nm.getDesiredPFConfig(dpu)
+	if err != nil {
+		return false, fmt.Errorf("failed to get desired PF config from DPUFlavor: %w", err)
+	}
+	desiredByPort := make(map[int32]*provisioningv1.NVConfig, len(desired))
+	for i := range desired {
+		desiredByPort[desired[i].PortNumber] = desired[i].NVConfig
+	}
+
+	changed := false
+	for i := range nr.PortConfigs {
+		want := desiredByPort[nr.PortConfigs[i].PortNumber]
+		if !reflect.DeepEqual(nr.PortConfigs[i].NVConfig, want) {
+			nr.PortConfigs[i].NVConfig = want
+			changed = true
+		}
+	}
+	return changed, nil
+}
+
+// shouldApplyHostNVConfig reports whether host PF NVConfig may be written for a DPU in the given phase.
+// The phase is also reached by Ready DPUs during an in-place reconfig round (host-trusted), so this gate
+// does not by itself keep running DPUs untouched; it only limits writes to the host network configuration phase.
+func shouldApplyHostNVConfig(phase provisioningv1.DPUPhase) bool {
+	return phase == provisioningv1.DPUHostNetworkConfiguration
+}
+
+// operationFailureReason maps typed host-network errors to specific DPU condition reasons.
+func operationFailureReason(opName string, err error) string {
+	var powerCycleErr *hostutil.HostPowerCycleRequiredError
+	if errors.As(err, &powerCycleErr) {
+		return cutil.ReasonHostPowerCycleRequired
+	}
+	var vfLimitErr *hostutil.HostPFVFLimitNotConfiguredError
+	if errors.As(err, &vfLimitErr) {
+		return cutil.ReasonHostPFVFLimitNotConfigured
+	}
+	var unsupportedParamErr *hostutil.HostNVConfigUnsupportedParamError
+	if errors.As(err, &unsupportedParamErr) {
+		return cutil.ReasonHostNVConfigUnsupportedParam
+	}
+	return fmt.Sprintf("FailedTo%s", opName)
 }

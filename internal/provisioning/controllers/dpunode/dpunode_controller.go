@@ -319,14 +319,23 @@ func (r *DPUNodeReconciler) HandleRebootSync(ctx context.Context, dpuNode *provi
 	}
 
 	provisioningPhases := map[string]struct{}{
-		string(provisioningv1.DPUPrepareBFB):          {},
-		string(provisioningv1.DPUConfigFWParameters):  {},
-		string(provisioningv1.DPUInitializeInterface): {},
-		string(provisioningv1.DPUOSInstalling):        {},
-		string(provisioningv1.DPUConfig):              {},
+		string(provisioningv1.DPUPrepareBFB):               {},
+		string(provisioningv1.DPUConfigFWParameters):       {},
+		string(provisioningv1.DPUInitializeInterface):      {},
+		string(provisioningv1.DPUOSInstalling):             {},
+		string(provisioningv1.DPUConfig):                   {},
+		string(provisioningv1.DPUHostNetworkConfiguration): {},
 	}
 	if !cutil.ContainsDPUPhase(dpuPhases, provisioningv1.DPURebooting) {
 		return ctrl.Result{}, nil
+	}
+	// A Script cycle whose Job already succeeded is cleared here, before the provisioning-phase requeue
+	// below can return early. Otherwise the stale cycle ID outlives its Job, and a later host reboot
+	// request for another DPU could be marked succeeded by that old Job without a new reboot.
+	if dpuNode.Spec.NodeRebootMethod.Script != nil && allRebootingDPUsSucceeded(inScope) {
+		if err := r.recordRebootCycleID(ctx, dpuNode, ""); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 	if len(dpuNode.Spec.DPUs) > 1 && cutil.ContainsDPUPhases(provisioningPhases, dpuPhases) {
 		r.Recorder.Event(dpuNode, corev1.EventTypeNormal, "HostRebootCheck", "DPU in provisioning phase is found, wait 30 seconds and check again.")

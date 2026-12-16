@@ -360,7 +360,8 @@ func shouldBlockRebooting(dpu provisioningv1.DPU) bool {
 		provisioningv1.DPUConfigFWParameters,
 		provisioningv1.DPUPrepareBFB,
 		provisioningv1.DPUOSInstalling,
-		provisioningv1.DPUConfig:
+		provisioningv1.DPUConfig,
+		provisioningv1.DPUHostNetworkConfiguration:
 		return true
 	default:
 		return false

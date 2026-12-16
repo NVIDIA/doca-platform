@@ -440,6 +440,55 @@ var _ = Describe("NVConfig Operation", func() {
 			Expect(operation.ShouldSkip(operationCtx)).To(BeFalse())
 		})
 
+		DescribeTable("ShouldSkip when NVConfigApplied is True",
+			func(phase, previousPhase provisioningv1.DPUPhase, rebootMethodDiscovery, reapplyConfig, flavorUpdated, wantSkip bool) {
+				operation := ConfigureNVConfig{}
+				operationCtx := &operations.Context{
+					RebootMethodDiscovery: rebootMethodDiscovery,
+					ReapplyConfig:         reapplyConfig,
+					FlavorUpdated:         flavorUpdated,
+					LatestDPU: &provisioningv1.DPU{
+						Status: provisioningv1.DPUStatus{
+							Phase:         phase,
+							PreviousPhase: previousPhase,
+							AgentStatus: &provisioningv1.AgentStatus{
+								Conditions: []metav1.Condition{{
+									Type:   CondNVConfigApplied,
+									Status: metav1.ConditionTrue,
+									Reason: CondNVConfigApplied,
+								}},
+							},
+						},
+					},
+				}
+				Expect(operation.ShouldSkip(operationCtx)).To(Equal(wantSkip))
+			},
+			Entry("legacy boot-ID path skips in DPU Config",
+				provisioningv1.DPUConfig, provisioningv1.DPUPhase(""), false, false, false, true),
+			Entry("device-query path keeps running in DPU Config for multi-pass deferred params",
+				provisioningv1.DPUConfig, provisioningv1.DPUPhase(""), true, false, false, false),
+			Entry("device-query path keeps running in Rebooting from DPU Config",
+				provisioningv1.DPURebooting, provisioningv1.DPUConfig, true, false, false, false),
+			Entry("device-query path skips in Rebooting from Host Network Configuration (host NVConfig power cycle)",
+				provisioningv1.DPURebooting, provisioningv1.DPUHostNetworkConfiguration, true, false, false, true),
+			Entry("device-query path skips in Host Network Configuration",
+				provisioningv1.DPUHostNetworkConfiguration, provisioningv1.DPUPhase(""), true, false, false, true),
+			Entry("device-query path skips in Cluster Config",
+				provisioningv1.DPUClusterConfig, provisioningv1.DPUPhase(""), true, false, false, true),
+			Entry("device-query path skips in Service Readiness",
+				provisioningv1.DPUServiceReadiness, provisioningv1.DPUPhase(""), true, false, false, true),
+			Entry("device-query path skips in Node Effect Removal",
+				provisioningv1.DPUNodeEffectRemoval, provisioningv1.DPUPhase(""), true, false, false, true),
+			Entry("device-query path skips once Ready, so ARM boots do not clobber host PF NVConfig",
+				provisioningv1.DPUReady, provisioningv1.DPUPhase(""), true, false, false, true),
+			Entry("device-query path keeps running in Config FW Parameters",
+				provisioningv1.DPUConfigFWParameters, provisioningv1.DPUPhase(""), true, false, false, false),
+			Entry("in-place reconfig runs even when Ready",
+				provisioningv1.DPUReady, provisioningv1.DPUPhase(""), true, true, false, false),
+			Entry("flavor update restart runs even when Ready",
+				provisioningv1.DPUReady, provisioningv1.DPUPhase(""), true, false, true, false),
+		)
+
 		It("PreInstall should skip when pre-install NVConfigApplied is True and RebootMethodDiscovery is false", func() {
 			reportedAt := metav1.Now()
 			operationCtx := &operations.Context{

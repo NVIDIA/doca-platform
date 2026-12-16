@@ -12,20 +12,22 @@ supported VF counts and hardware limits, see the
 [NVIDIA BlueField SR-IOV documentation](https://networking-docs.nvidia.com/doca/archive/3-5-0/bluefield-sr-iov).
 
 > [!IMPORTANT]
-> Schedule a maintenance window for a manual host power cycle after configuring the host PFs.
+> Activating new host PF NVConfig parameters requires a **host power cycle**.
 > A host power cycle resets the BlueField device and interrupts both host and DPU workloads. Rebooting only the DPU OS
-> does not apply these firmware settings. Follow your platform's
-> [BlueField reset and reboot procedures](https://networking-docs.nvidia.com/doca/archive/3-5-0/nvidia-bluefield-reset-and-reboot-procedures).
+> does not apply these firmware settings. During in-place reconfiguration, use `nodeEffect: drain` so the host is drained
+> before the power cycle; under `noEffect: true` the DPU fails to `Error` instead of power-cycling an active host.
 
-## Why Manual Host Configuration Is Required
+## How Host and DPU VF Limits Are Configured
 
 Enabling VFs on the DPU ECPF requires enabling per-function VF limits in firmware (`PF_NUM_OF_VF_VALID=1`). When
 per-function limits are enabled, the firmware ignores the global `NUM_OF_VFS` parameter and requires `PF_NUM_OF_VF` to
 be set individually on the DPU ECPF and on each host PF.
 
-`spec.nvconfig` in a DPUFlavor runs on the DPU and applies `PF_NUM_OF_VF` only to the DPU ECPF. Until DPF supports
-applying host firmware settings through `spec.hostNetworkInterfaceConfigs[].nvconfig`, you must configure
-`PF_NUM_OF_VF` on the host PFs manually.
+* `spec.nvconfig` runs on the DPU and applies `PF_NUM_OF_VF` to the DPU ECPF.
+* `spec.hostNetworkInterfaceConfigs[].nvconfig` runs on the host via the DPF host agent during `Host Network
+  Configuration` and applies `PF_NUM_OF_VF_VALID=1` and `PF_NUM_OF_VF` to each host PF. When any host PF value changes,
+  DPF coordinates a host power cycle (`Host Network Configuration → Rebooting → Host Network Configuration`) before
+  creating host VFs.
 
 ## Prerequisites
 
@@ -49,6 +51,17 @@ spec:
         - NUM_OF_VFS=20
         - PF_NUM_OF_VF_VALID=1
         - PF_NUM_OF_VF=8
+  hostNetworkInterfaceConfigs:
+    - portNumber: 0
+      nvconfig:
+        parameters:
+          - PF_NUM_OF_VF_VALID=1
+          - PF_NUM_OF_VF=20
+    - portNumber: 1
+      nvconfig:
+        parameters:
+          - PF_NUM_OF_VF_VALID=1
+          - PF_NUM_OF_VF=20
   virtualFunctions:
     - device: p0
       count: 8
@@ -61,7 +74,12 @@ spec:
 * **`PF_NUM_OF_VF_VALID=1` and `PF_NUM_OF_VF=8`**: Enables per-function VF limits and sets the DPU ECPF limit to 8 VFs
   per port.
 * **`NUM_OF_VFS=20`**: Retained because the DPF host agent reads `NUM_OF_VFS` from the flavor to determine how many host
-  VFs to create in sysfs, even though firmware now uses `PF_NUM_OF_VF` for the actual limit.
+  VFs to create in sysfs, even though firmware now uses `PF_NUM_OF_VF` for the actual limit. On create, admission rejects
+  flavors where `NUM_OF_VFS` (default `16`) exceeds host `PF_NUM_OF_VF`, or where `PF_NUM_OF_VF` is set without
+  `PF_NUM_OF_VF_VALID=1`. On update, a violation that already exists only produces a warning, unless the update
+  introduces or worsens it.
+* **`hostNetworkInterfaceConfigs[].nvconfig`**: Configures `PF_NUM_OF_VF_VALID=1` and `PF_NUM_OF_VF=20` on each host
+  PF. `force` is ignored under `hostNetworkInterfaceConfigs[].nvconfig`.
 * **`virtualFunctions`**: Creates 8 DPU VFs on `p0` and exposes them in the DPU cluster as `nvidia.com/bf_vf`, matching
   the resource requested by a
   [DPUServiceNAD with `resourceType: vf`](../developer-guides/api/dpuservicenad.md#dynamic-resource-injection).
@@ -71,15 +89,16 @@ spec:
 > workloads also use SFs, explicitly declare them under `spec.scalableFunctions` in the same DPUFlavor (see
 > [Function counts and the firmware budget](../developer-guides/api/dpuflavor.md#function-counts-and-the-firmware-budget)).
 
-Provision or reprovision the DPU with this flavor. Wait until DPU provisioning applies the NVConfig settings and
-completes the required host power cycle. Note that provisioning may wait in the `Host Network Configuration` phase until
-you complete the host configuration below.
+Provision or reprovision the DPU with this flavor. When `spec.hostNetworkInterfaceConfigs[].nvconfig` is set, DPF
+applies the host PF parameters during `Host Network Configuration`, transitions through `Rebooting` (`PowerCycle`) if
+any active value changed, and then creates the host VFs automatically.
 
-## 2. Configure the Host VF Limits
+## 2. Manual Host VF Limit Configuration (Optional)
 
-On each required **host PF**, enable per-function VF limits (`PF_NUM_OF_VF_VALID=1`) and set the host VF limit
-(`PF_NUM_OF_VF=20`). Until these settings are applied and activated, the host's `sriov_numvfs` sysfs entry may be
-absent.
+If you do not configure `spec.hostNetworkInterfaceConfigs[].nvconfig` in the DPUFlavor, configure each required
+**host PF** manually to enable per-function VF limits (`PF_NUM_OF_VF_VALID=1`) and set the host VF limit
+(`PF_NUM_OF_VF=20`). When `SRIOV_EN=0` or per-function VF limits are enabled without a positive `PF_NUM_OF_VF`, the
+host's `sriov_numvfs` sysfs entry may be absent.
 
 * On the host, identify the BlueField host PCI addresses (for example, `0000:89:00.0` and `0000:89:00.1`):
 

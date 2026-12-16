@@ -20,10 +20,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	cutil "github.com/nvidia/doca-platform/internal/provisioning/controllers/util"
+	hostutil "github.com/nvidia/doca-platform/internal/provisioning/hostagent/util"
 	dpfutils "github.com/nvidia/doca-platform/internal/utils"
 
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -86,7 +89,10 @@ func (r *DPUFlavor) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 		return admission.Warnings{}, err
 	}
 
-	// NVConfig validation is fully handled by CEL in the CRD schema
+	// NVConfig syntax and enum validation is handled by CEL in the CRD schema; cross-field VF limits are checked here.
+	if violations := hostVFLimitViolations(dpuFlavor); len(violations) > 0 {
+		return admission.Warnings{}, apierrors.NewBadRequest(fmt.Sprintf("host VF limits are misconfigured: %s", strings.Join(vfLimitViolationMessages(violations), "; ")))
+	}
 
 	return deprecationWarnings(dpuFlavor), nil
 }
@@ -111,8 +117,27 @@ func (r *DPUFlavor) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 		return admission.Warnings{}, err
 	}
 
+	// Only violations introduced or worsened by this update are rejected. Pre-existing violations
+	// that remain unchanged or are reduced are reported as warnings so unrelated or corrective edits keep working.
+	var warnings admission.Warnings
+	existing := make(map[string]int)
+	for _, v := range hostVFLimitViolations(oldFlavor) {
+		existing[v.key] = v.severity
+	}
+	var introduced []string
+	for _, v := range hostVFLimitViolations(dpuFlavor) {
+		if oldSeverity, ok := existing[v.key]; ok && v.severity <= oldSeverity {
+			warnings = append(warnings, fmt.Sprintf("existing host VF limit violation kept or reduced: %s", v.message))
+			continue
+		}
+		introduced = append(introduced, v.message)
+	}
+	if len(introduced) > 0 {
+		return admission.Warnings{}, apierrors.NewBadRequest(fmt.Sprintf("host VF limits are misconfigured: %s", strings.Join(introduced, "; ")))
+	}
+
 	// Annotations are mutable, hence the deprecation check.
-	return deprecationWarnings(dpuFlavor), nil
+	return append(warnings, deprecationWarnings(dpuFlavor)...), nil
 }
 
 func validateDPUFlavorSpec(flavor *provisioningv1.DPUFlavor) error {
@@ -326,6 +351,341 @@ func validateHostNetworkInterfaceConfigs(flavor *provisioningv1.DPUFlavor) error
 	}
 
 	return nil
+}
+
+// vfLimitViolation represents one VF limit contradiction, keyed by target and kind so updates
+// can compare severity without rejecting reductions in an already-grandfathered violation.
+type vfLimitViolation struct {
+	key      string
+	severity int
+	message  string
+}
+
+// vfLimitViolationMessages extracts the human-readable messages from a slice of violations.
+func vfLimitViolationMessages(violations []vfLimitViolation) []string {
+	msgs := make([]string, len(violations))
+	for i, v := range violations {
+		msgs[i] = v.message
+	}
+	return msgs
+}
+
+// hostVFLimitViolations returns one entry per VF limit contradiction in the flavor.
+// Create rejects every violation; update rejects only violations that the update introduces or worsens.
+func hostVFLimitViolations(flavor *provisioningv1.DPUFlavor) []vfLimitViolation {
+	var violations []vfLimitViolation
+	hasHostNVConfig := false
+	for _, config := range flavor.Spec.HostNetworkInterfaceConfigs {
+		if config.NVConfig != nil {
+			hasHostNVConfig = true
+			break
+		}
+	}
+	if hasHostNVConfig {
+		// The host agent applies one VF count to every host PF, so NUM_OF_VFS must have a single value
+		// when host interface NVConfig is configured.
+		distinct := distinctNUMOfVFs(flavor.Spec.NVConfig)
+		if len(distinct) > 1 {
+			violations = append(violations, vfLimitViolation{
+				key:      "global:num-of-vfs-mismatch",
+				severity: len(distinct),
+				message:  fmt.Sprintf("NUM_OF_VFS must have one value across spec.nvconfig entries, found %v; the host agent applies one VF count to all host PFs", distinct),
+			})
+		}
+		// Use the first matching NUM_OF_VFS, the same value the host agent applies, so the host
+		// comparison matches what is applied even when the mismatch above is reported.
+		numOfVFs, hasNumOfVFs := cutil.ExtractNVConfigIntParam(flavor.Spec.NVConfig, "NUM_OF_VFS")
+		if !hasNumOfVFs {
+			numOfVFs = cutil.DefaultNumOfVFs
+		}
+		for _, config := range flavor.Spec.HostNetworkInterfaceConfigs {
+			if config.NVConfig == nil {
+				continue
+			}
+			violations = append(violations, validateHostPortNVConfig(config.PortNumber, config.NVConfig, numOfVFs)...)
+		}
+	}
+	violations = append(violations, dpuVirtualFunctionLimitViolations(flavor)...)
+	return violations
+}
+
+// dpuVirtualFunctionLimitViolations checks that each device's summed virtualFunctions count
+// does not exceed the DPU-side firmware VF limit declared in spec.nvconfig. A wildcard VF group
+// expands to every port, so its demand is added to each device that has a firmware entry, each
+// device that has an explicit VF group, and the wildcard fallback that covers all other ports.
+func dpuVirtualFunctionLimitViolations(flavor *provisioningv1.DPUFlavor) []vfLimitViolation {
+	if len(flavor.Spec.VirtualFunctions) == 0 || len(flavor.Spec.NVConfig) == 0 {
+		return nil
+	}
+
+	// Sums use int64 so groups with large per-group counts cannot wrap past the firmware limit.
+	wildcardCount := int64(0)
+	perDeviceCount := make(map[string]int64)
+	for _, vf := range flavor.Spec.VirtualFunctions {
+		if vf.Count == nil || *vf.Count <= 0 {
+			continue
+		}
+		dev := normalizeNVConfigDevice(vf.Device)
+		if dev == "*" {
+			wildcardCount += int64(*vf.Count)
+		} else {
+			perDeviceCount[dev] += int64(*vf.Count)
+		}
+	}
+
+	if wildcardCount == 0 && len(perDeviceCount) == 0 {
+		return nil
+	}
+
+	// Ports that a wildcard can reach: explicit VF groups, explicit firmware entries, and the
+	// wildcard fallback itself, which covers any port without a more specific entry.
+	devices := map[string]struct{}{"*": {}}
+	hasPortNameVFSelector := false
+	for dev := range perDeviceCount {
+		devices[dev] = struct{}{}
+		if isPortNameSelector(dev) {
+			hasPortNameVFSelector = true
+		}
+	}
+	hasPortSpecificFirmwareLimit := false
+	hasAnyFirmwareLimit := false
+	for i := range flavor.Spec.NVConfig {
+		dev := normalizeNVConfigDevice(flavor.Spec.NVConfig[i].Device)
+		if dev != "*" {
+			devices[dev] = struct{}{}
+		}
+		if _, ok := dpuFirmwareVFLimitForDevice(flavor.Spec.NVConfig[i:i+1], dev); ok {
+			hasAnyFirmwareLimit = true
+			if dev != "*" {
+				hasPortSpecificFirmwareLimit = true
+			}
+		}
+	}
+
+	var violations []vfLimitViolation
+	for _, dev := range slices.Sorted(maps.Keys(devices)) {
+		total := perDeviceCount[dev] + wildcardCount
+		if isPCIAddressSelector(dev) && perDeviceCount[dev] > 0 && (hasPortSpecificFirmwareLimit || (hasAnyFirmwareLimit && hasPortNameVFSelector)) {
+			// A PCI address maps to one physical port, but the port is not known at admission. When every
+			// port's limit is known and below the demand, the overage holds whichever port the address maps
+			// to, so report it as a definite violation. The ambiguity record is kept alongside it, so an
+			// update that raises the limits keeps the same key and is not rejected as a new violation.
+			if maxLimit, ok := maxPortFirmwareVFLimit(flavor.Spec.NVConfig); ok && total > int64(maxLimit) {
+				violations = append(violations, vfLimitViolation{
+					key:      fmt.Sprintf("dpu-vf-pci-overage:%s", dev),
+					severity: int(total - int64(maxLimit)),
+					message:  fmt.Sprintf("virtualFunctions count (%d) on device %s exceeds the firmware VF limit (%d) of every port", total, dev, maxLimit),
+				})
+			}
+			violations = append(violations, vfLimitViolation{
+				key:      fmt.Sprintf("dpu-vf-pci:%s", dev),
+				severity: int(total),
+				message:  fmt.Sprintf("virtualFunctions device %s uses a PCI address that cannot be verified against per-port firmware VF limits or port-name selectors at admission", dev),
+			})
+			continue
+		}
+		limit, ok := dpuFirmwareVFLimitForDevice(flavor.Spec.NVConfig, dev)
+		if !ok || total == 0 {
+			continue
+		}
+		// A negative limit is invalid input. Reject it here so the overage subtraction cannot overflow.
+		if limit < 0 {
+			violations = append(violations, vfLimitViolation{
+				key:      fmt.Sprintf("dpu-vf-limit-negative:%s", dev),
+				severity: 1,
+				message:  fmt.Sprintf("firmware VF limit on device %s is negative (%d)", dev, limit),
+			})
+			continue
+		}
+		if total > int64(limit) {
+			violations = append(violations, vfLimitViolation{
+				key:      fmt.Sprintf("dpu-vf:%s", dev),
+				severity: int(total - int64(limit)),
+				message:  fmt.Sprintf("virtualFunctions count (%d) on device %s exceeds firmware VF limit (%d)", total, dev, limit),
+			})
+		}
+	}
+	return violations
+}
+
+// isPortNameSelector reports whether a normalized device selector is a port name such as "p0" or "p1".
+func isPortNameSelector(dev string) bool {
+	if len(dev) < 2 || dev[0] != 'p' {
+		return false
+	}
+	for i := 1; i < len(dev); i++ {
+		if dev[i] < '0' || dev[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// isPCIAddressSelector reports whether a normalized device selector is a PCI address (neither "*" nor a port name).
+func isPCIAddressSelector(dev string) bool {
+	return dev != "*" && !isPortNameSelector(dev)
+}
+
+// dpuFirmwareVFLimitForDevice returns the effective firmware VF limit from spec.nvconfig for dev.
+// When PF_NUM_OF_VF_VALID is enabled on the matching entry, PF_NUM_OF_VF is authoritative; otherwise NUM_OF_VFS is used.
+func dpuFirmwareVFLimitForDevice(nvconfigs []provisioningv1.NVConfig, dev string) (int, bool) {
+	matched := matchNVConfigForDevice(nvconfigs, dev)
+	if matched == nil {
+		return 0, false
+	}
+
+	single := []provisioningv1.NVConfig{*matched}
+	if pfValid, hasPFValid := extractNVConfigBoolParam(single, "PF_NUM_OF_VF_VALID"); hasPFValid && pfValid {
+		pfNum, hasPFNum := cutil.ExtractNVConfigIntParam(single, "PF_NUM_OF_VF")
+		if !hasPFNum {
+			return 0, true
+		}
+		return pfNum, true
+	}
+	return cutil.ExtractNVConfigIntParam(single, "NUM_OF_VFS")
+}
+
+// maxPortFirmwareVFLimit returns the largest firmware VF limit across the DPU ports, and false unless every
+// port has a known, non-negative limit. The ports are p0 and p1 plus any port-name entry in nvconfigs.
+func maxPortFirmwareVFLimit(nvconfigs []provisioningv1.NVConfig) (int, bool) {
+	ports := map[string]struct{}{"p0": {}, "p1": {}}
+	for i := range nvconfigs {
+		if dev := normalizeNVConfigDevice(nvconfigs[i].Device); isPortNameSelector(dev) {
+			ports[dev] = struct{}{}
+		}
+	}
+	maxLimit := 0
+	for i, port := range slices.Sorted(maps.Keys(ports)) {
+		limit, ok := dpuFirmwareVFLimitForDevice(nvconfigs, port)
+		if !ok || limit < 0 {
+			return 0, false
+		}
+		if i == 0 || limit > maxLimit {
+			maxLimit = limit
+		}
+	}
+	return maxLimit, true
+}
+
+// matchNVConfigForDevice returns the NVConfig entry that applies to dev: an exact device match if one exists, otherwise the wildcard entry, or nil when neither exists.
+func matchNVConfigForDevice(nvconfigs []provisioningv1.NVConfig, dev string) *provisioningv1.NVConfig {
+	var wildcard *provisioningv1.NVConfig
+	for i := range nvconfigs {
+		entryDev := normalizeNVConfigDevice(nvconfigs[i].Device)
+		if entryDev == dev {
+			return &nvconfigs[i]
+		}
+		if entryDev == "*" && wildcard == nil {
+			wildcard = &nvconfigs[i]
+		}
+	}
+	return wildcard
+}
+
+// distinctNUMOfVFs returns the sorted, distinct NUM_OF_VFS values declared across nvconfigs.
+func distinctNUMOfVFs(nvconfigs []provisioningv1.NVConfig) []int {
+	seen := make(map[int]struct{})
+	for i := range nvconfigs {
+		if n, ok := cutil.ExtractNVConfigIntParam([]provisioningv1.NVConfig{nvconfigs[i]}, "NUM_OF_VFS"); ok {
+			seen[n] = struct{}{}
+		}
+	}
+	return slices.Sorted(maps.Keys(seen))
+}
+
+// normalizeNVConfigDevice normalizes a device selector to lower-case, defaulting nil/empty to "*".
+func normalizeNVConfigDevice(dev *string) string {
+	if dev == nil || strings.TrimSpace(*dev) == "" {
+		return "*"
+	}
+	return strings.ToLower(strings.TrimSpace(*dev))
+}
+
+// validateHostPortNVConfig validates VF limit consistency for a host port's NVConfig.
+func validateHostPortNVConfig(portNumber int32, nvcfg *provisioningv1.NVConfig, numOfVFs int) []vfLimitViolation {
+	pfValid, hasPFValid := extractNVConfigBoolParam([]provisioningv1.NVConfig{*nvcfg}, "PF_NUM_OF_VF_VALID")
+	pfNumOfVF, hasPFNumOfVF := cutil.ExtractNVConfigIntParam([]provisioningv1.NVConfig{*nvcfg}, "PF_NUM_OF_VF")
+
+	var violations []vfLimitViolation
+	pfValidEnabled := hasPFValid && pfValid
+	if pfValidEnabled && (!hasPFNumOfVF || pfNumOfVF <= 0) {
+		violations = append(violations, vfLimitViolation{
+			key:      fmt.Sprintf("host-port:%d:pf-valid", portNumber),
+			severity: 0,
+			message:  fmt.Sprintf("host port %d enables PF_NUM_OF_VF_VALID without a positive PF_NUM_OF_VF", portNumber),
+		})
+	}
+	// Firmware ignores PF_NUM_OF_VF until PF_NUM_OF_VF_VALID=1 is active, so a count without the flag
+	// leaves the host PF without a VF limit and sriov_numvfs missing on the host. A zero count is
+	// flagged too when PF_NUM_OF_VF_VALID is not set explicitly, since the flag then comes from the
+	// previous config. An explicit PF_NUM_OF_VF_VALID=0 with PF_NUM_OF_VF=0 is still allowed.
+	if hasPFNumOfVF && !pfValidEnabled && (pfNumOfVF > 0 || !hasPFValid) {
+		violations = append(violations, vfLimitViolation{
+			key:      fmt.Sprintf("host-port:%d:pf-valid-unset", portNumber),
+			severity: 0,
+			message:  fmt.Sprintf("host port %d sets PF_NUM_OF_VF without PF_NUM_OF_VF_VALID=1, so the host PF VF limit stays disabled", portNumber),
+		})
+	}
+	// A negative PF_NUM_OF_VF is invalid input. Reject it here so the NUM_OF_VFS comparison below cannot overflow.
+	if hasPFNumOfVF && pfNumOfVF < 0 {
+		violations = append(violations, vfLimitViolation{
+			key:      fmt.Sprintf("host-port:%d:pf-num-of-vf-negative", portNumber),
+			severity: 1,
+			message:  fmt.Sprintf("host port %d PF_NUM_OF_VF is negative (%d)", portNumber, pfNumOfVF),
+		})
+	}
+	// Compare NUM_OF_VFS against PF_NUM_OF_VF only while a host VF limit is in effect: PF_NUM_OF_VF_VALID=1, or a
+	// positive PF_NUM_OF_VF (which is already reported as pf-valid-unset). When PF_NUM_OF_VF_VALID=0 and
+	// PF_NUM_OF_VF=0, the host PF uses NUM_OF_VFS and has no PF_NUM_OF_VF limit to exceed, so no violation is reported.
+	if hasPFNumOfVF && pfNumOfVF >= 0 && (pfValidEnabled || pfNumOfVF > 0) && numOfVFs > pfNumOfVF {
+		violations = append(violations, vfLimitViolation{
+			key:      fmt.Sprintf("host-port:%d:num-of-vfs", portNumber),
+			severity: numOfVFs - pfNumOfVF,
+			message:  fmt.Sprintf("NUM_OF_VFS (%d) exceeds host port %d PF_NUM_OF_VF (%d)", numOfVFs, portNumber, pfNumOfVF),
+		})
+	}
+	// NUM_OF_VFS is device-wide; setting a different value in hostNetworkInterfaceConfigs[].nvconfig causes the
+	// DPU agent and host agent to overwrite each other's Next Boot value and can exceed sriov_totalvfs.
+	if hostNumOfVFs, hasHostNumOfVFs := cutil.ExtractNVConfigIntParam([]provisioningv1.NVConfig{*nvcfg}, "NUM_OF_VFS"); hasHostNumOfVFs && hostNumOfVFs != numOfVFs {
+		diff := numOfVFs - hostNumOfVFs
+		if diff < 0 {
+			diff = -diff
+		}
+		violations = append(violations, vfLimitViolation{
+			key:      fmt.Sprintf("host-port:%d:host-num-of-vfs", portNumber),
+			severity: diff,
+			message:  fmt.Sprintf("host port %d NUM_OF_VFS (%d) must match spec.nvconfig NUM_OF_VFS (%d)", portNumber, hostNumOfVFs, numOfVFs),
+		})
+	}
+	return violations
+}
+
+// extractNVConfigBoolParam returns the boolean value of the first matching KEY=VALUE parameter across nvconfigs.
+func extractNVConfigBoolParam(nvconfigs []provisioningv1.NVConfig, key string) (bool, bool) {
+	for _, nc := range nvconfigs {
+		for _, param := range nc.Parameters {
+			name, val, ok := strings.Cut(param, "=")
+			if !ok || !strings.EqualFold(strings.TrimSpace(name), key) {
+				continue
+			}
+			v := strings.TrimSpace(val)
+			if strings.EqualFold(v, "true") {
+				return true, true
+			}
+			if strings.EqualFold(v, "false") {
+				return false, true
+			}
+			if n, err := hostutil.ParseNVConfigInt(v); err == nil {
+				if n == 1 {
+					return true, true
+				}
+				if n == 0 {
+					return false, true
+				}
+			}
+		}
+	}
+	return false, false
 }
 
 // validateResources validates the resource related fields

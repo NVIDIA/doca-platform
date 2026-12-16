@@ -39,6 +39,7 @@ Some changes require a reset to take effect, and the round then includes a `Rebo
 
 * An `nvconfig` change that requires a reset goes through `DPU Config → Rebooting → DPU Config` (host power cycle or system-level reset, depending on the platform). See [DPUNode: When DPF requests a host reboot](../developer-guides/api/dpunode.md#when-dpf-requests-a-host-reboot) for the host operation each value requires.
 * A `grub` kernel command-line change triggers a DPU OS warm reboot.
+* On host-trusted clusters, when the host PF NVConfig (`spec.hostNetworkInterfaceConfigs[].nvconfig`) requires a host power cycle, the in-place round goes through `Host Network Configuration → Rebooting → Host Network Configuration`. `hostNetworkInterfaceConfigs` is immutable on update, so the round only re-verifies the settings already in the DPUFlavor; changing them requires a new DPUFlavor and reprovisioning. Use `nodeEffect: drain` so the host is drained before the power cycle. Any other `nodeEffect` (`noEffect`, `customLabel`, `taint`, `customAction`, `hold`) makes the DPU fail to `Error` instead of power-cycling an active host.
 
 DPUs still running an old DPU agent (one that does not report `status.agentStatus.version`, for example one provisioned by an older DPF release) are skipped by in-place rounds and stay `Ready`. Reprovision them once to opt in.
 

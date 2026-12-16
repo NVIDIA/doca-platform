@@ -88,7 +88,13 @@ func CompleteRebooting(ctx context.Context, dpu *provisioningv1.DPU, state *prov
 		switch dpu.Status.RebootStatus.Phase {
 		case provisioningv1.RebootStatusSucceeded:
 			rs := dpu.Status.RebootStatus
-			cutil.SetDPUCondition(state, cutil.DPUCondition(provisioningv1.DPUCondRebooted, rs.Reason, rs.Message))
+			reason := rs.Reason
+			if dpu.Status.PreviousPhase == provisioningv1.DPUHostNetworkConfiguration {
+				// UpdateDPURebootStatus clears Reason on Succeeded, so record which reboot completed here.
+				// SetupNetwork relies on this to fail only a host NVConfig reboot that did not apply the settings.
+				reason = cutil.ReasonHostNVConfigPowerCycleCompleted
+			}
+			cutil.SetDPUCondition(state, cutil.DPUCondition(provisioningv1.DPUCondRebooted, reason, rs.Message))
 			_, rebootCondition = cutil.GetDPUCondition(state, provisioningv1.DPUCondRebooted.String())
 		case provisioningv1.RebootStatusPending, provisioningv1.RebootStatusFailed:
 			rs := dpu.Status.RebootStatus
@@ -134,6 +140,7 @@ func CompleteRebooting(ctx context.Context, dpu *provisioningv1.DPU, state *prov
 	case zeroTrustMode:
 		state.Phase = provisioningv1.DPUClusterConfig
 	default:
+		meta.RemoveStatusCondition(&state.Conditions, provisioningv1.DPUCondHostNetworkReady.String())
 		state.Phase = provisioningv1.DPUHostNetworkConfiguration
 	}
 
@@ -170,6 +177,11 @@ func InitializeDPURebootStatus(ctx context.Context, dpu *provisioningv1.DPU, sta
 		method = &powerCycle
 		reason = "ModeUpdateRequiresPowerCycle"
 		message = "host power cycle required to apply DPU mode transition"
+	case sourcePhase == provisioningv1.DPUHostNetworkConfiguration:
+		powerCycle := provisioningv1.RebootMethodPowerCycle
+		method = &powerCycle
+		reason = "HostNVConfigRequiresPowerCycle"
+		message = "host power cycle required to apply host PF NVConfig"
 	case sourcePhase == provisioningv1.DPUConfig && dpu.Status.AgentStatus != nil:
 		method = dpu.Status.AgentStatus.RebootMethod
 		if agentCond := meta.FindStatusCondition(dpu.Status.AgentStatus.Conditions, cutil.AgentCondRebootMethodDiscovery); agentCond != nil {

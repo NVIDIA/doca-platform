@@ -323,6 +323,38 @@ var _ = Describe("Phase Rebooting", func() {
 			Expect(status.Phase).To(Equal(provisioningv1.DPUHostNetworkConfiguration))
 		})
 
+		It("should record host NVConfig reboot completion when a DPUHostNetworkConfiguration reboot succeeds", func() {
+			dpuNode := dpuNodeObj(defaultDPUNodeName)
+			dpuNode.Spec.NodeRebootMethod = &provisioningv1.NodeRebootMethod{
+				HostAgent: &provisioningv1.HostAgent{},
+			}
+			createObject(dpuNode)
+
+			dpu := dpuObj(defaultDPUName)
+			dpu.Spec.DPUNodeName = dpuNode.Name
+			dpu.Status.Phase = provisioningv1.DPURebooting
+			dpu.Status.PreviousPhase = provisioningv1.DPUHostNetworkConfiguration
+			dpu.Status.RebootStatus = &provisioningv1.RebootStatus{
+				Phase:  provisioningv1.RebootStatusSucceeded,
+				Method: ptr.To(provisioningv1.RebootMethodPowerCycle),
+			}
+			cutil.SetDPUCondition(&dpu.Status, cutil.DPUCondition(provisioningv1.DPUCondInterfaceInitialized, "", ""))
+			cutil.SetDPUCondition(&dpu.Status, cutil.DPUCondition(provisioningv1.DPUCondHostNetworkReady, "", ""))
+
+			status, err := hostagent.Rebooting(ctx, dpu, &dutil.ControllerContext{
+				Client: k8sClient,
+			})
+
+			Expect(err).NotTo(HaveOccurred())
+			Expect(status.Phase).To(Equal(provisioningv1.DPUHostNetworkConfiguration))
+			_, rebooted := cutil.GetDPUCondition(&status, provisioningv1.DPUCondRebooted.String())
+			Expect(rebooted).NotTo(BeNil())
+			Expect(rebooted.Status).To(Equal(metav1.ConditionTrue))
+			Expect(rebooted.Reason).To(Equal(cutil.ReasonHostNVConfigPowerCycleCompleted))
+			_, hostNetReady := cutil.GetDPUCondition(&status, provisioningv1.DPUCondHostNetworkReady.String())
+			Expect(hostNetReady).To(BeNil())
+		})
+
 		It("should move to DPUInitializeInterface when Rebooted is True, PreviousPhase is DPUInitializeInterface", func() {
 			dpuNode := dpuNodeObj(defaultDPUNodeName)
 			dpuNode.Spec.NodeRebootMethod = &provisioningv1.NodeRebootMethod{
@@ -918,6 +950,39 @@ var _ = Describe("Phase Rebooting", func() {
 			_, cond := cutil.GetDPUCondition(&status, provisioningv1.DPUCondRebooted.String())
 			Expect(cond).NotTo(BeNil())
 			Expect(cond.Status).To(Equal(metav1.ConditionTrue))
+		})
+
+		It("hostagent.Rebooting: should record host NVConfig reboot completion and clear HostNetworkReady under skip-hw", func() {
+			dpuDevice := dpuDeviceObj(defaultDPUDeviceName)
+			dpuDevice.Labels[provisioningv1.DPUDeviceLabelSkipHWProvisioning] = "true"
+			createObject(dpuDevice)
+
+			dpuNode := dpuNodeObj(defaultDPUNodeName)
+			dpuNode.Spec.NodeRebootMethod = &provisioningv1.NodeRebootMethod{
+				HostAgent: &provisioningv1.HostAgent{},
+			}
+			createObject(dpuNode)
+
+			dpu := dpuObj(defaultDPUName)
+			dpu.Spec.DPUDeviceName = dpuDevice.Name
+			dpu.Spec.DPUNodeName = dpuNode.Name
+			dpu.Status.Phase = provisioningv1.DPURebooting
+			dpu.Status.PreviousPhase = provisioningv1.DPUHostNetworkConfiguration
+			cutil.SetDPUCondition(&dpu.Status, cutil.DPUCondition(provisioningv1.DPUCondInterfaceInitialized, "", ""))
+			cutil.SetDPUCondition(&dpu.Status, cutil.DPUCondition(provisioningv1.DPUCondHostNetworkReady, "", ""))
+
+			status, err := hostagent.Rebooting(ctx, dpu, &dutil.ControllerContext{
+				Client: k8sClient,
+			})
+
+			Expect(err).NotTo(HaveOccurred())
+			Expect(status.Phase).To(Equal(provisioningv1.DPUHostNetworkConfiguration))
+			_, cond := cutil.GetDPUCondition(&status, provisioningv1.DPUCondRebooted.String())
+			Expect(cond).NotTo(BeNil())
+			Expect(cond.Status).To(Equal(metav1.ConditionTrue))
+			Expect(cond.Reason).To(Equal(cutil.ReasonHostNVConfigPowerCycleCompleted))
+			_, hostNetReady := cutil.GetDPUCondition(&status, provisioningv1.DPUCondHostNetworkReady.String())
+			Expect(hostNetReady).To(BeNil())
 		})
 
 		It("hostagent.Rebooting: should proceed normally (stay in Rebooting) when label is absent", func() {

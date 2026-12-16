@@ -240,6 +240,7 @@ spec:
 - Wildcard device (`"*"`) must be the sole entry when specified (no mixing with port-specific entries)
 - Device identifiers must be unique with case-insensitive matching (e.g., `p0` and `P0` are duplicates)
 - Parameters are optional. When present, provide 1-64 `KEY=VALUE` entries for each device with no whitespace; values may be empty
+- Integer values (for example `NUM_OF_VFS` and `PF_NUM_OF_VF`) are read the way mlxconfig reads them: decimal (`8`), hex with a `0x` prefix (`0x8`), or octal with a leading zero (`010`, which is 8, not 10)
 
 #### IB Mode to Ethernet Mode Configuration
 

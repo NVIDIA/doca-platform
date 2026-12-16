@@ -191,10 +191,31 @@ func (h *PCIHelper) SerialNumber() (string, error) {
 	return parseVPDSerialNumber(vpdData), nil
 }
 
+// queryHostPFVFLimit queries host PF VF limit parameters via mlxconfig. Overridden in unit tests.
+var queryHostPFVFLimit = QueryHostPFVFLimit
+
 func (h *PCIHelper) SetNumOfVFs(num int) error {
 	numvfsPath := filepath.Join(h.Path(), "sriov_numvfs")
 	if _, err := os.Stat(numvfsPath); err != nil {
 		if os.IsNotExist(err) {
+			// Diagnose why sriov_numvfs is missing: only report unset VF limits when SRIOV_EN is enabled.
+			if sriovEnabled, valid, pfNumOfVF, qErr := queryHostPFVFLimit(filepath.Base(h.Path())); qErr != nil {
+				klog.Warningf("Failed to query host PF %s VF limit via mlxconfig: %v", filepath.Base(h.Path()), qErr)
+			} else if sriovEnabled {
+				var unset []string
+				if !valid {
+					unset = append(unset, "PF_NUM_OF_VF_VALID")
+				}
+				if pfNumOfVF == 0 {
+					unset = append(unset, "PF_NUM_OF_VF")
+				}
+				if len(unset) > 0 {
+					return &HostPFVFLimitNotConfiguredError{
+						PFPath:      h.Path(),
+						UnsetParams: unset,
+					}
+				}
+			}
 			return fmt.Errorf(
 				"cannot configure SR-IOV on PF %s: sriov_numvfs sysfs missing (%w); "+
 					"verify PCI address, mlxconfig SRIOV_EN=1 and host reboot",

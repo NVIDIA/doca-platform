@@ -21,6 +21,7 @@ import (
 	"strings"
 
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
+	hostutil "github.com/nvidia/doca-platform/internal/provisioning/hostagent/util"
 
 	"k8s.io/utils/ptr"
 )
@@ -99,4 +100,22 @@ func normalizeDeviceSelector(device *string) string {
 		return "*"
 	}
 	return selector
+}
+
+// ExtractNVConfigIntParam returns the integer value of the first matching KEY=VALUE
+// parameter across nvconfigs, matching key case-insensitively.
+func ExtractNVConfigIntParam(nvconfigs []provisioningv1.NVConfig, key string) (int, bool) {
+	for _, nc := range nvconfigs {
+		for _, param := range nc.Parameters {
+			name, val, ok := strings.Cut(param, "=")
+			if !ok || !strings.EqualFold(strings.TrimSpace(name), key) {
+				continue
+			}
+			n, err := hostutil.ParseNVConfigInt(val)
+			if err == nil {
+				return n, true
+			}
+		}
+	}
+	return 0, false
 }

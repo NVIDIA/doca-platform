@@ -1499,6 +1499,34 @@ spec:
 			ExpectWithOffset(1, isJobComplete(job)).To(BeTrue(), "precondition: the job must look terminal")
 		}
 
+		It("clears a completed script cycle before requeueing for a DPU in a provisioning phase", func() {
+			dpuNode, _, _ := createTestSetup(completedJobStatus())
+			claimFixtureJob(dpuNode)
+			// dpu1 is rebooting and its script reboot has succeeded, so the cycle is complete.
+			setDPURebootStatusForTest(dpuNode, provisioningv1.RebootStatusSucceeded, cutil.ReasonRebootScriptWaiting, "")
+
+			// dpu2 is a second DPU that is still provisioning, so the reboot waits for it.
+			dpu2 := &provisioningv1.DPU{ObjectMeta: metav1.ObjectMeta{
+				Name:      cutil.GenerateDPUName(dpuNode.Name, "dpu2"),
+				Namespace: "test-namespace",
+			}}
+			Expect(fakeClient.Create(ctx, dpu2)).To(Succeed())
+			dpu2.Status.Phase = provisioningv1.DPUHostNetworkConfiguration
+			Expect(fakeClient.Status().Update(ctx, dpu2)).To(Succeed())
+			dpuNode.Spec.DPUs = append(dpuNode.Spec.DPUs, provisioningv1.DPURef{Name: "dpu2"})
+			Expect(fakeClient.Update(ctx, dpuNode)).To(Succeed())
+
+			dpuPhases := map[string]struct{}{
+				string(provisioningv1.DPURebooting):                {},
+				string(provisioningv1.DPUHostNetworkConfiguration): {},
+			}
+			result, err := reconciler.HandleRebootSync(ctx, dpuNode, dpuPhases)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.RequeueAfter).To(Equal(cutil.RebootSyncInterval))
+			Expect(recordedRebootCycleID(dpuNode)).To(BeEmpty(),
+				"the completed cycle must be cleared, or dpu2's later reboot could adopt the finished Job")
+		})
+
 		It("should handle job succeeded", func() {
 			dpuNode, _, _ := createTestSetup(completedJobStatus())
 			claimFixtureJob(dpuNode)

@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"testing"
 
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	hostagenttypes "github.com/nvidia/doca-platform/internal/provisioning/hostagent/service/types"
@@ -433,3 +434,159 @@ var _ = Describe("NetworkManager", func() {
 		})
 	})
 })
+
+// TestShouldApplyHostNVConfig verifies that host NVConfig is only applied while the DPU is in host network configuration.
+func TestShouldApplyHostNVConfig(t *testing.T) {
+	cases := []struct {
+		phase provisioningv1.DPUPhase
+		want  bool
+	}{
+		{
+			phase: provisioningv1.DPUHostNetworkConfiguration,
+			want:  true,
+		},
+		{
+			phase: provisioningv1.DPUReady,
+			want:  false,
+		},
+		{
+			phase: provisioningv1.DPURebooting,
+			want:  false,
+		},
+		{
+			phase: provisioningv1.DPUClusterConfig,
+			want:  false,
+		},
+		{
+			phase: "",
+			want:  false,
+		},
+	}
+	for _, tc := range cases {
+		if got := shouldApplyHostNVConfig(tc.phase); got != tc.want {
+			t.Errorf("shouldApplyHostNVConfig(%q) = %v, want %v", tc.phase, got, tc.want)
+		}
+	}
+}
+
+// TestRefreshHostNVConfigAddsNVConfigToSavedRequest verifies that a saved request whose port configs lack NVConfig receives the flavor's host NVConfig, and that a second refresh is a no-op.
+func TestRefreshHostNVConfigAddsNVConfigToSavedRequest(t *testing.T) {
+	flavor := &provisioningv1.DPUFlavor{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "flavor",
+			Namespace: "ns",
+		},
+		Spec: provisioningv1.DPUFlavorSpec{
+			HostNetworkInterfaceConfigs: []provisioningv1.NetworkInterfaceConfig{
+				{
+					PortNumber: 0,
+					NVConfig: &provisioningv1.NVConfig{
+						Parameters: []string{"PF_NUM_OF_VF_VALID=1", "PF_NUM_OF_VF=8"},
+					},
+				},
+			},
+		},
+	}
+	dpu := &provisioningv1.DPU{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "dpu",
+			Namespace: "ns",
+		},
+		Spec: provisioningv1.DPUSpec{
+			DPUFlavor: "flavor",
+		},
+	}
+	nm := newTestNetworkManager(flavor)
+	nr := &NetworkRequest{
+		PortConfigs: []hostutil.PortConfig{
+			{
+				PortNumber: 0,
+			},
+		},
+	}
+
+	changed, err := nm.refreshHostNVConfig(dpu, nr)
+	if err != nil {
+		t.Fatalf("expected no error, got %v", err)
+	}
+	if !changed {
+		t.Fatalf("expected the saved request to change when it lacked NVConfig")
+	}
+	if got := nr.PortConfigs[0].NVConfig; got == nil || len(got.Parameters) != 2 {
+		t.Fatalf("expected flavor NVConfig on port 0, got %+v", got)
+	}
+
+	changed, err = nm.refreshHostNVConfig(dpu, nr)
+	if err != nil {
+		t.Fatalf("expected no error on second refresh, got %v", err)
+	}
+	if changed {
+		t.Fatalf("expected second refresh to be a no-op")
+	}
+}
+
+// TestProcessNetworkRequestSkipsWhileRebooting verifies that processNetworkRequest does not run host network operations or mutate HostNetworkReady while the DPU is in DPURebooting.
+func TestProcessNetworkRequestSkipsWhileRebooting(t *testing.T) {
+	dpu := &provisioningv1.DPU{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "dpu",
+			Namespace: "ns",
+			UID:       "dpu-uid",
+		},
+		Status: provisioningv1.DPUStatus{
+			Phase: provisioningv1.DPURebooting,
+		},
+	}
+	nm := newTestNetworkManager(dpu)
+	nr := NetworkRequest{
+		UID:          "dpu-uid",
+		DpuName:      "dpu",
+		DPUNamespace: "ns",
+	}
+
+	if err := nm.processNetworkRequest(nr); err != nil {
+		t.Fatalf("expected no error while rebooting, got %v", err)
+	}
+
+	got := &provisioningv1.DPU{}
+	if err := nm.Get(context.Background(), crclient.ObjectKeyFromObject(dpu), got); err != nil {
+		t.Fatalf("failed to get DPU: %v", err)
+	}
+	if len(got.Status.Conditions) != 0 {
+		t.Fatalf("expected no conditions to be written while rebooting, got %+v", got.Status.Conditions)
+	}
+}
+
+// TestGetNumOfVFsCaseInsensitive verifies that getNumOfVFs matches NUM_OF_VFS case-insensitively, matching the admission webhook parser.
+func TestGetNumOfVFsCaseInsensitive(t *testing.T) {
+	flavor := &provisioningv1.DPUFlavor{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "flavor",
+			Namespace: "ns",
+		},
+		Spec: provisioningv1.DPUFlavorSpec{
+			NVConfig: []provisioningv1.NVConfig{
+				{
+					Parameters: []string{"num_of_vfs=4"},
+				},
+			},
+		},
+	}
+	dpu := &provisioningv1.DPU{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "dpu",
+			Namespace: "ns",
+		},
+		Spec: provisioningv1.DPUSpec{
+			DPUFlavor: "flavor",
+		},
+	}
+	nm := newTestNetworkManager(flavor)
+	got, err := nm.getNumOfVFs(dpu)
+	if err != nil {
+		t.Fatalf("expected no error, got %v", err)
+	}
+	if got != 4 {
+		t.Fatalf("expected 4, got %d", got)
+	}
+}

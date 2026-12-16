@@ -28,6 +28,7 @@ import (
 	"sync"
 
 	operatorv1 "github.com/nvidia/doca-platform/api/operator/v1alpha1"
+	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	"github.com/nvidia/doca-platform/internal/provisioning/utils/netplan"
 
 	"github.com/vishvananda/netlink"
@@ -44,6 +45,8 @@ type PortConfig struct {
 	MTU *int32 `json:"mtu,omitempty"`
 	// DHCP configuration for the port. nil when no configuration requested
 	DHCP *bool `json:"dhcp,omitempty"`
+	// NVConfig holds host PF NVConfig parameters for this port.
+	NVConfig *provisioningv1.NVConfig `json:"nvconfig,omitempty"`
 }
 
 const (

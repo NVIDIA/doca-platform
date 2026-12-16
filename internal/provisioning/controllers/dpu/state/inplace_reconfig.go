@@ -84,8 +84,7 @@ func armInPlaceNodeEffect(state *provisioningv1.DPUStatus) {
 // reconfigInProgress reports whether DPUSet has set dpuReconfig.inProgress.
 // A nil status or a nil pointer is not in progress.
 func reconfigInProgress(dpu *provisioningv1.DPU) bool {
-	status := dpu.Status.DPUReconfig
-	return status != nil && status.InProgress != nil && *status.InProgress
+	return cutil.IsInPlaceReconfigInProgress(dpu)
 }
 
 // reconfigRound returns the DPUSet round stored on this DPU, or 0 when none is set.
