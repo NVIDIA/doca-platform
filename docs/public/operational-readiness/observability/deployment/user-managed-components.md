@@ -85,6 +85,8 @@ scrape_configs:
 > [!NOTE]
 > The Prometheus ServiceAccount must have permissions to access the `/metrics` endpoint on the controller pods. When using the DPF Helm chart reference configuration, this is handled by the `kube-prometheus-stack-prometheus` ServiceAccount.
 
+To also collect the control-plane metrics of the DPU clusters with a collector of your own, see [Connecting an External Metrics Collector to DPF](#connecting-an-external-metrics-collector-to-dpf).
+
 ### Dashboard Import (Grafana)
 
 DPF dashboards are stored as JSON files in the Helm chart and deployed as ConfigMaps labeled with `grafana_dashboard: "1"`. There are two ways to import them:
@@ -509,3 +511,106 @@ rbac:
 The ConfigMap must reside in the same namespace as the `kube-state-metrics` Pod in this scenario. By default the DPF operator creates it in the release namespace (`dpf-operator-system`). If KSM runs in a different namespace, set `kubeStateMetricsCRDMetrics.namespaceOverride` in the DPF operator Helm values to match.
 
 For more information, see the [Kube-State-Metrics documentation](https://github.com/kubernetes/kube-state-metrics/tree/main/docs).
+
+## Connecting an External Metrics Collector to DPF
+
+DPF scrapes the control plane of every DPU cluster (kube-apiserver, kube-controller-manager and kube-scheduler) with its own Prometheus, using a credential that only that Prometheus can use. A metrics collector that runs in another namespace, for example an OpenTelemetry Collector, needs a credential of its own.
+
+### Step 1: Deploy the RBAC to the DPU clusters
+
+DPF already ships the RBAC that its own Prometheus uses: the `dpu-monitoring` subchart of the `dpu-networking` chart contains one ClusterRoleBinding that binds a ServiceAccount to `system:monitoring`. The ServiceAccount name is a chart value, so a `DPUService` of your own can deploy the same chart with a different name.
+
+```yaml
+apiVersion: svc.dpu.nvidia.com/v1alpha1
+kind: DPUService
+metadata:
+  name: <dpuservice-name>                  # unique for each collector, and not dpu-monitoring
+  namespace: <collector-namespace>         # the namespace where your collector runs
+spec:
+  deployInCluster: false
+  security:
+    privileged: false
+  helmChart:
+    source:
+      repoURL: https://helm.ngc.nvidia.com/nvidia/doca
+      chart: dpu-networking
+      version: v30.0.0
+    values:
+      dpu-monitoring:
+        enabled: true
+        deployDPUManifests: true
+        rbac:
+          serviceAccountName: <service-account>  # any name except dpu-monitoring, which DPF owns
+```
+
+* The `dpu-monitoring` chart only binds the ServiceAccount to the `system:monitoring` ClusterRole. If the collector needs other permissions in the DPU clusters, deploy your own chart with the RBAC it needs through a `DPUService` instead.
+
+### Step 2: Request the token
+
+Create one `DPUServiceCredentialRequest` for every DPU cluster you want to scrape. The Secret is written to the collector namespace:
+
+```yaml
+apiVersion: svc.dpu.nvidia.com/v1alpha1
+kind: DPUServiceCredentialRequest
+metadata:
+  name: <request-name>                     # unique per DPU cluster
+  namespace: <collector-namespace>         # same namespace as the DPUService
+spec:
+  type: tokenFile
+  duration: 24h                            # 10m to 24h
+  serviceAccount:
+    name: <service-account>                # the same name as in step 1
+    namespace: <collector-namespace>       # the same namespace as the DPUService
+  targetCluster:
+    name: <dpucluster-name>                # the DPU cluster to scrape (kubectl get dpucluster -A)
+    namespace: <dpucluster-namespace>
+  secret:
+    name: <token-secret>                   # unique per DPU cluster
+    namespace: <collector-namespace>       # must be the namespace of your collector
+```
+
+The ServiceAccount is created in the namespace `<collector-namespace>` of the DPU cluster, which DPF creates when the DPUService of step 1 is deployed there. Until then the request reports it is not ready and is retried. Wait for the request to become ready.
+
+### Step 3: Mount the token as a file and scrape
+
+Mount the Secret as a volume in your collector. Kubernetes refreshes the files of a mounted Secret when it changes, so the token is current after every renewal without restarting the collector. Do not use `subPath`, and do not copy the value into an environment variable or a Secret reference in the collector configuration, because those are only read at startup.
+
+```yaml
+spec:
+  containers:
+    - name: collector
+      volumeMounts:
+        - name: dpu-token
+          mountPath: <token-mount-path>    # where the collector sees the token
+          readOnly: true
+  volumes:
+    - name: dpu-token
+      secret:
+        secretName: <token-secret>
+        items:
+          - key: TOKEN_FILE
+            path: token
+          - key: KUBERNETES_CA_DATA
+            path: ca.crt
+```
+
+Configure the scrape to read the bearer token from the file on every request. For a Prometheus-compatible scrape configuration:
+
+```yaml
+scrape_configs:
+  - job_name: <job-name>
+    scheme: https
+    metrics_path: /metrics
+    authorization:
+      type: Bearer
+      credentials_file: <token-mount-path>/token
+    tls_config:
+      ca_file: <token-mount-path>/ca.crt
+      server_name: <dpucluster-name>.<dpucluster-namespace>.svc
+    static_configs:
+      - targets: ["<dpucluster-name>-metrics.<dpucluster-namespace>.svc:6443"]
+```
+
+If you scrape several DPU clusters, mount one Secret per cluster, each at its own path, and add one scrape job per cluster.
+
+`credentials_file` is re-read by Prometheus-compatible scrapers, which is what makes rotation work. A scrape configuration that inlines the token at configuration time, or that refers to a Kubernetes Secret and is then rendered by an intermediate component, does not get rotation. Some components also replace the secret reference with a placeholder in the rendered configuration, which results in `401 Unauthorized`.
