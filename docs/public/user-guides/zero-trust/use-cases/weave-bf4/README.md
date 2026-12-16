@@ -695,7 +695,8 @@ spec:
 > The DPUFlavorTemplate above does not set `ubuntu_PASSWORD` in `bfcfgParameters`. If omitted, DPF defaults to `ubuntu:ubuntu` credentials on the DPU. For production deployments, it is recommended to set a hashed password (see [BFCfg Parameters](../../../../developer-guides/api/dpuflavor.md#bfcfg-parameters)).
 
 > [!NOTE]
-> `manifests/misc/dpuflavortemplate-spcx.yaml` provides an alternative DPUFlavorTemplate (`xplane-weave-flavor-template-spcx-$TAG`) that additionally enables `spectrumXOptimized` E/W NIC configuration and ships the Spectrum-X `RA2.2-runtime-only` RoCE/adaptive-routing/congestion-control tuning file. Use it in place of the DPUFlavorTemplate above if your fabric requires Spectrum-X-optimized RoCE congestion control; reference it from `dpudeployment.yaml`'s `spec.dpus.flavorTemplate` instead of the default template.
+> For optimal performance over Spectrum-X fabric, fabric-specific NIC parameter tuning is required (such as RoCE and Congestion Control tuning)
+> as part of the `DPUFlavorTemplate`. The example template above does not include such tuning, which is out of scope for this guide.
 
 #### Verification
 
