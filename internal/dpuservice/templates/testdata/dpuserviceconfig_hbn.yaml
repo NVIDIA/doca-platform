@@ -23,7 +23,7 @@ spec:
             - set:
                 interface:
                   pf2dpu2_if:
-                    ip:
+                    ipv4:
                       address:
                         {{ ipaddresses.ip_pf2dpu2.cidr }}: {}
                     type: swp
@@ -32,4 +32,4 @@ spec:
                 router:
                   bgp:
                     autonomous-system: {{ config.bgp_autonomous_system }}
-                    enable: ## .enabled_bgp ##
+                    state: ## .enabled_bgp ##

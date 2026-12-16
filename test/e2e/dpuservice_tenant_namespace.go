@@ -340,6 +340,7 @@ func addHBNToDPUDeployment(ctx context.Context, input *systemTestInput) {
 	serviceTemplate.Spec.DeploymentServiceName = hbnServiceName
 	serviceTemplate.SetNamespace(input.namespace)
 	serviceTemplate.SetLabels(tenantPlatformScope.CleanupLabels)
+	applyHBNTemplateOverrides(serviceTemplate)
 	Expect(client.IgnoreAlreadyExists(input.client.Create(ctx, serviceTemplate))).To(Succeed())
 
 	serviceConfiguration := objectFromFile[dpuservicev1.DPUServiceConfiguration]("../objects/application/dpuserviceconfig-hbn-tenant.yaml")
@@ -415,6 +416,12 @@ func prepareTenantNamespace(ctx context.Context, input *systemTestInput, service
 
 	By("Copy image pull secret to namespace " + serviceNamespace)
 	CopySecretToNamespace(ctx, input.client, dpfPullSecretName, dpfOperatorSystemNamespace, serviceNamespace, CleanupScope.It)
+
+	// The tenant HBN template pulls the CI image with the NGC secret (see applyHBNTemplateOverrides).
+	if ngcAPIKey != "" {
+		By("Copy NGC image pull secret to namespace " + serviceNamespace)
+		CopySecretToNamespace(ctx, input.client, ngcPullSecretName, dpfOperatorSystemNamespace, serviceNamespace, CleanupScope.It)
+	}
 }
 
 // newTenantDPUService runs the dummy service with the netutils image for its ping and iperf3 binaries.

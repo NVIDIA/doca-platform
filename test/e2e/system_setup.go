@@ -256,9 +256,9 @@ func (t *systemTestInput) applySDNConfig(conf config) {
 
 	// Override HBN image if HBN_IMAGE_URL is set
 	if hbnImageURL != "" {
-		parts := strings.SplitN(hbnImageURL, ":", 2)
-		setNestedField(svcHBN, parts[0], "spec", "helmChart", "values", "image", "repository")
-		setNestedField(svcHBN, parts[1], "spec", "helmChart", "values", "image", "tag")
+		repository, tag := splitImageReference(hbnImageURL)
+		setNestedField(svcHBN, repository, "spec", "helmChart", "values", "image", "repository")
+		setNestedField(svcHBN, tag, "spec", "helmChart", "values", "image", "tag")
 	}
 	if repoURL, found := os.LookupEnv("HBN_CHART_REPO"); found {
 		setNestedField(svcHBN, repoURL, "spec", "helmChart", "source", "repoURL")
@@ -275,6 +275,51 @@ func (t *systemTestInput) applySDNConfig(conf config) {
 	Expect(machineryruntime.DefaultUnstructuredConverter.FromUnstructured(svcHBN.Object, dpuServiceHBN)).To(Succeed())
 	dpuServiceHBN.Spec.HelmChart.Values = airgapHelmValues(dpuServiceHBN.Spec.HelmChart.Values)
 	t.dpuServiceHBN = dpuServiceHBN
+}
+
+// splitImageReference separates an image reference into repository and tag.
+// A colon before the last "/" is a registry port, not a tag separator.
+func splitImageReference(ref string) (repository, tag string) {
+	if i := strings.LastIndex(ref, ":"); i > strings.LastIndex(ref, "/") {
+		return ref[:i], ref[i+1:]
+	}
+	return ref, ""
+}
+
+// applyHBNTemplateOverrides points an HBN DPUServiceTemplate at the HBN chart and image the CI run
+// selected (HBN_CHART_REPO, HBN_CHART_VERSION, HBN_IMAGE_URL), the same overrides the HBN DPUService
+// gets. Without it, templates loaded from test objects deploy the HBN version hardcoded there.
+func applyHBNTemplateOverrides(tmpl *dpuservicev1.DPUServiceTemplate) {
+	if repoURL, found := os.LookupEnv("HBN_CHART_REPO"); found {
+		tmpl.Spec.HelmChart.Source.RepoURL = repoURL
+	}
+	if chartVersion, found := os.LookupEnv("HBN_CHART_VERSION"); found {
+		tmpl.Spec.HelmChart.Source.Version = chartVersion
+	}
+	if hbnImageURL == "" && ngcAPIKey == "" {
+		return
+	}
+
+	values := map[string]any{}
+	if tmpl.Spec.HelmChart.Values != nil && len(tmpl.Spec.HelmChart.Values.Raw) > 0 {
+		Expect(json.Unmarshal(tmpl.Spec.HelmChart.Values.Raw, &values)).To(Succeed())
+	}
+	if hbnImageURL != "" {
+		repository, tag := splitImageReference(hbnImageURL)
+		image, _ := values["image"].(map[string]any)
+		if image == nil {
+			image = map[string]any{}
+		}
+		image["repository"] = repository
+		image["tag"] = tag
+		values["image"] = image
+	}
+	// The CI image may come from a registry that needs the NGC pull secret, as for the HBN DPUService.
+	if ngcAPIKey != "" {
+		pullSecrets, _ := values["imagePullSecrets"].([]any)
+		values["imagePullSecrets"] = append(pullSecrets, map[string]any{"name": ngcPullSecretName})
+	}
+	tmpl.Spec.HelmChart.Values = rawExtension(values)
 }
 
 // setNestedField sets a nested string field on an unstructured object,
@@ -349,12 +394,7 @@ func (t *systemTestInput) applyConfig(conf config) {
 
 	t.dpuServiceTemplateHBN = optionalObjectFromFile[dpuservicev1.DPUServiceTemplate](conf.DPUServiceTemplateHBNPath)
 	if t.dpuServiceTemplateHBN != nil {
-		if repoURL, found := os.LookupEnv("HBN_CHART_REPO"); found {
-			t.dpuServiceTemplateHBN.Spec.HelmChart.Source.RepoURL = repoURL
-		}
-		if chartVersion, found := os.LookupEnv("HBN_CHART_VERSION"); found {
-			t.dpuServiceTemplateHBN.Spec.HelmChart.Source.Version = chartVersion
-		}
+		applyHBNTemplateOverrides(t.dpuServiceTemplateHBN)
 	}
 
 	t.dpuServiceConfigurationOVN = optionalObjectFromFile[dpuservicev1.DPUServiceConfiguration](conf.DPUServiceConfigurationOVNPath)

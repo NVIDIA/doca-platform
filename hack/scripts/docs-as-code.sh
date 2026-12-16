@@ -29,6 +29,42 @@ NAMESPACE="dpf-operator-system"
 BFB_URL="$BFB_IMAGE_URL"
 export BFB_URL
 
+# The user guides pin the HBN image tag in their DPUServiceTemplates. To test the HBN image the CI
+# pipeline selects (HBN_IMAGE_URL), point the guide at it by rewriting the image repository and tag in
+# the manifests of this CI checkout. The guides export their own HBN_NGC_IMAGE_URL, so an environment
+# override of the repository would not survive. Pre-release images live in a private NGC
+# registry, so with NGC_API_KEY set the template also gets a pull secret DPF propagates to the DPUs.
+NGC_PULL_SECRET="ngc-pull-secret"
+
+use_ci_hbn_image() {
+	if [[ -z "${HBN_IMAGE_URL:-}" ]]; then
+		return
+	fi
+	echo "Using HBN image ${HBN_IMAGE_URL} for the HBN DPUServiceTemplates"
+	export HBN_IMAGE_REPOSITORY="${HBN_IMAGE_URL%:*}"
+	export HBN_IMAGE_TAG="${HBN_IMAGE_URL##*:}"
+
+	make yq > /dev/null
+	local yq="./hack/tools/bin/yq"
+	local hbn_templates='select(.kind == "DPUServiceTemplate" and .spec.helmChart.source.chart == "doca-hbn")'
+	local manifest
+	while IFS= read -r manifest; do
+		"$yq" -i "(${hbn_templates} | .spec.helmChart.values.image.repository) = strenv(HBN_IMAGE_REPOSITORY)" "$manifest"
+		"$yq" -i "(${hbn_templates} | .spec.helmChart.values.image.tag) = strenv(HBN_IMAGE_TAG)" "$manifest"
+		if [[ -n "${NGC_API_KEY:-}" ]]; then
+			"$yq" -i "(${hbn_templates} | .spec.helmChart.values.imagePullSecrets) += [{\"name\": \"${NGC_PULL_SECRET}\"}]" "$manifest"
+		fi
+	done < <(grep -rl --include '*.yaml' 'chart: doca-hbn' "docs/public/user-guides/${MODE}/use-cases/${USECASE}/manifests")
+
+	if [[ -n "${NGC_API_KEY:-}" ]]; then
+		kubectl create namespace "${NAMESPACE}" --dry-run=client -o yaml | kubectl apply -f -
+		kubectl -n "${NAMESPACE}" create secret docker-registry "${NGC_PULL_SECRET}" \
+			--docker-server=nvcr.io --docker-username='$oauthtoken' --docker-password="${NGC_API_KEY}" \
+			--dry-run=client -o yaml | kubectl apply -f -
+		kubectl -n "${NAMESPACE}" label secret "${NGC_PULL_SECRET}" dpu.nvidia.com/image-pull-secret= --overwrite
+	fi
+}
+
 deploy_components() {
 	echo "Deploying components..."
 	HELMFILE_SELECTOR="app!=node-feature-discovery" make test-deploy-helmfile
@@ -85,6 +121,7 @@ wait_for_dpus() {
 
 main() {
 	deploy_components
+	use_ci_hbn_image
 	run_docs_test
 	describe_all --show-resources=dpu
 	wait_for_dpus
