@@ -263,6 +263,55 @@ var _ = Describe("ZT Bootstrap", func() {
 			Expect(role.Rules[5].Resources).To(Equal([]string{"configmaps"}))
 			Expect(role.Rules[5].ResourceNames).To(Equal([]string{"cfg-a", "cfg-b", "dpf-ca-trust-bundle"}))
 		})
+
+		It("should grant access to dmsBlueprint.blueprintRef.name and deduplicate with configFiles", func() {
+			fakeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+			flavor := &provisioningv1.DPUFlavor{
+				Spec: provisioningv1.DPUFlavorSpec{
+					DMSBlueprint: provisioningv1.DMSBlueprintSpec{
+						BlueprintRef: provisioningv1.BlueprintConfigMapRef{
+							Name: "spcx-blueprints-r1",
+						},
+						Profile: "ra22-SPX_Multiplane",
+					},
+					ConfigFiles: []provisioningv1.ConfigFile{
+						{
+							Type: ptr.To(provisioningv1.ConfigFileTypeAgentApplied),
+							ContentFrom: &provisioningv1.ConfigFileContentSource{
+								ConfigMapKeyRef: &corev1.ConfigMapKeySelector{
+									LocalObjectReference: corev1.LocalObjectReference{
+										Name: "spcx-blueprints-r1",
+									},
+									Key: "extra.conf",
+								},
+							},
+						},
+						{
+							Type: ptr.To(provisioningv1.ConfigFileTypeAgentApplied),
+							ContentFrom: &provisioningv1.ConfigFileContentSource{
+								ConfigMapKeyRef: &corev1.ConfigMapKeySelector{
+									LocalObjectReference: corev1.LocalObjectReference{
+										Name: "doca-profile",
+									},
+									Key: "profile.conf",
+								},
+							},
+						},
+					},
+				},
+			}
+
+			Expect(CreateDPUAgentRole(ctx, fakeClient, scheme, dpu, flavor, "")).To(Succeed())
+
+			role := &rbacv1.Role{}
+			Expect(fakeClient.Get(ctx, types.NamespacedName{
+				Name:      "da-dpu-01",
+				Namespace: "dpf-operator-system",
+			}, role)).To(Succeed())
+			Expect(role.Rules[5].Resources).To(Equal([]string{"configmaps"}))
+			Expect(role.Rules[5].ResourceNames).To(Equal([]string{"doca-profile", "dpf-ca-trust-bundle", "spcx-blueprints-r1"}))
+			Expect(role.Rules[5].Verbs).To(Equal([]string{"get"}))
+		})
 	})
 
 	Describe("EnsureDPUAgentRoleForCurrentFlavor", func() {
@@ -291,6 +340,34 @@ var _ = Describe("ZT Bootstrap", func() {
 			}, role)).To(Succeed())
 			Expect(role.Rules[4].Resources).To(Equal([]string{"dpuflavors"}))
 			Expect(role.Rules[4].ResourceNames).To(Equal([]string{"new-flavor"}))
+		})
+
+		It("grants get on dmsBlueprint.blueprintRef.name from the current DPUFlavor", func() {
+			flavor := &provisioningv1.DPUFlavor{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      dpu.Spec.DPUFlavor,
+					Namespace: dpu.Namespace,
+				},
+				Spec: provisioningv1.DPUFlavorSpec{
+					DMSBlueprint: provisioningv1.DMSBlueprintSpec{
+						BlueprintRef: provisioningv1.BlueprintConfigMapRef{
+							Name: "spcx-blueprints-r1",
+						},
+						Profile: "ra22-SPX_Multiplane",
+					},
+				},
+			}
+			fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(flavor).Build()
+
+			Expect(EnsureDPUAgentRoleForCurrentFlavor(ctx, fakeClient, scheme, dpu, "")).To(Succeed())
+
+			role := &rbacv1.Role{}
+			Expect(fakeClient.Get(ctx, types.NamespacedName{
+				Name:      "da-dpu-01",
+				Namespace: "dpf-operator-system",
+			}, role)).To(Succeed())
+			Expect(role.Rules[5].Resources).To(Equal([]string{"configmaps"}))
+			Expect(role.Rules[5].ResourceNames).To(Equal([]string{"dpf-ca-trust-bundle", "spcx-blueprints-r1"}))
 		})
 	})
 

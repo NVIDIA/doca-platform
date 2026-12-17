@@ -23,7 +23,6 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"sort"
 	"time"
 
 	operatorv1 "github.com/nvidia/doca-platform/api/operator/v1alpha1"
@@ -40,6 +39,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 	"k8s.io/utils/ptr"
@@ -215,45 +215,28 @@ func EnsureDPUAgentRoleForCurrentFlavor(ctx context.Context, client crclient.Cli
 	return CreateDPUAgentRole(ctx, client, scheme, dpu, flavor, caTrustBundleConfigMapName)
 }
 
+// referencedConfigMapNames returns the sorted, deduplicated ConfigMap names a
+// DPU agent may read: the CA trust bundle(s), the DMS blueprint ConfigMap, and
+// any agent-applied configFiles backed by a ConfigMap.
 func referencedConfigMapNames(flavor *provisioningv1.DPUFlavor, caTrustBundleConfigMapName string) []string {
-	seen := map[string]struct{}{}
-	names := make([]string, 0, 2)
 	// The dpu-agent CA trust bundle watcher reads the configured bundle. The default name is
 	// granted alongside it so an agent whose cloud-init predates the configured name, and one
 	// reconciling while the name changes, both keep reading the bundle rather than being denied it.
-	for _, name := range []string{operatorv1.DefaultCATrustBundleConfigMapName, caTrustBundleConfigMapName} {
-		if name == "" {
-			continue
-		}
-		if _, ok := seen[name]; ok {
-			continue
-		}
-		seen[name] = struct{}{}
-		names = append(names, name)
-	}
-	var configFiles []provisioningv1.ConfigFile
+	names := sets.New(operatorv1.DefaultCATrustBundleConfigMapName, caTrustBundleConfigMapName)
 	if flavor != nil {
-		configFiles = flavor.Spec.ConfigFiles
+		names.Insert(flavor.Spec.DMSBlueprint.BlueprintRef.Name)
+		for _, file := range flavor.Spec.ConfigFiles {
+			if file.Type == nil || *file.Type != provisioningv1.ConfigFileTypeAgentApplied {
+				continue
+			}
+			if file.ContentFrom == nil || file.ContentFrom.ConfigMapKeyRef == nil {
+				continue
+			}
+			names.Insert(file.ContentFrom.ConfigMapKeyRef.Name)
+		}
 	}
-	for _, file := range configFiles {
-		if file.Type == nil || *file.Type != provisioningv1.ConfigFileTypeAgentApplied {
-			continue
-		}
-		if file.ContentFrom == nil || file.ContentFrom.ConfigMapKeyRef == nil {
-			continue
-		}
-		name := file.ContentFrom.ConfigMapKeyRef.Name
-		if name == "" {
-			continue
-		}
-		if _, ok := seen[name]; ok {
-			continue
-		}
-		seen[name] = struct{}{}
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	return names
+	names.Delete("")
+	return sets.List(names)
 }
 
 // CreateDPUAgentRoleBinding creates a per-DPU RoleBinding that binds the given

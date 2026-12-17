@@ -76,6 +76,8 @@ func TestEnsureInPlaceAgentRole(t *testing.T) {
 	g.Expect(apierrors.IsNotFound(err)).To(BeTrue())
 }
 
+// TestEnsureInPlaceAgentRoleAddsAConfigMapFromTheUpdatedFlavor checks that the
+// agent Role grants access to new ConfigMap references during reconfiguration.
 func TestEnsureInPlaceAgentRoleAddsAConfigMapFromTheUpdatedFlavor(t *testing.T) {
 	ctx := context.Background()
 	g := NewWithT(t)
@@ -84,32 +86,64 @@ func TestEnsureInPlaceAgentRoleAddsAConfigMapFromTheUpdatedFlavor(t *testing.T) 
 	g.Expect(corev1.AddToScheme(scheme)).To(Succeed())
 	g.Expect(rbacv1.AddToScheme(scheme)).To(Succeed())
 
-	dpu := inPlaceRBACDPU()
-	flavor := &provisioningv1.DPUFlavor{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "passthrough",
-			Namespace: dpu.Namespace,
+	for _, tc := range []struct {
+		name          string
+		spec          provisioningv1.DPUFlavorSpec
+		configMapName string
+	}{
+		{
+			name: "agent-applied configFiles",
+			spec: provisioningv1.DPUFlavorSpec{
+				ConfigFiles: []provisioningv1.ConfigFile{agentAppliedMarkerFile()},
+			},
+			configMapName: "dpf-reconfig-marker",
 		},
-	}
-	device := &provisioningv1.DPUDevice{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      dpu.Spec.DPUDeviceName,
-			Namespace: dpu.Namespace,
+		{
+			name: "dmsBlueprint",
+			spec: provisioningv1.DPUFlavorSpec{
+				DMSBlueprint: provisioningv1.DMSBlueprintSpec{
+					BlueprintRef: provisioningv1.BlueprintConfigMapRef{
+						Name: "spcx-blueprints-r1",
+					},
+					Profile: "ra22-SPX_Multiplane",
+				},
+			},
+			configMapName: "spcx-blueprints-r1",
 		},
-	}
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(dpu, flavor, device).Build()
-	r := &DPUReconciler{ctrlCtx: &util.ControllerContext{Client: c, Scheme: scheme}}
-	g.Expect(r.ensureInPlaceAgentRole(ctx, dpu)).To(Succeed())
-	g.Expect(configMapNames(ctx, g, c, dpu)).NotTo(ContainElement("dpf-reconfig-marker"))
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewWithT(t)
+			dpu := inPlaceRBACDPU()
+			flavor := &provisioningv1.DPUFlavor{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      dpu.Spec.DPUFlavor,
+					Namespace: dpu.Namespace,
+				},
+			}
+			device := &provisioningv1.DPUDevice{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      dpu.Spec.DPUDeviceName,
+					Namespace: dpu.Namespace,
+				},
+			}
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(dpu, flavor, device).Build()
+			r := &DPUReconciler{
+				ctrlCtx: &util.ControllerContext{
+					Client: c,
+					Scheme: scheme,
+				},
+			}
+			g.Expect(r.ensureInPlaceAgentRole(ctx, dpu)).To(Succeed())
+			g.Expect(configMapNames(ctx, g, c, dpu)).NotTo(ContainElement(tc.configMapName))
 
-	stored := &provisioningv1.DPUFlavor{}
-	g.Expect(c.Get(ctx, types.NamespacedName{Name: flavor.Name, Namespace: flavor.Namespace}, stored)).To(Succeed())
-	stored.Spec.ConfigFiles = []provisioningv1.ConfigFile{
-		agentAppliedMarkerFile(),
+			g.Expect(c.Get(ctx, client.ObjectKeyFromObject(flavor), flavor)).To(Succeed())
+			base := flavor.DeepCopy()
+			flavor.Spec = tc.spec
+			g.Expect(c.Patch(ctx, flavor, client.MergeFrom(base))).To(Succeed())
+			g.Expect(r.ensureInPlaceAgentRole(ctx, dpu)).To(Succeed())
+			g.Expect(configMapNames(ctx, g, c, dpu)).To(ContainElement(tc.configMapName))
+		})
 	}
-	g.Expect(c.Update(ctx, stored)).To(Succeed())
-	g.Expect(r.ensureInPlaceAgentRole(ctx, dpu)).To(Succeed())
-	g.Expect(configMapNames(ctx, g, c, dpu)).To(ContainElement("dpf-reconfig-marker"))
 }
 
 // inPlaceRBACDPU returns a DPU with an in-place reconfiguration round in
