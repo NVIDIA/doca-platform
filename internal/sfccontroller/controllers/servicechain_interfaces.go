@@ -49,7 +49,9 @@ func isSFCNodeShard(nsi *dpuservicev1.NodeServiceInterfaces, node string) bool {
 		nsi.Spec.Type == dpuservicev1.NSITypeSFC
 }
 
-// getSFCNodeServiceInterfaces returns this node's "sfc"-typed NodeServiceInterfaces object, or nil if none exists.
+// getSFCNodeServiceInterfaces returns this node's "sfc"-typed NodeServiceInterfaces, or nil if none exists.
+// A node can have several slices, so they are merged into one view with one copy per entry name, and lookups by
+// entry name keep working.
 func (r *ServiceChainReconciler) getSFCNodeServiceInterfaces(ctx context.Context) (*dpuservicev1.NodeServiceInterfaces, error) {
 	nsiList := &dpuservicev1.NodeServiceInterfacesList{}
 	if err := r.List(ctx, nsiList,
@@ -61,15 +63,25 @@ func (r *ServiceChainReconciler) getSFCNodeServiceInterfaces(ctx context.Context
 	); err != nil {
 		return nil, err
 	}
+	return mergeNSISlices(nsiList.Items), nil
+}
 
-	switch len(nsiList.Items) {
-	case 0:
-		return nil, nil
-	case 1:
-		return &nsiList.Items[0], nil
-	default:
-		return nil, fmt.Errorf("multiple SFC NodeServiceInterfaces objects found for node %s", r.NodeName)
+// mergeNSISlices returns a copy of the oldest slice with the entries of all slices and their status, or nil without
+// entries. A duplicate entry keeps the copy the NSI controller keeps, so a chain never matches an interface twice.
+func mergeNSISlices(nsiSlices []dpuservicev1.NodeServiceInterfaces) *dpuservicev1.NodeServiceInterfaces {
+	var merged *dpuservicev1.NodeServiceInterfaces
+	for nsiSlice, entry := range utils.UniqueNSIEntries(nsiSlices) {
+		if merged == nil {
+			merged = nsiSlice.DeepCopy()
+			merged.Spec.Interfaces = nil
+			merged.Status.InterfaceStatuses = nil
+		}
+		merged.Spec.Interfaces = append(merged.Spec.Interfaces, entry)
+		if status := nsiSlice.FindInterfaceEntryStatus(entry.Name); status != nil {
+			merged.Status.InterfaceStatuses = append(merged.Status.InterfaceStatuses, *status)
+		}
 	}
+	return merged
 }
 
 // isNSIEntryReady mirrors isValidateServiceInterface, but reads the single Ready condition InterfaceEntryStatus carries.

@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -362,7 +363,8 @@ func (r *ServiceInterfaceSetReconciler) legacyChildMap(ctx context.Context, set 
 // back the nodes that are already served by NSI.
 // A child whose node has no owned entry and is not selected is treated as an orphan and
 // deleted immediately, rather than waiting for a Ready entry that will never appear.
-// It returns the descriptors of the entries still awaited, keyed as <nsi>/<node>/<entry>.
+// It returns the descriptors of the entries still awaited, keyed as <nsi>/<node>/<entry>, with the NSI type
+// in place of the NSI while no slice holds the entry yet.
 func (r *ServiceInterfaceSetReconciler) deleteLegacyChildrenWithReadyEntries(ctx context.Context, set *dpuservicev1.ServiceInterfaceSet, children map[string]client.Object, nodeList *corev1.NodeList) ([]string, error) {
 	owned, err := listNSIEntriesForServiceInterfaceSet(ctx, r.Client, set)
 	if err != nil {
@@ -382,7 +384,7 @@ func (r *ServiceInterfaceSetReconciler) deleteLegacyChildrenWithReadyEntries(ctx
 		if !ok {
 			if nodeInList(nodeList, nodeName) {
 				// Entry not visible yet; wait rather than deleting the SI before NSI is programmed.
-				unready = append(unready, fmt.Sprintf("%s/%s/%s", nsiName(nodeName, nsiType), nodeName, entryName))
+				unready = append(unready, fmt.Sprintf("%s/%s/%s", nsiType, nodeName, entryName))
 				continue
 			}
 			if err := deleteChild(ctx, r.Client, child, nodeName); err != nil {
@@ -562,16 +564,9 @@ func (r *ServiceInterfaceSetReconciler) setReadyStatus(serviceSet client.Object,
 // ownedNSIEntry holds an NSI object and the specific interface entry within it
 // that is owned by a given ServiceInterfaceSet.
 type ownedNSIEntry struct {
+	// NSI shares memory with the cache, it is listed without a deep copy. Read it only.
 	NSI   *dpuservicev1.NodeServiceInterfaces
 	Entry dpuservicev1.InterfaceEntry
-}
-
-// nsiName returns the name for the NodeServiceInterfaces object for the given
-// node and NSI type. Both inputs are included in the hash so that long node
-// names that cause base truncation do not collapse different (node, type) pairs
-// onto the same object name.
-func nsiName(nodeName, nsiType string) string {
-	return digest.GenerateName(nodeName+"-"+nsiType, nodeName, nsiType)
 }
 
 // interfaceEntryName returns the entry name for the given ServiceInterfaceSet namespace
@@ -653,17 +648,36 @@ func listNSIEntriesForServiceInterfaceSet(ctx context.Context, c client.Reader, 
 		return nil, err
 	}
 
-	var owned []ownedNSIEntry
-	for i := range nsiList.Items {
-		nsi := &nsiList.Items[i]
-		for _, entry := range nsi.Spec.Interfaces {
-			if entry.Name == entryName {
-				owned = append(owned, ownedNSIEntry{NSI: nsi, Entry: entry})
-				break
+	holders := map[string][]dpuservicev1.NodeServiceInterfaces{}
+	for _, nsi := range nsiList.Items {
+		key := nsi.Spec.Node + "/" + nsi.Spec.Type
+		holders[key] = append(holders[key], nsi)
+	}
+	owned := make([]ownedNSIEntry, 0, len(holders))
+	for _, key := range slices.Sorted(maps.Keys(holders)) {
+		owned = append(owned, keptNSIEntry(holders[key], entryName))
+	}
+	return owned, nil
+}
+
+// keptNSIEntry returns the copy of entry name the NSI controller keeps, from the slices of one node and type that
+// hold it. An entry can be in two slices for a short time.
+func keptNSIEntry(nsis []dpuservicev1.NodeServiceInterfaces, name string) ownedNSIEntry {
+	// Mostly one slice holds the entry, so only a duplicate needs the copy rule.
+	if len(nsis) > 1 {
+		for nsi, entry := range utils.UniqueNSIEntries(nsis) {
+			if entry.Name == name {
+				return ownedNSIEntry{NSI: nsi, Entry: entry}
 			}
 		}
 	}
-	return owned, nil
+	// One slice, or only slices being deleted hold the entry, the first one stands for them.
+	for _, entry := range nsis[0].Spec.Interfaces {
+		if entry.Name == name {
+			return ownedNSIEntry{NSI: &nsis[0], Entry: entry}
+		}
+	}
+	return ownedNSIEntry{NSI: &nsis[0]}
 }
 
 // updateSummaryNSI computes ServiceInterfaceSet readiness from per-entry NSI status conditions. It also reports

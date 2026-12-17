@@ -66,7 +66,7 @@ func createNSI(nodeName string, entries []dpuservicev1.InterfaceEntry, finalizer
 	nsi := &dpuservicev1.NodeServiceInterfaces{
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace:  utils.NSIObjectsNamespace,
-			Name:       nsiName(nodeName, dpuservicev1.NSITypeSFC),
+			Name:       testNSIName(nodeName),
 			Finalizers: finalizers,
 		},
 		Spec: dpuservicev1.NodeServiceInterfacesSpec{
@@ -284,51 +284,43 @@ var _ = Describe("Cleanup of objects left behind by a node that no longer exists
 	})
 
 	Context("NodeServiceInterfaces", func() {
-		nsiKey := func(nodeName string) client.ObjectKey {
-			return client.ObjectKey{
-				Namespace: utils.NSIObjectsNamespace,
-				Name:      nsiName(nodeName, dpuservicev1.NSITypeSFC),
-			}
-		}
-
-		// Creates the set, waits for the node's NSI and adds the sfc-controller finalizer to it.
-		createNSIWithAgentFinalizer := func(nodeName string) *dpuservicev1.ServiceInterfaceSet {
+		// Creates the set, waits for the node's NSI, adds the sfc-controller finalizer to it and returns its key.
+		createNSIWithAgentFinalizer := func(nodeName string) (*dpuservicev1.ServiceInterfaceSet, client.ObjectKey) {
 			GinkgoHelper()
 			sis := createServiceInterfaceSet(ctx, testNS.Name, selector)
 			cleanupObjects = append(cleanupObjects, sis)
+			nsiKey := eventuallyNodeNSIKey(nodeName)
 			nsi := &dpuservicev1.NodeServiceInterfaces{}
-			Eventually(func(g Gomega) {
-				g.Expect(testClient.Get(ctx, nsiKey(nodeName), nsi)).To(Succeed())
-			}, timeout*3, interval).Should(Succeed())
+			Expect(testClient.Get(ctx, nsiKey, nsi)).To(Succeed())
 			setFinalizers(nsi, dpuservicev1.NodeServiceInterfacesFinalizer)
-			return sis
+			return sis, nsiKey
 		}
 
 		It("releases the NSI entry and the NSI of a node that was removed", func() {
 			newNode("orphan-nsi-node1")
-			createNSIWithAgentFinalizer("orphan-nsi-node1")
+			_, nsiKey := createNSIWithAgentFinalizer("orphan-nsi-node1")
 
 			By("Removing the node, as happens when its DPU is deleted")
 			deleteNodeAndWait("orphan-nsi-node1")
 
 			By("Expecting the NSI to be gone without anybody setting ResourceReleased or removing the finalizer")
-			expectEventuallyGone(nsiKey("orphan-nsi-node1"), &dpuservicev1.NodeServiceInterfaces{})
+			expectEventuallyGone(nsiKey, &dpuservicev1.NodeServiceInterfaces{})
 		})
 
 		It("keeps the NSI entry awaiting release while the node still exists but is no longer selected", func() {
 			newNode("orphan-nsi-node1")
-			createNSIWithAgentFinalizer("orphan-nsi-node1")
+			_, nsiKey := createNSIWithAgentFinalizer("orphan-nsi-node1")
 
 			deselectNode("orphan-nsi-node1")
 
 			Eventually(func(g Gomega) {
 				nsi := &dpuservicev1.NodeServiceInterfaces{}
-				g.Expect(testClient.Get(ctx, nsiKey("orphan-nsi-node1"), nsi)).To(Succeed())
+				g.Expect(testClient.Get(ctx, nsiKey, nsi)).To(Succeed())
 				g.Expect(nsi.Spec.Interfaces).To(ContainElement(HaveField("Terminating", BeTrue())))
 			}, timeout*3, interval).Should(Succeed())
 			Consistently(func(g Gomega) {
 				nsi := &dpuservicev1.NodeServiceInterfaces{}
-				g.Expect(testClient.Get(ctx, nsiKey("orphan-nsi-node1"), nsi)).To(Succeed())
+				g.Expect(testClient.Get(ctx, nsiKey, nsi)).To(Succeed())
 				g.Expect(nsi.Spec.Interfaces).To(HaveLen(1))
 				g.Expect(nsi.Finalizers).To(ConsistOf(dpuservicev1.NodeServiceInterfacesFinalizer))
 			}, 3*time.Second, interval).Should(Succeed())
@@ -419,7 +411,7 @@ var _ = Describe("Cleanup of objects left behind by a node that no longer exists
 
 		It("lets a deleted ServiceInterfaceSet go away when the node was removed", func() {
 			newNode("orphan-nsi-node1")
-			sis := createNSIWithAgentFinalizer("orphan-nsi-node1")
+			sis, _ := createNSIWithAgentFinalizer("orphan-nsi-node1")
 
 			deleteNodeAndWait("orphan-nsi-node1")
 			Expect(client.IgnoreNotFound(testClient.Delete(ctx, sis))).To(Succeed())

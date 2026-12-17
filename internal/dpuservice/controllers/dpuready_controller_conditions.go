@@ -564,25 +564,24 @@ func (r *DPUReadyReconciler) aggregateDPUServiceInterfacesCondition(ctx context.
 	); err != nil {
 		return metav1.Condition{}, fmt.Errorf("failed to list NodeServiceInterfaces: %w", err)
 	}
-	for _, nsi := range nsiList.Items {
-		for _, entry := range nsi.Spec.Interfaces {
-			// Terminating entries can still carry Ready=True after the hash is
-			// restamped for release; they must not keep the interface ready.
-			if entry.Terminating {
-				continue
-			}
-			setNamespace, setName := entry.GetNamespacedName()
-			if setNamespace == "" || setName == "" {
-				continue
-			}
-			key := setNamespace + "/" + setName
-			// Only record a readiness value if this set hasn't already been reported
-			// by the legacy path (avoids downgrading a ready=true from a legacy SI).
-			if _, alreadySet := serviceInterfaceReadiness[key]; alreadySet {
-				continue
-			}
-			serviceInterfaceReadiness[key] = nsi.IsEntryReady(&entry)
+	// A node can have several slices per type, an entry counts once, in the copy the NSI controller keeps.
+	for nsi, entry := range utils.UniqueNSIEntries(nsiList.Items) {
+		// Terminating entries can still carry Ready=True after the hash is
+		// restamped for release; they must not keep the interface ready.
+		if entry.Terminating {
+			continue
 		}
+		setNamespace, setName := entry.GetNamespacedName()
+		if setNamespace == "" || setName == "" {
+			continue
+		}
+		key := setNamespace + "/" + setName
+		// Only record a readiness value if this set hasn't already been reported
+		// by the legacy path (avoids downgrading a ready=true from a legacy SI).
+		if _, alreadySet := serviceInterfaceReadiness[key]; alreadySet {
+			continue
+		}
+		serviceInterfaceReadiness[key] = nsi.IsEntryReady(&entry)
 	}
 
 	// Build and return condition

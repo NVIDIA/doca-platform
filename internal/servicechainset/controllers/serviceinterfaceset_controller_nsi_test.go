@@ -20,7 +20,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"testing"
 	"time"
 
 	dpuservicev1 "github.com/nvidia/doca-platform/api/dpuservice/v1alpha1"
@@ -200,6 +199,47 @@ func setEntryCondition(nsi *dpuservicev1.NodeServiceInterfaces, entryName string
 	nsi.Status.InterfaceStatuses = append(nsi.Status.InterfaceStatuses, st)
 }
 
+// testNSIName returns a fixed name for SFC NodeServiceInterfaces objects that a test creates itself.
+func testNSIName(nodeName string) string {
+	return nodeName + "-" + dpuservicev1.NSITypeSFC
+}
+
+// nodeNSIs returns the SFC NodeServiceInterfaces slices of nodeName, found by label as their names are generated.
+func nodeNSIs(g Gomega, nodeName string) []dpuservicev1.NodeServiceInterfaces {
+	nsiList := &dpuservicev1.NodeServiceInterfacesList{}
+	g.Expect(testClient.List(ctx, nsiList,
+		client.InNamespace(utils.NSIObjectsNamespace),
+		client.MatchingLabels{nsiNodeLabel: nodeName, nsiTypeLabel: dpuservicev1.NSITypeSFC},
+	)).To(Succeed())
+	return nsiList.Items
+}
+
+// fieldManagers returns the managers recorded in the managedFields of obj.
+func fieldManagers(obj client.Object) []string {
+	managers := make([]string, 0, len(obj.GetManagedFields()))
+	for _, entry := range obj.GetManagedFields() {
+		managers = append(managers, entry.Manager)
+	}
+	return managers
+}
+
+// nodeNSI returns the only SFC NodeServiceInterfaces slice of nodeName.
+func nodeNSI(g Gomega, nodeName string) *dpuservicev1.NodeServiceInterfaces {
+	nsis := nodeNSIs(g, nodeName)
+	g.Expect(nsis).To(HaveLen(1), "expected one SFC NodeServiceInterfaces slice for node %s", nodeName)
+	return &nsis[0]
+}
+
+// eventuallyNodeNSIKey waits until nodeName has one SFC NodeServiceInterfaces slice and returns its key.
+func eventuallyNodeNSIKey(nodeName string) client.ObjectKey {
+	GinkgoHelper()
+	var key client.ObjectKey
+	Eventually(func(g Gomega) {
+		key = client.ObjectKeyFromObject(nodeNSI(g, nodeName))
+	}, timeout*3, interval).Should(Succeed())
+	return key
+}
+
 // cleanupNSIPathTestResources tears down NSI-path test fixtures. ServiceInterfaceSet
 // deletion requires NSI entries to be marked terminating and ResourceReleased before
 // the finalizer is cleared; initiate that handshake before waiting on CleanupAndWait.
@@ -368,13 +408,10 @@ var _ = Describe("ServiceInterfaceSet Controller — NSI path", func() {
 
 			By("Waiting for NSI entry to appear")
 			Eventually(func(g Gomega) {
-				nsi := &dpuservicev1.NodeServiceInterfaces{}
-				g.Expect(testClient.Get(ctx, client.ObjectKey{
-					Namespace: utils.NSIObjectsNamespace,
-					Name:      nsiName("nsi-node1", dpuservicev1.NSITypeSFC),
-				}, nsi)).To(Succeed())
+				nsi := nodeNSI(g, "nsi-node1")
 				g.Expect(nsi.Spec.Interfaces).To(ContainElement(HaveField("Name", entryName)))
 			}, timeout*3, interval).Should(Succeed())
+			nsiKey := eventuallyNodeNSIKey("nsi-node1")
 
 			By("Deselecting the node to trigger Terminating=true")
 			node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "nsi-node1"}}
@@ -388,10 +425,7 @@ var _ = Describe("ServiceInterfaceSet Controller — NSI path", func() {
 			By("Waiting for Terminating=true on the entry")
 			nsi := &dpuservicev1.NodeServiceInterfaces{}
 			Eventually(func(g Gomega) {
-				g.Expect(testClient.Get(ctx, client.ObjectKey{
-					Namespace: utils.NSIObjectsNamespace,
-					Name:      nsiName("nsi-node1", dpuservicev1.NSITypeSFC),
-				}, nsi)).To(Succeed())
+				g.Expect(testClient.Get(ctx, nsiKey, nsi)).To(Succeed())
 				g.Expect(nsi.Spec.Interfaces).To(ContainElement(And(
 					HaveField("Name", entryName),
 					HaveField("Terminating", BeTrue()),
@@ -401,10 +435,7 @@ var _ = Describe("ServiceInterfaceSet Controller — NSI path", func() {
 			By("Verifying the entry stays Terminating and is not removed before ResourceReleased is set")
 			Consistently(func(g Gomega) {
 				got := &dpuservicev1.NodeServiceInterfaces{}
-				g.Expect(testClient.Get(ctx, client.ObjectKey{
-					Namespace: utils.NSIObjectsNamespace,
-					Name:      nsiName("nsi-node1", dpuservicev1.NSITypeSFC),
-				}, got)).To(Succeed())
+				g.Expect(testClient.Get(ctx, nsiKey, got)).To(Succeed())
 				g.Expect(got.Spec.Interfaces).To(ContainElement(And(
 					HaveField("Name", entryName),
 					HaveField("Terminating", BeTrue()),
@@ -419,11 +450,135 @@ var _ = Describe("ServiceInterfaceSet Controller — NSI path", func() {
 
 			By("Expecting the NSI to be deleted — the single entry was removed leaving it empty")
 			Eventually(func(g Gomega) {
-				err := testClient.Get(ctx, client.ObjectKey{
-					Namespace: utils.NSIObjectsNamespace,
-					Name:      nsiName("nsi-node1", dpuservicev1.NSITypeSFC),
-				}, &dpuservicev1.NodeServiceInterfaces{})
+				err := testClient.Get(ctx, nsiKey, &dpuservicev1.NodeServiceInterfaces{})
 				g.Expect(apierrors.IsNotFound(err)).To(BeTrue())
+			}, timeout*3, interval).Should(Succeed())
+		})
+
+		It("should place the entry in a new slice when the existing one is full", func() {
+			By("Creating 1 matching node and a full slice (filler entries are terminating so cleanup can drain them)")
+			matchLabels := map[string]string{"role": "nsi-spill"}
+			nodeName := "nsi-spill-node"
+			cleanupObjects = append(cleanupObjects, createNode(ctx, nodeName, matchLabels))
+			full := &dpuservicev1.NodeServiceInterfaces{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      testNSIName(nodeName),
+					Namespace: utils.NSIObjectsNamespace,
+					Labels:    map[string]string{nsiNodeLabel: nodeName, nsiTypeLabel: dpuservicev1.NSITypeSFC},
+				},
+				Spec: dpuservicev1.NodeServiceInterfacesSpec{Node: nodeName, Type: dpuservicev1.NSITypeSFC},
+			}
+			for i := range nsiMaxEntries {
+				full.Spec.Interfaces = append(full.Spec.Interfaces, dpuservicev1.InterfaceEntry{
+					Name:          fmt.Sprintf("filler_%d", i),
+					Terminating:   true,
+					InterfaceType: dpuservicev1.InterfaceTypeVF,
+					VF:            &dpuservicev1.VF{VFID: i, PFID: 0},
+				})
+			}
+			Expect(testClient.Create(ctx, full)).To(Succeed())
+
+			By("Creating a ServiceInterfaceSet")
+			sis := createServiceInterfaceSet(ctx, testNS.Name, &metav1.LabelSelector{MatchLabels: matchLabels})
+			cleanupObjects = append(cleanupObjects, sis)
+			entryName := interfaceEntryName(testNS.Name, svcIfcSetName)
+
+			By("Expecting the entry in a new slice and the full one untouched")
+			Eventually(func(g Gomega) {
+				nsis := nodeNSIs(g, nodeName)
+				g.Expect(nsis).To(HaveLen(2))
+				g.Expect(nsis).To(ContainElement(And(
+					HaveField("Name", Not(Equal(full.Name))),
+					HaveField("Spec.Interfaces", ConsistOf(HaveField("Name", entryName))),
+				)))
+			}, timeout*3, interval).Should(Succeed())
+			got := &dpuservicev1.NodeServiceInterfaces{}
+			Expect(testClient.Get(ctx, client.ObjectKeyFromObject(full), got)).To(Succeed())
+			Expect(got.Spec.Interfaces).To(HaveLen(nsiMaxEntries))
+		})
+
+		It("should keep an entry in a slice above the cap from an older release", func() {
+			matchLabels := map[string]string{"role": "nsi-overfull"}
+			nodeName := "nsi-overfull-node"
+			cleanupObjects = append(cleanupObjects, createNode(ctx, nodeName, matchLabels))
+			sis := createServiceInterfaceSet(ctx, testNS.Name, &metav1.LabelSelector{MatchLabels: matchLabels})
+			cleanupObjects = append(cleanupObjects, sis)
+			entryName := interfaceEntryName(testNS.Name, svcIfcSetName)
+			nsiKey := eventuallyNodeNSIKey(nodeName)
+
+			By("Filling the slice past the cap, as a release with a cap of 256 could have")
+			fillers := &dpuservicev1.NodeServiceInterfaces{
+				ObjectMeta: metav1.ObjectMeta{Name: nsiKey.Name, Namespace: nsiKey.Namespace},
+				Spec:       dpuservicev1.NodeServiceInterfacesSpec{Node: nodeName, Type: dpuservicev1.NSITypeSFC},
+			}
+			for i := range nsiMaxEntries {
+				fillers.Spec.Interfaces = append(fillers.Spec.Interfaces, dpuservicev1.InterfaceEntry{
+					Name:          fmt.Sprintf("filler_%d", i),
+					Terminating:   true,
+					InterfaceType: dpuservicev1.InterfaceTypeVF,
+					VF:            &dpuservicev1.VF{VFID: i, PFID: 0},
+				})
+			}
+			fillers.SetGroupVersionKind(dpuservicev1.NodeServiceInterfacesGroupVersionKind)
+			legacyManager := legacyNSIFieldManagerPrefix + "old_set"
+			Expect(testClient.Patch(ctx, fillers, client.Apply, client.ForceOwnership, client.FieldOwner(legacyManager))).To(Succeed())
+
+			By("Changing the set so its entry is written again")
+			got := &dpuservicev1.ServiceInterfaceSet{}
+			Expect(testClient.Get(ctx, client.ObjectKeyFromObject(sis), got)).To(Succeed())
+			updated := got.DeepCopy()
+			updated.Spec.Template.Labels = mergeMaps(updated.Spec.Template.Labels, map[string]string{"upgraded": "true"})
+			Expect(testClient.Patch(ctx, updated, client.MergeFrom(got))).To(Succeed())
+
+			By("Expecting the entry updated in place, no new slice and the older release's field manager gone")
+			Eventually(func(g Gomega) {
+				nsi := nodeNSI(g, nodeName)
+				g.Expect(nsi.Name).To(Equal(nsiKey.Name))
+				g.Expect(nsi.Spec.Interfaces).To(HaveLen(nsiMaxEntries + 1))
+				g.Expect(nsi.Spec.Interfaces).To(ContainElement(And(
+					HaveField("Name", entryName),
+					HaveField("Labels", HaveKeyWithValue("upgraded", "true")),
+				)))
+				g.Expect(fieldManagers(nsi)).NotTo(ContainElement(legacyManager))
+			}, timeout*3, interval).Should(Succeed())
+		})
+
+		It("should remove a duplicate entry the set wrote to another slice", func() {
+			matchLabels := map[string]string{"role": "nsi-dup"}
+			nodeName := "nsi-dup-node"
+			cleanupObjects = append(cleanupObjects, createNode(ctx, nodeName, matchLabels))
+			sis := createServiceInterfaceSet(ctx, testNS.Name, &metav1.LabelSelector{MatchLabels: matchLabels})
+			cleanupObjects = append(cleanupObjects, sis)
+			entryName := interfaceEntryName(testNS.Name, svcIfcSetName)
+
+			By("Waiting for the entry in the node's slice")
+			var entry dpuservicev1.InterfaceEntry
+			Eventually(func(g Gomega) {
+				nsi := nodeNSI(g, nodeName)
+				g.Expect(nsi.Spec.Interfaces).To(ConsistOf(HaveField("Name", entryName)))
+				entry = nsi.Spec.Interfaces[0]
+			}, timeout*3, interval).Should(Succeed())
+
+			By("Writing the same entry to a second slice as the set would from a stale cache")
+			dup := &dpuservicev1.NodeServiceInterfaces{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      testNSIName(nodeName),
+					Namespace: utils.NSIObjectsNamespace,
+					Labels:    map[string]string{nsiNodeLabel: nodeName, nsiTypeLabel: dpuservicev1.NSITypeSFC},
+				},
+				Spec: dpuservicev1.NodeServiceInterfacesSpec{
+					Node: nodeName, Type: dpuservicev1.NSITypeSFC,
+					Interfaces: []dpuservicev1.InterfaceEntry{entry},
+				},
+			}
+			dup.SetGroupVersionKind(dpuservicev1.NodeServiceInterfacesGroupVersionKind)
+			Expect(testClient.Create(ctx, dup)).To(Succeed())
+
+			// Both slices can be created in the same second, so which copy is kept is not asserted.
+			By("Expecting one slice to keep the entry and the other, now empty, to go away")
+			Eventually(func(g Gomega) {
+				nsi := nodeNSI(g, nodeName)
+				g.Expect(nsi.Spec.Interfaces).To(ConsistOf(HaveField("Name", entryName)))
 			}, timeout*3, interval).Should(Succeed())
 		})
 
@@ -436,8 +591,8 @@ var _ = Describe("ServiceInterfaceSet Controller — NSI path", func() {
 			cleanupObjects = append(cleanupObjects, sis)
 
 			entryName := interfaceEntryName(testNS.Name, svcIfcSetName)
-			nsiKey1 := client.ObjectKey{Namespace: utils.NSIObjectsNamespace, Name: nsiName("nsi-rep-node1", dpuservicev1.NSITypeSFC)}
-			nsiKey2 := client.ObjectKey{Namespace: utils.NSIObjectsNamespace, Name: nsiName("nsi-rep-node2", dpuservicev1.NSITypeSFC)}
+			nsiKey1 := eventuallyNodeNSIKey("nsi-rep-node1")
+			nsiKey2 := eventuallyNodeNSIKey("nsi-rep-node2")
 			// The conditions of an entry as the sfc-controller writes them.
 			ready := metav1.Condition{Type: string(conditions.TypeReady), Status: metav1.ConditionTrue, Reason: string(conditions.ReasonSuccess)}
 			notReady := metav1.Condition{Type: string(conditions.TypeReady), Status: metav1.ConditionFalse, Reason: string(conditions.ReasonError)}
@@ -556,15 +711,12 @@ var _ = Describe("ServiceInterfaceSet Controller — NSI path", func() {
 
 			entryNameA := interfaceEntryName(testNS.Name, svcIfcSetName)
 			entryNameB := interfaceEntryName(testNSB.Name, svcIfcSetName)
-			nsiKey := client.ObjectKey{
-				Namespace: utils.NSIObjectsNamespace,
-				Name:      nsiName("nsi-multi-fm-node", dpuservicev1.NSITypeSFC),
-			}
 			nsi := &dpuservicev1.NodeServiceInterfaces{}
 
 			By("Creating Set-A and waiting for the NSI to be created at generation 1")
 			setA := createServiceInterfaceSet(ctx, testNS.Name, &metav1.LabelSelector{MatchLabels: matchLabels})
 			cleanupObjects = append(cleanupObjects, setA)
+			nsiKey := eventuallyNodeNSIKey("nsi-multi-fm-node")
 			Eventually(func(g Gomega) {
 				g.Expect(testClient.Get(ctx, nsiKey, nsi)).To(Succeed())
 				g.Expect(nsi.Spec.Interfaces).To(ContainElement(HaveField("Name", entryNameA)))
@@ -694,7 +846,7 @@ var _ = Describe("ServiceInterfaceSet Controller — NSI path", func() {
 			sis := createServiceInterfaceSet(ctx, testNS.Name, &metav1.LabelSelector{MatchLabels: matchLabels})
 			cleanupObjects = append(cleanupObjects, sis)
 			entryName := interfaceEntryName(testNS.Name, svcIfcSetName)
-			nsiKey := client.ObjectKey{Namespace: utils.NSIObjectsNamespace, Name: nsiName(nodeName, dpuservicev1.NSITypeSFC)}
+			nsiKey := eventuallyNodeNSIKey(nodeName)
 
 			By("Applying the entry with a per-set field manager, as an older release did")
 			nsi := &dpuservicev1.NodeServiceInterfaces{}
@@ -724,11 +876,7 @@ var _ = Describe("ServiceInterfaceSet Controller — NSI path", func() {
 					HaveField("Name", entryName),
 					HaveField("Labels", HaveKeyWithValue("upgraded", "true")),
 				)))
-				managers := make([]string, 0, len(nsi.ManagedFields))
-				for _, entry := range nsi.ManagedFields {
-					managers = append(managers, entry.Manager)
-				}
-				g.Expect(managers).NotTo(ContainElement(legacyManager))
+				g.Expect(fieldManagers(nsi)).NotTo(ContainElement(legacyManager))
 			}, timeout*3, interval).Should(Succeed())
 		})
 
@@ -742,10 +890,7 @@ var _ = Describe("ServiceInterfaceSet Controller — NSI path", func() {
 			cleanupObjects = append(cleanupObjects, sis)
 
 			entryName := interfaceEntryName(testNS.Name, svcIfcSetName)
-			nsiKey := client.ObjectKey{
-				Namespace: utils.NSIObjectsNamespace,
-				Name:      nsiName("nsi-idem-node", dpuservicev1.NSITypeSFC),
-			}
+			nsiKey := eventuallyNodeNSIKey("nsi-idem-node")
 
 			By("Waiting for exactly one NSI entry to be created")
 			Eventually(func(g Gomega) {
@@ -825,10 +970,7 @@ var _ = Describe("ServiceInterfaceSet Controller — NSI path", func() {
 			}, timeout*3, interval).Should(Succeed())
 
 			entryName := interfaceEntryName(testNS.Name, sis.Name)
-			nsiKey := client.ObjectKey{
-				Namespace: utils.NSIObjectsNamespace,
-				Name:      nsiName("nsi-mig-node1", dpuservicev1.NSITypeSFC),
-			}
+			nsiKey := eventuallyNodeNSIKey("nsi-mig-node1")
 
 			By("Expecting an NSI entry for the node while legacy SI still exists")
 			var nsi dpuservicev1.NodeServiceInterfaces
@@ -874,14 +1016,8 @@ var _ = Describe("ServiceInterfaceSet Controller — NSI path", func() {
 			cleanupObjects = append(cleanupObjects, sis)
 
 			entryName := interfaceEntryName(testNS.Name, sis.Name)
-			nsiKey1 := client.ObjectKey{
-				Namespace: utils.NSIObjectsNamespace,
-				Name:      nsiName("nsi-mig-per-node1", dpuservicev1.NSITypeSFC),
-			}
-			nsiKey2 := client.ObjectKey{
-				Namespace: utils.NSIObjectsNamespace,
-				Name:      nsiName("nsi-mig-per-node2", dpuservicev1.NSITypeSFC),
-			}
+			nsiKey1 := eventuallyNodeNSIKey("nsi-mig-per-node1")
+			nsiKey2 := eventuallyNodeNSIKey("nsi-mig-per-node2")
 
 			By("Expecting an NSI entry on both nodes")
 			Eventually(func(g Gomega) {
@@ -939,10 +1075,7 @@ var _ = Describe("ServiceInterfaceSet Controller — NSI path", func() {
 			}, time.Second, interval).Should(Succeed())
 
 			entryName := interfaceEntryName(testNS.Name, sis.Name)
-			nsiKey := client.ObjectKey{
-				Namespace: utils.NSIObjectsNamespace,
-				Name:      nsiName("nsi-mig-orphan-in", dpuservicev1.NSITypeSFC),
-			}
+			nsiKey := eventuallyNodeNSIKey("nsi-mig-orphan-in")
 
 			By("Marking the selected node's entry Ready")
 			Eventually(func(g Gomega) {
@@ -1014,17 +1147,10 @@ var _ = Describe("ServiceInterfaceSet Controller — NSI path", func() {
 			By("Expecting no SFC NSI entry for the set")
 			entryName := interfaceEntryName(testNS.Name, sis.Name)
 			Consistently(func(g Gomega) {
-				nsi := &dpuservicev1.NodeServiceInterfaces{}
-				err := testClient.Get(ctx, client.ObjectKey{
-					Namespace: utils.NSIObjectsNamespace,
-					Name:      nsiName("nsi-vpc-node1", dpuservicev1.NSITypeSFC),
-				}, nsi)
-				if apierrors.IsNotFound(err) {
-					return
-				}
-				g.Expect(err).NotTo(HaveOccurred())
-				for _, e := range nsi.Spec.Interfaces {
-					g.Expect(e.Name).NotTo(Equal(entryName))
+				for _, nsi := range nodeNSIs(g, "nsi-vpc-node1") {
+					for _, e := range nsi.Spec.Interfaces {
+						g.Expect(e.Name).NotTo(Equal(entryName))
+					}
 				}
 			}, 5*time.Second, interval).Should(Succeed())
 		})
@@ -1128,114 +1254,3 @@ var _ = Describe("ServiceInterfaceSet Controller — NSI path", func() {
 		})
 	})
 })
-
-func TestNextNSIEntries(t *testing.T) {
-	entry := func(name string) dpuservicev1.InterfaceEntry {
-		e := testInterfaceEntry()
-		e.Name = name
-		return e
-	}
-	terminating := func(e dpuservicev1.InterfaceEntry) dpuservicev1.InterfaceEntry {
-		e.Terminating = true
-		return e
-	}
-	nsiOf := func(entries ...dpuservicev1.InterfaceEntry) *dpuservicev1.NodeServiceInterfaces {
-		return &dpuservicev1.NodeServiceInterfaces{
-			Spec: dpuservicev1.NodeServiceInterfacesSpec{Node: "node1", Type: dpuservicev1.NSITypeSFC, Interfaces: entries},
-		}
-	}
-	released := func(nsi *dpuservicev1.NodeServiceInterfaces, entryName string) *dpuservicev1.NodeServiceInterfaces {
-		for i := range nsi.Spec.Interfaces {
-			if nsi.Spec.Interfaces[i].Name != entryName {
-				continue
-			}
-			status := dpuservicev1.InterfaceEntryStatus{
-				Name:       entryName,
-				Conditions: []metav1.Condition{{Type: string(dpuservicev1.ResourceReleased), Status: metav1.ConditionTrue, Reason: "Success"}},
-			}
-			status.SetObservedSpecHash(&nsi.Spec.Interfaces[i])
-			nsi.Status.InterfaceStatuses = append(nsi.Status.InterfaceStatuses, status)
-		}
-		return nsi
-	}
-	desiredOf := func(entries ...dpuservicev1.InterfaceEntry) map[string]dpuservicev1.InterfaceEntry {
-		desired := map[string]dpuservicev1.InterfaceEntry{}
-		for _, e := range entries {
-			desired[e.Name] = e
-		}
-		return desired
-	}
-	relabeled := entry("ns_a")
-	relabeled.Labels = map[string]string{"a": "2"}
-
-	tests := []struct {
-		name    string
-		current *dpuservicev1.NodeServiceInterfaces
-		desired map[string]dpuservicev1.InterfaceEntry
-		// want lists the entries, written as name or name(terminating), or the label value for ns_a.
-		want []string
-	}{
-		{
-			name: "no NSI and nothing desired",
-		},
-		{
-			name:    "new entries of a missing NSI are sorted by name",
-			desired: desiredOf(entry("ns_b"), entry("ns_a")),
-			want:    []string{"ns_a", "ns_b"},
-		},
-		{
-			name:    "existing entries keep their place and new ones are added after them",
-			current: nsiOf(entry("ns_c")),
-			desired: desiredOf(entry("ns_a"), entry("ns_c")),
-			want:    []string{"ns_c", "ns_a"},
-		},
-		{
-			name:    "a changed entry is updated in place",
-			current: nsiOf(entry("ns_a")),
-			desired: desiredOf(relabeled),
-			want:    []string{"ns_a=2"},
-		},
-		{
-			name:    "an entry not desired anymore is marked Terminating",
-			current: nsiOf(entry("ns_a"), entry("ns_b")),
-			desired: desiredOf(entry("ns_b")),
-			want:    []string{"ns_a(terminating)", "ns_b"},
-		},
-		{
-			name:    "a Terminating entry waits for its release",
-			current: nsiOf(terminating(entry("ns_a"))),
-			want:    []string{"ns_a(terminating)"},
-		},
-		{
-			name:    "a released entry is removed",
-			current: released(nsiOf(terminating(entry("ns_a"))), "ns_a"),
-		},
-		{
-			name:    "a Terminating entry desired again is revived",
-			current: nsiOf(terminating(entry("ns_a"))),
-			desired: desiredOf(entry("ns_a")),
-			want:    []string{"ns_a"},
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			g := NewWithT(t)
-			var got []string
-			for _, e := range nextNSIEntries(tt.current, tt.desired) {
-				name := e.Name
-				if e.Terminating {
-					name += "(terminating)"
-				}
-				if e.Name == "ns_a" && e.Labels["a"] == "2" {
-					name += "=2"
-				}
-				got = append(got, name)
-			}
-			if tt.want == nil {
-				g.Expect(got).To(BeEmpty())
-				return
-			}
-			g.Expect(got).To(Equal(tt.want))
-		})
-	}
-}

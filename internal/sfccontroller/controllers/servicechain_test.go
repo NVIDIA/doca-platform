@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -591,10 +592,10 @@ var _ = Describe("service chain controller port resolution", func() {
 		mockCtrl.Finish()
 	})
 
-	It("rejects multiple SFC NodeServiceInterfaces objects for the same node", func() {
-		first := newSFCNodeServiceInterfaces()
-		second := newSFCNodeServiceInterfaces()
-		second.Name = "test-nsi-duplicate"
+	It("merges multiple SFC NodeServiceInterfaces slices of the same node", func() {
+		first := newSFCNodeServiceInterfaces(dpuservicev1.InterfaceEntry{Name: "ns_a"})
+		second := newSFCNodeServiceInterfaces(dpuservicev1.InterfaceEntry{Name: "ns_b"})
+		second.Name = "test-nsi-slice-1"
 
 		fakeClient := fake.NewClientBuilder().
 			WithScheme(scheme.Scheme).
@@ -605,12 +606,49 @@ var _ = Describe("service chain controller port resolution", func() {
 		scr := &ServiceChainReconciler{Client: fakeClient, NodeName: testNodeName}
 
 		nsi, err := scr.getSFCNodeServiceInterfaces(ctx)
-		Expect(err).To(MatchError(ContainSubstring("multiple SFC NodeServiceInterfaces objects")))
-		Expect(nsi).To(BeNil())
+		Expect(err).NotTo(HaveOccurred())
+		Expect(nsi.Name).To(Equal("test-nsi"))
+		Expect(nsi.Spec.Interfaces).To(HaveLen(2))
+		Expect(nsi.Spec.Interfaces[0].Name).To(Equal("ns_a"))
+		Expect(nsi.Spec.Interfaces[1].Name).To(Equal("ns_b"))
+		Expect(nsi.Status.InterfaceStatuses).To(HaveLen(2))
+		Expect(nsi.IsEntryReady(&nsi.Spec.Interfaces[1])).To(BeTrue())
+	})
+
+	It("keeps the copy of a duplicate entry that the NSI controller keeps", func() {
+		lbls := map[string]string{"svc.dpu.nvidia.com/interface": "dup"}
+		entry := newNSIEntry(lbls, 1)
+		older := newSFCNodeServiceInterfaces(entry, dpuservicev1.InterfaceEntry{Name: "ns_a"})
+		older.Name = "z-older"
+		older.CreationTimestamp = metav1.NewTime(time.Now().Add(-time.Minute).Truncate(time.Second))
+		setNSIEntryNotReady(older, entry.Name)
+		newer := newSFCNodeServiceInterfaces(entry)
+		newer.Name = "a-newer"
+		newer.CreationTimestamp = metav1.NewTime(time.Now().Truncate(time.Second))
+
+		merged := mergeNSISlices([]dpuservicev1.NodeServiceInterfaces{*newer, *older})
+		Expect(merged.Name).To(Equal("z-older"))
+		Expect(merged.Spec.Interfaces).To(HaveLen(2))
+		Expect(merged.Status.InterfaceStatuses).To(HaveLen(2))
+		// The older copy is not Ready, so the Ready copy in the newer slice is kept.
+		i := slices.IndexFunc(merged.Spec.Interfaces, func(e dpuservicev1.InterfaceEntry) bool { return e.Name == entry.Name })
+		Expect(i).NotTo(Equal(-1))
+		Expect(merged.IsEntryReady(&merged.Spec.Interfaces[i])).To(BeTrue())
+
+		scr := &ServiceChainReconciler{Client: fake.NewClientBuilder().WithScheme(scheme.Scheme).Build(), NodeName: testNodeName}
+		candidate, err := scr.getSingleInterfaceCandidate(ctx, "default", merged, lbls)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(candidate.condition).To(Equal(entry.Name))
+	})
+
+	It("leaves out a slice being deleted, as the NSI controller does", func() {
+		deleting := newSFCNodeServiceInterfaces(dpuservicev1.InterfaceEntry{Name: "ns_a", Terminating: true})
+		deleting.DeletionTimestamp = &metav1.Time{Time: time.Now()}
+		Expect(mergeNSISlices([]dpuservicev1.NodeServiceInterfaces{*deleting})).To(BeNil())
 	})
 
 	It("loads the node's SFC NSI shard from the central namespace", func() {
-		expected := newSFCNodeServiceInterfaces()
+		expected := newSFCNodeServiceInterfaces(dpuservicev1.InterfaceEntry{Name: "ns_a"})
 		fakeClient := fake.NewClientBuilder().
 			WithScheme(scheme.Scheme).
 			WithObjects(expected).
@@ -621,7 +659,9 @@ var _ = Describe("service chain controller port resolution", func() {
 
 		nsi, err := scr.getSFCNodeServiceInterfaces(ctx)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(nsi).To(Equal(expected))
+		Expect(nsi.Name).To(Equal(expected.Name))
+		Expect(nsi.Spec.Interfaces).To(Equal(expected.Spec.Interfaces))
+		Expect(nsi.IsEntryReady(&nsi.Spec.Interfaces[0])).To(BeTrue())
 	})
 
 	It("enqueues only this node's ServiceChains whose ports select a changed NSI entry", func() {

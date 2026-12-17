@@ -149,6 +149,17 @@ func TestResolveServiceInterfaceByLabels(t *testing.T) {
 			errContains: "found 2",
 		},
 		{
+			name: "NSI entry in two slices of the same type resolves once",
+			objects: []client.Object{
+				nsiObject("node-1-sfc-a", dpuservicev1.NSITypeSFC,
+					siEntry(testNS, "my-set", matchLabels, dpuservicev1.InterfaceTypeVF)),
+				nsiObject("node-1-sfc-b", dpuservicev1.NSITypeSFC,
+					siEntry(testNS, "my-set", matchLabels, dpuservicev1.InterfaceTypeVF)),
+			},
+			matchLabels: matchLabels,
+			wantName:    "my-set",
+		},
+		{
 			name: "NSI terminating entry is skipped and falls back to legacy",
 			objects: []client.Object{
 				nsiObject("node-1-sfc", dpuservicev1.NSITypeSFC,
@@ -384,4 +395,39 @@ func TestHasMatchingNonTerminatingNSIEntry(t *testing.T) {
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(ok).To(BeFalse())
 	})
+
+	t.Run("match an entry in a slice being deleted", func(t *testing.T) {
+		g := NewWithT(t)
+		nsi := deletingNSI(nsiObject("nsi-sfc", dpuservicev1.NSITypeSFC, siEntry(testNS, "my-set", map[string]string{
+			setNameLabel: "my-set",
+			setNSLabel:   testNS,
+		}, dpuservicev1.InterfaceTypePF)))
+		c := fakeClient(t, nsi)
+		ok, err := HasMatchingNonTerminatingNSIEntry(ctx, c, si)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(ok).To(BeTrue())
+	})
+}
+
+func TestListInterfacesForNodeSlices(t *testing.T) {
+	g := NewWithT(t)
+	shared := siEntry(testNS, "shared", nil, dpuservicev1.InterfaceTypeVF)
+	c := fakeClient(t,
+		nsiObject("node-1-sfc-a", dpuservicev1.NSITypeSFC, shared),
+		nsiObject("node-1-sfc-b", dpuservicev1.NSITypeSFC, shared),
+		deletingNSI(nsiObject("node-1-sfc-c", dpuservicev1.NSITypeSFC,
+			siEntry(testNS, "deleting", nil, dpuservicev1.InterfaceTypeVF))),
+	)
+
+	interfaces, err := ListInterfacesForNode(context.Background(), c, testNode, testNS)
+	g.Expect(err).NotTo(HaveOccurred())
+	// An entry in two slices is listed once, one only in a slice being deleted not at all.
+	g.Expect(interfaces).To(HaveExactElements(HaveField("Name", "shared")))
+}
+
+// deletingNSI marks nsi deleted, with a finalizer that holds it.
+func deletingNSI(nsi *dpuservicev1.NodeServiceInterfaces) *dpuservicev1.NodeServiceInterfaces {
+	nsi.Finalizers = []string{dpuservicev1.NodeServiceInterfacesFinalizer}
+	nsi.DeletionTimestamp = ptr.To(metav1.Now())
+	return nsi
 }

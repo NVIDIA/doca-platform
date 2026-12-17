@@ -6868,6 +6868,9 @@ _Appears in:_
 
 
 NodeServiceInterfaces is the Schema for the nodeserviceinterfaces API.
+A node can have several NodeServiceInterfaces per type, called slices. An
+entry can be in more than one slice for a short time, so readers merge the
+slices of a node and type and keep one entry per name.
 
 
 

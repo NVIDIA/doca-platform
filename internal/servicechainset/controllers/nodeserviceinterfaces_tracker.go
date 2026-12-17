@@ -38,6 +38,11 @@ import (
 const (
 	// nsiDeletionExpected marks a NodeServiceInterfaces the controller deleted and the cache may still hold.
 	nsiDeletionExpected int64 = -1
+
+	// nsiStaleCacheRequeue is how long a sync first waits for the cache to catch up with the controller's writes.
+	// Every further wait of the same node doubles, up to nsiStaleCacheMaxRequeue.
+	nsiStaleCacheRequeue    = 100 * time.Millisecond
+	nsiStaleCacheMaxRequeue = 10 * time.Second
 )
 
 // generationsBySlice tracks the generations the controller wrote, by NodeServiceInterfaces UID. A value of
@@ -164,6 +169,33 @@ func (t *nsiTracker) expectDeletion(nsi *dpuservicev1.NodeServiceInterfaces) {
 	t.lock.Lock()
 	defer t.lock.Unlock()
 
+	t.expectDeletionUnsafe(nsi)
+}
+
+// handleDeletion drops the provided NodeServiceInterfaces from the tracker and returns true if the controller deleted
+// it. Its node does not sync again, so nothing else would drop it. A slice deleted by others is marked deleted
+// instead, so a write response that arrives after the delete event does not track it again and hold its node back as
+// stale forever. Its node syncs, and staleSlices drops the mark. Unlike upstream, an untracked slice returns false,
+// so a slice deleted by others after a restart still syncs its node.
+func (t *nsiTracker) handleDeletion(nsi *dpuservicev1.NodeServiceInterfaces) bool {
+	t.lock.Lock()
+	defer t.lock.Unlock()
+
+	gfs, ok := t.generationsForSliceUnsafe(nsi)
+	if ok && gfs[nsi.UID] == nsiDeletionExpected {
+		delete(gfs, nsi.UID)
+		if len(gfs) == 0 {
+			delete(t.generationsByNode, nsi.Spec.Node)
+		}
+		return true
+	}
+	t.expectDeletionUnsafe(nsi)
+	return false
+}
+
+// expectDeletionUnsafe sets the generation to nsiDeletionExpected for the provided NodeServiceInterfaces. A lock must
+// be applied before calling this function.
+func (t *nsiTracker) expectDeletionUnsafe(nsi *dpuservicev1.NodeServiceInterfaces) {
 	gfs, ok := t.generationsForSliceUnsafe(nsi)
 	if !ok {
 		gfs = generationsBySlice{}
@@ -173,14 +205,6 @@ func (t *nsiTracker) expectDeletion(nsi *dpuservicev1.NodeServiceInterfaces) {
 		t.generationsByNode[nsi.Spec.Node] = gfs
 	}
 	gfs[nsi.UID] = nsiDeletionExpected
-}
-
-// handleDeletion marks the provided NodeServiceInterfaces deleted in the tracker. Unlike upstream, it keeps the mark
-// instead of removing the generation, so a write response that arrives after the delete event does not track the
-// slice again and hold its node back as stale forever. staleSlices drops the mark. It does not report whether the
-// deletion was expected.
-func (t *nsiTracker) handleDeletion(nsi *dpuservicev1.NodeServiceInterfaces) {
-	t.expectDeletion(nsi)
 }
 
 // generationsForSliceUnsafe returns the generations for the node of the provided NodeServiceInterfaces, and a bool
@@ -220,15 +244,15 @@ func (w nsiWriter) delete(ctx context.Context, nsi *dpuservicev1.NodeServiceInte
 // nsiWatch returns the handler and the predicate of the NodeServiceInterfaces watch. The predicate passes released
 // entries and changes by others, for example a slice edited by hand, but not the controller's own writes. The handler
 // syncs the node through batch and marks a deleted slice in the tracker: the delete event is the proof that the
-// deletion reached the cache.
+// deletion reached the cache. The controller's own deletions do not sync the node again.
 func (r *NodeServiceInterfacesReconciler) nsiWatch(batch *requestBatcher) (handler.EventHandler, predicate.Predicate) {
 	batchEventHandler := batch.eventHandler(nsiToNode)
 	nsiHandler := handler.Funcs{
 		CreateFunc: batchEventHandler.Create,
 		UpdateFunc: batchEventHandler.Update,
 		DeleteFunc: func(ctx context.Context, e event.DeleteEvent, q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
-			if nsi, ok := e.Object.(*dpuservicev1.NodeServiceInterfaces); ok {
-				r.tracker.handleDeletion(nsi)
+			if nsi, ok := e.Object.(*dpuservicev1.NodeServiceInterfaces); ok && r.tracker.handleDeletion(nsi) {
+				return
 			}
 			batchEventHandler.Delete(ctx, e, q)
 		},

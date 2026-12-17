@@ -57,7 +57,7 @@ func TestNSITracker(t *testing.T) {
 		var tr nsiTracker
 		a := slice("a", 1)
 		tr.update(&a)
-		tr.handleDeletion(&a)
+		g.Expect(tr.handleDeletion(&a)).To(BeFalse(), "a slice deleted by others was not expected")
 		g.Expect(tr.shouldSync(&a)).To(BeTrue())
 		g.Expect(tr.staleSlices("node-1", nil)).To(BeFalse())
 		g.Expect(tr.generationsByNode).To(BeEmpty(), "the node is dropped with its last slice")
@@ -85,6 +85,16 @@ func TestNSITracker(t *testing.T) {
 		tr.update(&b)
 		tr.handleDeletion(&a)
 		g.Expect(tr.shouldSync(&b)).To(BeFalse())
+	})
+
+	t.Run("an expected deletion drops the slice without a sync", func(t *testing.T) {
+		g := NewWithT(t)
+		var tr nsiTracker
+		a := slice("a", 1)
+		tr.expectDeletion(&a)
+		g.Expect(tr.handleDeletion(&a)).To(BeTrue())
+		g.Expect(tr.generationsByNode).To(BeEmpty(), "a deleted node would never sync to drop it")
+		g.Expect(tr.handleDeletion(&a)).To(BeFalse(), "a slice no longer tracked")
 	})
 
 	t.Run("nothing written is never stale", func(t *testing.T) {

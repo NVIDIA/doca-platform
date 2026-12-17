@@ -19,6 +19,7 @@ package utils
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	dpuservicev1 "github.com/nvidia/doca-platform/api/dpuservice/v1alpha1"
 
@@ -96,10 +97,8 @@ func HasMatchingNonTerminatingNSIEntry(ctx context.Context, c client.Client, si 
 		return false, fmt.Errorf("list NSI shards for node %s: %w", *si.Spec.Node, err)
 	}
 
-	for _, nsi := range nsiList.Items {
-		if nsi.Spec.Type != dpuservicev1.NSITypeSFC {
-			continue
-		}
+	// Every copy counts, also one in a slice being deleted: the SI must not tear down ports an entry still uses.
+	for _, nsi := range nsisOfTypes(nsiList.Items, dpuservicev1.NSITypeSFC) {
 		for _, entry := range nsi.Spec.Interfaces {
 			if entry.Terminating {
 				continue
@@ -154,26 +153,16 @@ func ListInterfacesForNode(
 		return nil, fmt.Errorf("list NSI shards for node %s: %w", nodeName, err)
 	}
 
-	allowedTypes := make(map[string]bool, len(nsiTypes))
-	for _, t := range nsiTypes {
-		allowedTypes[t] = true
-	}
-
-	for _, nsi := range nsiList.Items {
-		if len(allowedTypes) > 0 && !allowedTypes[nsi.Spec.Type] {
+	// An entry can be in two slices for a short time, so each entry is listed once, from the copy that is kept.
+	for _, entry := range UniqueNSIEntries(nsisOfTypes(nsiList.Items, nsiTypes...)) {
+		if entry.Terminating {
 			continue
 		}
-		for i := range nsi.Spec.Interfaces {
-			entry := &nsi.Spec.Interfaces[i]
-			if entry.Terminating {
-				continue
-			}
-			entryNS, _ := entry.GetNamespacedName()
-			if entryNS != namespace {
-				continue
-			}
-			add(entryToServiceInterface(entry, nodeName, namespace))
+		entryNS, _ := entry.GetNamespacedName()
+		if entryNS != namespace {
+			continue
 		}
+		add(entryToServiceInterface(&entry, nodeName, namespace))
 	}
 
 	interfaces := make([]*dpuservicev1.ServiceInterface, 0, len(order))
@@ -201,32 +190,23 @@ func resolveFromNSI(
 		return nil, fmt.Errorf("list NSI shards for node %s: %w", nodeName, err)
 	}
 
-	allowedTypes := make(map[string]bool, len(nsiTypes))
-	for _, t := range nsiTypes {
-		allowedTypes[t] = true
-	}
-
+	// An entry can be in two slices for a short time, so each entry is matched once.
 	var matching []dpuservicev1.InterfaceEntry
-	for _, nsi := range nsiList.Items {
-		if len(allowedTypes) > 0 && !allowedTypes[nsi.Spec.Type] {
+	for _, entry := range UniqueNSIEntries(nsisOfTypes(nsiList.Items, nsiTypes...)) {
+		// Skip entries marked for removal. A terminating entry lingers in
+		// spec.Interfaces until ResourceReleased=True, and its interface data
+		// may already be stale, so consumers must not resolve it.
+		if entry.Terminating {
 			continue
 		}
-		for _, entry := range nsi.Spec.Interfaces {
-			// Skip entries marked for removal. A terminating entry lingers in
-			// spec.Interfaces until ResourceReleased=True, and its interface data
-			// may already be stale, so consumers must not resolve it.
-			if entry.Terminating {
-				continue
-			}
-			entryNS, _ := entry.GetNamespacedName()
-			if entryNS != namespace {
-				continue
-			}
-			if !sel.Matches(labels.Set(entry.Labels)) {
-				continue
-			}
-			matching = append(matching, entry)
+		entryNS, _ := entry.GetNamespacedName()
+		if entryNS != namespace {
+			continue
 		}
+		if !sel.Matches(labels.Set(entry.Labels)) {
+			continue
+		}
+		matching = append(matching, entry)
 	}
 
 	switch len(matching) {
@@ -295,4 +275,19 @@ func entryToServiceInterface(entry *dpuservicev1.InterfaceEntry, nodeName, names
 			Patch:         entry.Patch,
 		},
 	}
+}
+
+// nsisOfTypes returns the NodeServiceInterfaces of nsis with one of nsiTypes, all of them without nsiTypes. nsis is
+// not changed.
+func nsisOfTypes(nsis []dpuservicev1.NodeServiceInterfaces, nsiTypes ...string) []dpuservicev1.NodeServiceInterfaces {
+	if len(nsiTypes) == 0 {
+		return nsis
+	}
+	var matching []dpuservicev1.NodeServiceInterfaces
+	for _, nsi := range nsis {
+		if slices.Contains(nsiTypes, nsi.Spec.Type) {
+			matching = append(matching, nsi)
+		}
+	}
+	return matching
 }
