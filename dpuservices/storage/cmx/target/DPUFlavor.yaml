@@ -38,13 +38,7 @@ spec:
     - PF_TOTAL_SF=2
     - PF_SF_BAR_SIZE=10
     - BAR_PAGE_ALIGNMENT=2
-    - NUM_PF_MSIX_VALID=0
-    - PF_NUM_PF_MSIX_VALID=1
-    - PF_NUM_PF_MSIX=228
     - INTERNAL_CPU_MODEL=1
-    - SRIOV_EN=1
-    - NUM_OF_VFS=46
-    - LAG_RESOURCE_ALLOCATION=1
     - LINK_TYPE_P1=ETH
     - LINK_TYPE_P2=ETH
   # Needs DPF v30.0.0 or later: older versions prune this field and size the SFs
