@@ -250,7 +250,7 @@ func (r *VolumeAttachmentReconciler) handleAttachment(ctx context.Context, volum
 	switch *volumeMode {
 	case corev1.PersistentVolumeBlock:
 		if isKVBlockType(storageParameters) {
-			nsID, pciAddr, uuid, funcVUID, err = r.exposeMemosDeviceOnSNAP(snapProvResp.GetProviderName(), volumeAttachment, storageParameters)
+			nsID, pciAddr, uuid, funcVUID, pciController, err = r.exposeMemosDeviceOnSNAP(snapProvResp.GetProviderName(), volumeAttachment, storageParameters)
 		} else {
 			nsID, pciAddr, uuid, funcVUID, pciController, err = r.exposeBlockDeviceOnSNAP(snapProvResp.GetProviderName(), volumeAttachment, storageParameters)
 		}
@@ -807,10 +807,10 @@ func (r *VolumeAttachmentReconciler) exposeBlockDeviceOnSNAP(snapProvider string
 	return client.ExposeBlockDevice(volumeAttachment.Status.DPU, volumeAttachment.Spec, storageParameters)
 }
 
-func (r *VolumeAttachmentReconciler) exposeMemosDeviceOnSNAP(snapProvider string, volumeAttachment *snapstoragev1.VolumeAttachment, storageParameters map[string]string) (int, string, string, string, error) {
+func (r *VolumeAttachmentReconciler) exposeMemosDeviceOnSNAP(snapProvider string, volumeAttachment *snapstoragev1.VolumeAttachment, storageParameters map[string]string) (int, string, string, string, int32, error) {
 	client, err := r.createSNAPClient(snapProvider)
 	if err != nil {
-		return 0, "", "", "", err
+		return 0, "", "", "", 0, err
 	}
 	defer func() {
 		if err := client.Close(); err != nil {
@@ -869,8 +869,8 @@ func (r *VolumeAttachmentReconciler) backfillFuncVUID(ctx context.Context, plugi
 		return fmt.Errorf("SNAP provider name is empty")
 	}
 
-	funcVUID, err := r.getFuncVUIDFromSNAP(snapProvResp.GetProviderName(), device.DeviceName, pciAddr, *volumeMode,
-		volume.Spec.StorageParameters)
+	funcVUID, err := r.getFuncVUIDFromSNAP(snapProvResp.GetProviderName(), device.DeviceName, pciAddr,
+		ptr.Deref(device.PCIController, 0), *volumeMode, volume.Spec.StorageParameters)
 	if err != nil {
 		return err
 	}
@@ -889,7 +889,7 @@ func (r *VolumeAttachmentReconciler) backfillFuncVUID(ctx context.Context, plugi
 
 // getFuncVUIDFromSNAP queries SNAP for the emulated function VUID deviceName is
 // exposed through at pciAddr.
-func (r *VolumeAttachmentReconciler) getFuncVUIDFromSNAP(snapProvider, deviceName, pciAddr string,
+func (r *VolumeAttachmentReconciler) getFuncVUIDFromSNAP(snapProvider, deviceName, pciAddr string, pciController int32,
 	volumeMode corev1.PersistentVolumeMode, storageParameters map[string]string) (string, error) {
 	client, err := r.createSNAPClient(snapProvider)
 	if err != nil {
@@ -904,7 +904,7 @@ func (r *VolumeAttachmentReconciler) getFuncVUIDFromSNAP(snapProvider, deviceNam
 	switch volumeMode {
 	case corev1.PersistentVolumeBlock:
 		if isKVBlockType(storageParameters) {
-			return client.GetMemosFuncVUID(pciAddr)
+			return client.GetMemosFuncVUID(pciAddr, pciController)
 		}
 		return client.GetBlockFuncVUID(deviceName, pciAddr)
 	case corev1.PersistentVolumeFilesystem:
@@ -937,6 +937,7 @@ func (r *VolumeAttachmentReconciler) detachFromSNAP(snapProvider string, volumeA
 				primary.FuncVUID,
 				int(primary.BdevAttrs.NVMeNsID),
 				primary.PCIDeviceAddress,
+				ptr.Deref(primary.PCIController, 0),
 				volumeAttachment.Spec.FunctionTypeConfig.HotplugFunction,
 				primary.DeviceName)
 		}
@@ -969,8 +970,8 @@ func isKVBlockType(storageParameters map[string]string) bool {
 }
 
 // validatePCIControllers rejects a malformed pciControllers value, and any value
-// on a volume that is not exposed as an NVMe block device, the only emulation
-// that supports choosing PCI controllers.
+// on a volume that is not exposed as an NVMe block or NVMe KV (CMX) device, the
+// only emulations that support choosing PCI controllers.
 func validatePCIControllers(pciControllers []int32, volumeMode *corev1.PersistentVolumeMode, storageParameters map[string]string) error {
 	pciController, err := snapstoragev1.ParsePCIControllers(pciControllers)
 	if err != nil {
@@ -979,8 +980,11 @@ func validatePCIControllers(pciControllers []int32, volumeMode *corev1.Persisten
 	if pciController == 0 {
 		return nil
 	}
-	if volumeMode == nil || *volumeMode != corev1.PersistentVolumeBlock || blockType(storageParameters) != snapstoragev1.BlockTypeNVMe {
-		return fmt.Errorf("pciControllers %v is only supported for NVMe block volumes", pciControllers)
+	if volumeMode == nil || *volumeMode != corev1.PersistentVolumeBlock {
+		return fmt.Errorf("pciControllers %v is only supported for NVMe block and KV volumes", pciControllers)
+	}
+	if bt := blockType(storageParameters); bt != snapstoragev1.BlockTypeNVMe && bt != snapstoragev1.BlockTypeKV {
+		return fmt.Errorf("pciControllers %v is only supported for NVMe block and KV volumes", pciControllers)
 	}
 	return nil
 }
@@ -988,7 +992,7 @@ func validatePCIControllers(pciControllers []int32, volumeMode *corev1.Persisten
 // withVolumeFields sets on device the function type, hotplug flag and publish
 // parameters the volume is attached with, and its block or filesystem
 // attributes. A device without a PCI controller gets 0, since only the NVMe
-// block path reads the link of its function from SNAP.
+// block and KV paths read the link of their function from SNAP.
 func withVolumeFields(device snapstoragev1.PCIDevice, spec snapstoragev1.VolumeAttachmentSpec,
 	bdevAttrs snapstoragev1.BdevAttrs, fsdevAttrs snapstoragev1.FSdevAttrs) snapstoragev1.PCIDevice {
 	if device.PCIController == nil {

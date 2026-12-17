@@ -5297,7 +5297,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `pciController` _integer_ | PCIController is the host PCI controller (link) the function is on, or 0<br />when the link is not known: a function other than an NVMe block function,<br />whose link is not read, or one recorded by an older node driver |  | Maximum: 2 <br />Minimum: 0 <br />Required: \{\} <br /> |
+| `pciController` _integer_ | PCIController is the host PCI controller (link) the function is on, or 0<br />when the link is not known: a function other than an NVMe block or KV<br />function, whose link is not read, or one recorded by an older node driver |  | Maximum: 2 <br />Minimum: 0 <br />Required: \{\} <br /> |
 | `funcType` _[FunctionType](#functiontype)_ | FuncType is the type of the emulated function |  | Enum: [pf vf] <br />Required: \{\} <br /> |
 | `hotplugFunc` _boolean_ | HotplugFunc indicates the emulated function was hotplugged |  | Required: \{\} <br /> |
 | `pciDeviceAddress` _string_ | PCI device address in the following format: (bus:device.function) |  | Optional: \{\} <br /> |

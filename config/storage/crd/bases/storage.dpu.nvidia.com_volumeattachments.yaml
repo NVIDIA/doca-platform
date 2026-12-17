@@ -248,8 +248,8 @@ spec:
                         pciController:
                           description: |-
                             PCIController is the host PCI controller (link) the function is on, or 0
-                            when the link is not known: a function other than an NVMe block function,
-                            whose link is not read, or one recorded by an older node driver
+                            when the link is not known: a function other than an NVMe block or KV
+                            function, whose link is not read, or one recorded by an older node driver
                           format: int32
                           maximum: 2
                           minimum: 0

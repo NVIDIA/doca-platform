@@ -17,6 +17,7 @@ limitations under the License.
 package rpcclient
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -39,13 +40,14 @@ type Client interface {
 	// ExposeMemosDevice exposes a CMX key/value volume as an NVMe KV namespace on
 	// the SNAP controller
 	ExposeMemosDevice(dpuStatus snapstoragev1.VolumeAttachmentStatusDPU, spec snapstoragev1.VolumeAttachmentSpec,
-		parameters map[string]string) (int, string, string, string, error)
+		parameters map[string]string) (int, string, string, string, int32, error)
 	// DestroyBlockDevice destroys a block device on the SNAP controller.
 	DestroyBlockDevice(deviceName string, nsid int, pciAddr string, funcVUID string, hotplug bool) error
 	// DestroyMemosDevice destroys the NVMe front end of a CMX key/value volume on
 	// the SNAP controller. deviceName is the MEMOS volume, whose name is also the
-	// handle of the dedicated subsystem holding the volume's namespace.
-	DestroyMemosDevice(funcVUID string, nsid int, pciAddr string, hotplug bool, deviceName string) error
+	// handle of the dedicated subsystem holding the volume's namespace, and
+	// pciController the recorded PCI controller (link), or 0.
+	DestroyMemosDevice(funcVUID string, nsid int, pciAddr string, pciController int32, hotplug bool, deviceName string) error
 	// DestroyFSDevice destroys a filesystem device on the SNAP controller
 	DestroyFSDevice(deviceName string, pciAddr string) error
 	// GetBlockFuncVUID returns the emulated NVMe function VUID deviceName is
@@ -53,7 +55,7 @@ type Client interface {
 	GetBlockFuncVUID(deviceName string, pciAddr string) (string, error)
 	// GetMemosFuncVUID returns the emulated NVMe function VUID exposed at pciAddr
 	// on the SNAP5 MEMOS path (doca_nvme_get_emulation_functions).
-	GetMemosFuncVUID(pciAddr string) (string, error)
+	GetMemosFuncVUID(pciAddr string, pciController int32) (string, error)
 	// GetFSFuncVUID returns the emulated VirtioFS function VUID exposed at pciAddr
 	GetFSFuncVUID(pciAddr string) (string, error)
 	// Close closes the underlying RPC connection
@@ -481,7 +483,7 @@ func (c *client) GetBlockFuncVUID(deviceName string, pciAddr string) (string, er
 // That is the same vuid field of doca_nvme_get_emulation_functions (static PF
 // or hotplug). A hotplug BDF that has not yet landed on the emulation list is
 // resolved from pci_switch_show_info.
-func (c *client) GetMemosFuncVUID(pciAddr string) (string, error) {
+func (c *client) GetMemosFuncVUID(pciAddr string, pciController int32) (string, error) {
 	if pciAddr == "" {
 		return "", fmt.Errorf("PCI address is empty")
 	}
@@ -490,7 +492,11 @@ func (c *client) GetMemosFuncVUID(pciAddr string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if function, found := DocaNvmeFindFunctionByBDF(functions, pciAddr); found {
+	function, found, err := DocaNvmeFindFunctionByBDF(functions, pciAddr, pciController)
+	if err != nil {
+		return "", err
+	}
+	if found {
 		return function.VUID, nil
 	}
 
@@ -498,7 +504,11 @@ func (c *client) GetMemosFuncVUID(pciAddr string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if vuid, _, found := findPCISwitchPortByBDF(switches, pciAddr); found {
+	vuid, _, found, err := findPCISwitchPortByBDF(switches, pciAddr, pciController)
+	if err != nil {
+		return "", err
+	}
+	if found {
 		return vuid, nil
 	}
 
@@ -723,19 +733,13 @@ const (
 	ParamMemosSubsystemNQN = "memos_subsystem_nqn"
 	ParamMemosNumQueues    = "memos_num_queues"
 	ParamMemosPCISwitch    = "memos_pci_switch"
-	// ParamMemosNvmeManagers and ParamMemosNvmeNetworkDevs configure the NVMe
-	// module, which has to be configured before the first subsystem is created.
-	ParamMemosNvmeManagers    = "memos_nvme_managers"
-	ParamMemosNvmeNetworkDevs = "memos_nvme_network_devs"
 )
 
 // memosConfig is the resolved NVMe front-end configuration for one attachment.
 type memosConfig struct {
-	subsystemNQN    string
-	numQueues       int
-	pciSwitch       string
-	nvmeManagers    string
-	nvmeNetworkDevs string
+	subsystemNQN string
+	numQueues    int
+	pciSwitch    string
 }
 
 // parseMemosConfig resolves the NVMe front-end configuration from the storage
@@ -746,10 +750,8 @@ func parseMemosConfig(parameters map[string]string) (memosConfig, error) {
 	}
 
 	cfg := memosConfig{
-		subsystemNQN:    parameters[ParamMemosSubsystemNQN],
-		pciSwitch:       parameters[ParamMemosPCISwitch],
-		nvmeManagers:    parameters[ParamMemosNvmeManagers],
-		nvmeNetworkDevs: parameters[ParamMemosNvmeNetworkDevs],
+		subsystemNQN: parameters[ParamMemosSubsystemNQN],
+		pciSwitch:    parameters[ParamMemosPCISwitch],
 	}
 
 	if value := parameters[ParamMemosNumQueues]; value != "" {
@@ -821,10 +823,15 @@ func memosVolumeSubsystem(baseNQN, volumeName string) (name, nqn string) {
 // checks the live state first, so a retried attachment converges instead of
 // creating duplicates.
 //
-// It returns the namespace ID, the PCI address, the host-visible NGUID and the
-// VUID of the emulated function, matching ExposeBlockDevice.
+// The function is placed on the host PCI controller (link) spec.PCIControllers
+// requests, or on the link SNAP picks when it requests none.
+//
+// It returns the namespace ID, the PCI address, the host-visible NGUID, the
+// VUID of the emulated function and the host PCI controller (link) the function
+// is on, counting from 1 (0 when SNAP does not report it), matching
+// ExposeBlockDevice.
 func (c *client) ExposeMemosDevice(dpuStatus snapstoragev1.VolumeAttachmentStatusDPU,
-	spec snapstoragev1.VolumeAttachmentSpec, parameters map[string]string) (int, string, string, string, error) {
+	spec snapstoragev1.VolumeAttachmentSpec, parameters map[string]string) (int, string, string, string, int32, error) {
 	// volumeName is the MEMOS volume the plugin created, which the KV namespace
 	// takes as its backend.
 	recorded := dpuStatus.PrimaryPCIDevice()
@@ -838,30 +845,48 @@ func (c *client) ExposeMemosDevice(dpuStatus snapstoragev1.VolumeAttachmentStatu
 	// hotplug switch port, neither of which selects a VF. Reject vf rather than
 	// silently exposing a PF and diverging from the requested function type.
 	if spec.FunctionTypeConfig.FunctionType == snapstoragev1.FunctionTypeVF {
-		return 0, "", hostNGUID, funcVUID, fmt.Errorf("function type %q is not supported for MEMOS/CMX attachments", snapstoragev1.FunctionTypeVF)
+		return 0, "", hostNGUID, funcVUID, 0, fmt.Errorf("function type %q is not supported for MEMOS/CMX attachments", snapstoragev1.FunctionTypeVF)
+	}
+
+	pciController, err := snapstoragev1.ParsePCIControllers(spec.PCIControllers)
+	if err != nil {
+		return 0, "", hostNGUID, funcVUID, 0, err
 	}
 
 	cfg, err := parseMemosConfig(parameters)
 	if err != nil {
-		return 0, "", hostNGUID, funcVUID, err
+		return 0, "", hostNGUID, funcVUID, 0, err
 	}
 
 	if volumeName == "" {
-		return 0, "", hostNGUID, funcVUID, fmt.Errorf("no device name on the attachment: the plugin has not created the MEMOS volume yet")
+		return 0, "", hostNGUID, funcVUID, 0, fmt.Errorf("no device name on the attachment: the plugin has not created the MEMOS volume yet")
+	}
+
+	// Checked before any SNAP object is created, so an attachment asking for a
+	// link the DPU does not have leaves no subsystem or namespace behind.
+	var managers []DocaNvmeManager
+	if pciController > 0 {
+		managers, err = DocaNvmeGetSupportedManagers(c.memosRPC())
+		if err != nil {
+			return 0, "", hostNGUID, funcVUID, 0, err
+		}
+		if err := DocaNvmeCheckPCIController(managers, pciController); err != nil {
+			return 0, "", hostNGUID, funcVUID, 0, err
+		}
 	}
 
 	subsystems, err := DocaNvmeGetSubsystems(c.memosRPC())
 	if err != nil {
-		return 0, "", hostNGUID, funcVUID, err
+		return 0, "", hostNGUID, funcVUID, 0, err
 	}
 
-	if err := c.ensureNvmeConfig(cfg, subsystems); err != nil {
-		return 0, "", hostNGUID, funcVUID, err
+	if err := c.ensureNvmeConfig(managers); err != nil {
+		return 0, "", hostNGUID, funcVUID, 0, err
 	}
 
 	namespaces, err := DocaNvmeGetNamespaces(c.memosRPC())
 	if err != nil {
-		return 0, "", hostNGUID, funcVUID, err
+		return 0, "", hostNGUID, funcVUID, 0, err
 	}
 
 	subsystemName, subsystemNQN := memosVolumeSubsystem(cfg.subsystemNQN, volumeName)
@@ -881,7 +906,7 @@ func (c *client) ExposeMemosDevice(dpuStatus snapstoragev1.VolumeAttachmentStatu
 			NQN:           subsystemNQN,
 		}, subsystems)
 		if err != nil {
-			return 0, "", hostNGUID, funcVUID, err
+			return 0, "", hostNGUID, funcVUID, 0, err
 		}
 
 		nsid = int(recorded.BdevAttrs.NVMeNsID)
@@ -901,14 +926,14 @@ func (c *client) ExposeMemosDevice(dpuStatus snapstoragev1.VolumeAttachmentStatu
 			NGUID:         hostNGUID,
 		})
 		if err != nil {
-			return 0, "", hostNGUID, funcVUID, err
+			return 0, "", hostNGUID, funcVUID, 0, err
 		}
 		klog.Infof("Created NVMe KV namespace: name=%s, NSID=%d, NGUID=%s, backend=%s", nsName, nsid, hostNGUID, volumeName)
 	}
 
 	controllers, err := DocaNvmeGetControllers(c.memosRPC())
 	if err != nil {
-		return nsid, "", hostNGUID, funcVUID, err
+		return nsid, "", hostNGUID, funcVUID, 0, err
 	}
 
 	// The controller name is derived from the volume, so an existing controller
@@ -925,14 +950,17 @@ func (c *client) ExposeMemosDevice(dpuStatus snapstoragev1.VolumeAttachmentStatu
 	// exists on the DPU and is neither created nor powered.
 	hotplug := spec.FunctionTypeConfig.HotplugFunction
 
+	// A reused function, whether persisted or found through the controller name,
+	// has to be on the requested link: the volume never moves to another link.
 	var pciBDF string
+	var functionPCIController int32
 	if hotplug {
-		funcVUID, _, err = c.ensureMemosSwitchPort(cfg, funcVUID)
+		funcVUID, _, functionPCIController, err = c.ensureMemosSwitchPort(cfg, funcVUID, pciController)
 	} else {
-		funcVUID, pciBDF, err = c.resolveMemosStaticFunction(funcVUID)
+		funcVUID, pciBDF, functionPCIController, err = c.resolveMemosStaticFunction(funcVUID, pciController)
 	}
 	if err != nil {
-		return nsid, "", hostNGUID, funcVUID, err
+		return nsid, "", hostNGUID, funcVUID, 0, err
 	}
 
 	// A function carries at most one controller, so the port decides whether a
@@ -945,7 +973,7 @@ func (c *client) ExposeMemosDevice(dpuStatus snapstoragev1.VolumeAttachmentStatu
 		subsystemName = ctrl.SubsystemName
 		ctrlName = ctrl.CtrlName
 		if err := c.ensureMemosNamespaceAttached(subsystemName, ctrlName, nsName); err != nil {
-			return nsid, "", hostNGUID, funcVUID, err
+			return nsid, "", hostNGUID, funcVUID, 0, err
 		}
 	} else {
 		ctrlName = memosControllerName(volumeName)
@@ -958,65 +986,81 @@ func (c *client) ExposeMemosDevice(dpuStatus snapstoragev1.VolumeAttachmentStatu
 			NSList:        []string{nsName},
 		})
 		if err != nil {
-			return nsid, "", hostNGUID, funcVUID, err
+			return nsid, "", hostNGUID, funcVUID, 0, err
 		}
 	}
 
 	if hotplug {
-		pciBDF, err = c.hotplugMemosController(ctrlName, funcVUID)
+		var portPCIController int32
+		pciBDF, portPCIController, err = c.hotplugMemosController(ctrlName, funcVUID)
 		if err != nil {
-			return nsid, "", hostNGUID, funcVUID, err
+			return nsid, "", hostNGUID, funcVUID, 0, err
+		}
+		if portPCIController > 0 {
+			functionPCIController = portPCIController
 		}
 	}
 
-	klog.Infof("Final CMX Device State -> subsystem=%s, NSID=%d, PCI BDF=%s, Function UUID (vuid)=%s, volume=%s",
-		subsystemName, nsid, pciBDF, funcVUID, volumeName)
+	klog.Infof("Final CMX Device State -> subsystem=%s, NSID=%d, PCI BDF=%s, Function UUID (vuid)=%s, PCI controller=%d, volume=%s",
+		subsystemName, nsid, pciBDF, funcVUID, functionPCIController, volumeName)
 
-	return nsid, pciBDF, hostNGUID, funcVUID, nil
+	return nsid, pciBDF, hostNGUID, funcVUID, functionPCIController, nil
 }
 
-// ensureNvmeConfig selects the emulation managers and network devices the NVMe
-// module uses.
+// ensureNvmeConfig makes sure the NVMe module is configured before the first
+// subsystem is created, since every subsystem depends on it.
 //
-// Every subsystem depends on this configuration, so it has to be set before the
-// first one is created; an existing subsystem means it is already set.
-func (c *client) ensureNvmeConfig(cfg memosConfig, subsystems []DocaNvmeSubsystem) error {
-	if len(subsystems) > 0 {
-		klog.Infof("NVMe subsystems already exist, leaving the existing configuration in place")
+// The configuration belongs to the SNAP service, not to a volume: run with
+// --init, the service applies its default at startup, and it keeps a
+// configuration after the last subsystem is destroyed. A configured module is
+// left as it is. Only a service started without --init is configured here,
+// with every supported manager and the service's default network devices.
+// managers is the supported manager listing when the caller already has it, or
+// nil.
+func (c *client) ensureNvmeConfig(managers []DocaNvmeManager) error {
+	config, err := DocaNvmeGetConfig(c.memosRPC())
+	if err != nil {
+		return err
+	}
+	if config.Configured() {
+		klog.V(4).Infof("NVMe module already configured, leaving the configuration in place: managers=%v, network devices=%v",
+			config.InUse.Managers, config.InUse.NetworkDevices)
 		return nil
 	}
 
-	managerList := cfg.nvmeManagers
-	if managerList == "" {
-		managers, err := DocaNvmeGetSupportedManagers(c.memosRPC())
+	if managers == nil {
+		managers, err = DocaNvmeGetSupportedManagers(c.memosRPC())
 		if err != nil {
 			return err
 		}
-		if len(managers) == 0 {
-			return fmt.Errorf("no NVMe emulation managers reported by the SNAP service")
-		}
-		managerList = strings.Join(DocaNvmeManagerNames(managers), ",")
-		klog.Infof("No NVMe manager list configured, using every supported manager: %s", managerList)
 	}
+	if len(managers) == 0 {
+		return fmt.Errorf("no NVMe emulation managers reported by the SNAP service")
+	}
+	managerList := strings.Join(DocaNvmeManagerNames(managers), ",")
+	klog.Infof("NVMe module not configured, configuring it with every supported manager: %s", managerList)
 
-	// The network list defaults to the devices the MEMOS data path uses, since
-	// that is where the CMX traffic goes.
-	return DocaNvmeSetConfig(c.memosRPC(), managerList, cfg.nvmeNetworkDevs)
+	return DocaNvmeSetConfig(c.memosRPC(), managerList, "")
 }
 
 // ensureMemosSwitchPort returns the hotplug PCI switch port the controller binds
-// to, creating one when this attachment does not have a live port yet.
-func (c *client) ensureMemosSwitchPort(cfg memosConfig, funcVUID string) (string, string, error) {
+// to, its switch and its host PCI controller (link), creating the port on
+// pciController when this attachment does not have a live port yet. An
+// existing port on another link than a requested one is an error.
+func (c *client) ensureMemosSwitchPort(cfg memosConfig, funcVUID string, pciController int32) (string, string, int32, error) {
 	switches, err := PCISwitchShowInfo(c.memosRPC())
 	if err != nil {
-		return funcVUID, "", err
+		return funcVUID, "", 0, err
 	}
 
 	// A persisted VUID with a live port means the port already exists; creating
 	// another would leak a PCIe function on every retry.
 	if funcVUID != "" {
-		if _, owningSwitch, found := FindPCISwitchPort(switches, funcVUID); found {
-			return funcVUID, owningSwitch, nil
+		if port, owningSwitch, found := FindPCISwitchPort(switches, funcVUID); found {
+			if err := DocaNvmeCheckFunctionPCIController(funcVUID, port.PCIControllerNum, pciController); err != nil {
+				return funcVUID, owningSwitch, port.PCIControllerNum, err
+			}
+			return funcVUID, owningSwitch, port.PCIControllerNum, nil
 		}
 		klog.Infof("Persisted VUID %s has no PCI switch port, creating a new one", funcVUID)
 	}
@@ -1025,83 +1069,98 @@ func (c *client) ensureMemosSwitchPort(cfg memosConfig, funcVUID string) (string
 	if switchName == "" {
 		switchName, err = PCISwitchForType(switches, PCIPortTypeNVMe)
 		if err != nil {
-			return funcVUID, "", err
+			return funcVUID, "", 0, err
 		}
 	}
 
-	funcVUID, err = PCISwitchPortCreate(c.memosRPC(), switchName, PCIPortTypeNVMe)
+	funcVUID, err = PCISwitchPortCreate(c.memosRPC(), switchName, PCIPortTypeNVMe, pciController)
 	if err != nil {
-		return "", switchName, err
+		return "", switchName, 0, err
 	}
 
-	return funcVUID, switchName, nil
+	// A port created without a requested link is on the one SNAP picked, which
+	// the hotplug reads back.
+	return funcVUID, switchName, pciController, nil
 }
 
 // resolveMemosStaticFunction claims the static emulation function the controller
-// is exposed through and returns its VUID and PCI address. A static function is
-// always present on the DPU, so it is claimed rather than created.
-func (c *client) resolveMemosStaticFunction(funcVUID string) (string, string, error) {
+// is exposed through and returns its VUID, PCI address and host PCI controller
+// (link). A static function is always present on the DPU, so it is claimed
+// rather than created, on pciController when one is requested.
+func (c *client) resolveMemosStaticFunction(funcVUID string, pciController int32) (string, string, int32, error) {
 	functions, err := DocaNvmeGetEmulationFunctions(c.memosRPC())
 	if err != nil {
-		return funcVUID, "", err
+		return funcVUID, "", 0, err
 	}
 
 	if funcVUID != "" {
 		function, found := DocaNvmeFindFunctionByVUID(functions, funcVUID)
 		if !found {
-			return funcVUID, "", fmt.Errorf("no NVMe emulation function with VUID %s", funcVUID)
+			return funcVUID, "", 0, fmt.Errorf("no NVMe emulation function with VUID %s", funcVUID)
 		}
-		return function.VUID, function.BDF, nil
+		if err := DocaNvmeCheckFunctionPCIController(function.VUID, function.PCIControllerNum, pciController); err != nil {
+			return function.VUID, function.BDF, function.PCIControllerNum, err
+		}
+		return function.VUID, function.BDF, function.PCIControllerNum, nil
 	}
 
-	function, found := DocaNvmeFindFreeStaticFunction(functions)
+	function, found := DocaNvmeFindFreeStaticFunction(functions, pciController)
 	if !found {
-		return "", "", fmt.Errorf("no free static NVMe emulation function available")
+		if pciController > 0 {
+			return "", "", 0, fmt.Errorf("no free static NVMe emulation function available on PCI controller %d", pciController)
+		}
+		return "", "", 0, fmt.Errorf("no free static NVMe emulation function available")
 	}
 
-	klog.Infof("Claiming static NVMe emulation function %s at %s", function.VUID, function.BDF)
+	klog.Infof("Claiming static NVMe emulation function %s at %s on PCI controller %d",
+		function.VUID, function.BDF, function.PCIControllerNum)
 
-	return function.VUID, function.BDF, nil
+	return function.VUID, function.BDF, function.PCIControllerNum, nil
 }
 
 // hotplugMemosController publishes a hotplug-bound controller to the host and
-// returns the PCI address the function is assigned once it is visible. A
+// returns the PCI address the function is assigned once it is visible, and the
+// host PCI controller (link) of its port (0 when SNAP does not report it). A
 // controller on a static function must not take this path: the service rejects
 // it, because that function is always present.
-func (c *client) hotplugMemosController(ctrlName, vuid string) (string, error) {
+func (c *client) hotplugMemosController(ctrlName, vuid string) (string, int32, error) {
 	switches, err := PCISwitchShowInfo(c.memosRPC())
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 
 	port, _, _ := FindPCISwitchPort(switches, vuid)
 	if port.Power != PCIPortStatePowerOn {
 		if err := DocaNvmeControllerHotplug(c.memosRPC(), ctrlName); err != nil {
-			return "", err
+			return "", port.PCIControllerNum, err
 		}
 
 		refreshed, err := PCISwitchShowInfo(c.memosRPC())
 		if err != nil {
-			return "", err
+			return "", port.PCIControllerNum, err
 		}
 		port, _, _ = FindPCISwitchPort(refreshed, vuid)
 	}
 
 	if port.BDF != "" {
-		return port.BDF, nil
+		return port.BDF, port.PCIControllerNum, nil
 	}
 
 	// The BDF is also reported on the emulation function once the PCI function is
 	// stable, which covers a listing that has not yet filled the switch port.
 	functions, err := DocaNvmeGetEmulationFunctions(c.memosRPC())
 	if err != nil {
-		return "", err
+		return "", port.PCIControllerNum, err
 	}
 	if function, found := DocaNvmeFindFunctionByVUID(functions, vuid); found && function.BDF != "" {
-		return function.BDF, nil
+		pciController := port.PCIControllerNum
+		if pciController == 0 {
+			pciController = function.PCIControllerNum
+		}
+		return function.BDF, pciController, nil
 	}
 
-	return "", fmt.Errorf("no PCI address reported for hotplugged controller %s", ctrlName)
+	return "", port.PCIControllerNum, fmt.Errorf("no PCI address reported for hotplugged controller %s", ctrlName)
 }
 
 // ensureMemosNamespaceAttached attaches the namespace to an existing controller
@@ -1132,25 +1191,52 @@ func newHostNGUID() string {
 // the namespace that references it. Teardown runs front to back - controller
 // hotunplug, controller, namespace, subsystem, then the port - and each step
 // resolves its target from live state and is skipped when the object is already
-// gone, so a retried detachment converges.
-func (c *client) DestroyMemosDevice(funcVUID string, nsid int, pciAddr string, hotplug bool, deviceName string) error {
+// gone, so a retried detachment converges. pciController is the link recorded on
+// the attachment, or 0 when none was recorded.
+func (c *client) DestroyMemosDevice(funcVUID string, nsid int, pciAddr string, pciController int32, hotplug bool,
+	deviceName string) error {
 	controllers, err := DocaNvmeGetControllers(c.memosRPC())
 	if err != nil {
 		return err
 	}
 
+	// The controller name is derived from the volume, so without a recorded
+	// funcVUID the controller identifies this attachment's function. The BDF is
+	// the last resort: after a hotunplug it may belong to another volume.
+	ownCtrlName := memosControllerName(deviceName)
+	if funcVUID == "" {
+		if ctrl, exists := DocaNvmeFindControllerByName(controllers, ownCtrlName); exists {
+			funcVUID = ctrl.VUID
+		}
+	}
+	byBDF := funcVUID == ""
+
 	// The emulated function is what ties the SNAP resources to this attachment,
 	// and it is either a hotplug switch port or a static function.
-	vuid, switchName, err := c.resolveMemosFunction(funcVUID, pciAddr, hotplug)
+	// Without a funcVUID this attachment's controller is already gone, so an
+	// ambiguous BDF cannot hide anything of ours that is still serving the host.
+	// Leaving the function alone may leak a legacy hotplug port, but picking one
+	// could destroy another volume's port, and failing would block the detach.
+	vuid, switchName, err := c.resolveMemosFunction(funcVUID, pciAddr, pciController, hotplug)
+	ambiguousBDF := byBDF && errors.Is(err, ErrPCIAddressAmbiguous)
+	if ambiguousBDF {
+		klog.Errorf("Leaving the NVMe emulation function at PCI address %s in place: %v", pciAddr, err)
+		vuid, switchName, err = "", "", nil
+	}
 	if err != nil {
 		return err
 	}
-	if vuid == "" {
+	if vuid == "" && !ambiguousBDF {
 		klog.Errorf("No NVMe emulation function found for funcVUID %q / PCI address %q", funcVUID, pciAddr)
 	}
 
 	var subsystemName string
 	ctrl, hasCtrl := DocaNvmeFindControllerByVUID(controllers, vuid)
+	if byBDF && hasCtrl && ctrl.CtrlName != ownCtrlName {
+		klog.Errorf("NVMe controller %s on function %s at PCI address %s is not %s, leaving the function in place",
+			ctrl.CtrlName, vuid, pciAddr, ownCtrlName)
+		ctrl, hasCtrl, vuid, switchName = DocaNvmeController{}, false, "", ""
+	}
 	if hasCtrl {
 		subsystemName = ctrl.SubsystemName
 	} else if vuid != "" {
@@ -1216,9 +1302,9 @@ func (c *client) DestroyMemosDevice(funcVUID string, nsid int, pciAddr string, h
 // VUID is the only identity that survives a teardown retried after the
 // hotunplug. The BDF is used only when no funcVUID was ever recorded (legacy
 // attachments), reproducing the previous behavior.
-func (c *client) resolveMemosFunction(funcVUID, pciAddr string, hotplug bool) (string, string, error) {
+func (c *client) resolveMemosFunction(funcVUID, pciAddr string, pciController int32, hotplug bool) (string, string, error) {
 	if funcVUID == "" {
-		return c.resolveMemosFunctionByBDF(pciAddr, hotplug)
+		return c.resolveMemosFunctionByBDF(pciAddr, pciController, hotplug)
 	}
 
 	// A static function has no switch port; the VUID alone drives teardown.
@@ -1240,9 +1326,10 @@ func (c *client) resolveMemosFunction(funcVUID, pciAddr string, hotplug bool) (s
 	return funcVUID, "", nil
 }
 
-// resolveMemosFunctionByBDF returns the VUID of the emulated function at pciAddr,
-// and the switch owning it when it is a hotplug port.
-func (c *client) resolveMemosFunctionByBDF(pciAddr string, hotplug bool) (string, string, error) {
+// resolveMemosFunctionByBDF returns the VUID of the emulated function at pciAddr
+// on pciController (any link when 0), and the switch owning it when it is a
+// hotplug port.
+func (c *client) resolveMemosFunctionByBDF(pciAddr string, pciController int32, hotplug bool) (string, string, error) {
 	if pciAddr == "" {
 		return "", "", nil
 	}
@@ -1252,19 +1339,16 @@ func (c *client) resolveMemosFunctionByBDF(pciAddr string, hotplug bool) (string
 		if err != nil {
 			return "", "", err
 		}
-		vuid, switchName, _ := findPCISwitchPortByBDF(switches, pciAddr)
-		return vuid, switchName, nil
+		vuid, switchName, _, err := findPCISwitchPortByBDF(switches, pciAddr, pciController)
+		return vuid, switchName, err
 	}
 
 	functions, err := DocaNvmeGetEmulationFunctions(c.memosRPC())
 	if err != nil {
 		return "", "", err
 	}
-	if function, found := DocaNvmeFindFunctionByBDF(functions, pciAddr); found {
-		return function.VUID, "", nil
-	}
-
-	return "", "", nil
+	function, _, err := DocaNvmeFindFunctionByBDF(functions, pciAddr, pciController)
+	return function.VUID, "", err
 }
 
 // destroyIdleNvmeSubsystem removes the subsystem once it holds no namespaces or
@@ -1309,21 +1393,34 @@ func (c *client) destroyIdleNvmeSubsystem(subsystemName string) error {
 }
 
 // findPCISwitchPortByBDF locates the port exposed at pciAddr and reports its VUID
-// and switch.
-func findPCISwitchPortByBDF(switches []PCISwitch, pciAddr string) (string, string, bool) {
+// and switch. A non-zero pciController selects the port on that link; without
+// one, a BDF listed on more than one link is an error.
+func findPCISwitchPortByBDF(switches []PCISwitch, pciAddr string, pciController int32) (string, string, bool, error) {
 	if pciAddr == "" {
-		return "", "", false
+		return "", "", false, nil
 	}
 
+	var vuid, switchName string
+	matches := 0
 	for _, sw := range switches {
 		for _, port := range sw.Ports {
-			if port.BDF == pciAddr {
-				return port.VUID, sw.Name, true
+			if port.BDF == pciAddr && (pciController == 0 || port.PCIControllerNum == pciController) {
+				vuid, switchName = port.VUID, sw.Name
+				matches++
 			}
 		}
 	}
 
-	return "", "", false
+	switch matches {
+	case 0:
+		return "", "", false, nil
+	case 1:
+		return vuid, switchName, true, nil
+	default:
+		return "", "", false, fmt.Errorf(
+			"%w: PCI switch port at PCI address %s is listed %d times and the PCI controller is unknown",
+			ErrPCIAddressAmbiguous, pciAddr, matches)
+	}
 }
 
 // Close closes the underlying RPC connection

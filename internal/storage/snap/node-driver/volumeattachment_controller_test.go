@@ -391,6 +391,26 @@ var _ = Describe("VolumeAttachment Controller", func() {
 				GetBlockFuncVUID(gomock.Any(), testPCIAddr).
 				Return("test-function-vuid", nil).
 				AnyTimes()
+
+			mockSNAPClient.EXPECT().
+				ExposeMemosDevice(gomock.Any(), gomock.Any(), gomock.Any()).
+				DoAndReturn(func(_ snapstoragev1.VolumeAttachmentStatusDPU, spec snapstoragev1.VolumeAttachmentSpec,
+					_ map[string]string) (int, string, string, string, int32, error) {
+					mockMu.Lock()
+					defer mockMu.Unlock()
+					exposedSpec = spec
+					pciController, _ := snapstoragev1.ParsePCIControllers(spec.PCIControllers)
+					if pciController == 0 {
+						pciController = testSNAPPickedPCIController
+					}
+					return 1, testPCIAddr, "test-uuid", "test-function-vuid", pciController, nil
+				}).
+				AnyTimes()
+
+			mockSNAPClient.EXPECT().
+				DestroyMemosDevice(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+				Return(nil).
+				AnyTimes()
 		} else {
 			mockSNAPClient.EXPECT().
 				ExposeFSDevice(gomock.Any(), gomock.Any(), gomock.Any()).
@@ -630,10 +650,10 @@ var _ = Describe("VolumeAttachment Controller", func() {
 				AnyTimes()
 			mockSNAPClient.EXPECT().
 				ExposeMemosDevice(gomock.Any(), gomock.Any(), gomock.Any()).
-				Return(1, testPCIAddr, "test-uuid", "test-function-vuid", nil).
+				Return(1, testPCIAddr, "test-uuid", "test-function-vuid", int32(0), nil).
 				AnyTimes()
 			mockSNAPClient.EXPECT().
-				GetMemosFuncVUID(testPCIAddr).
+				GetMemosFuncVUID(testPCIAddr, gomock.Any()).
 				Return("test-function-vuid", nil).
 				AnyTimes()
 			mockSNAPClient.EXPECT().
@@ -881,7 +901,7 @@ var _ = Describe("VolumeAttachment Controller", func() {
 				Return(&pb.GetDeviceResponse{VolumeMode: string(corev1.PersistentVolumeBlock)}, nil).
 				AnyTimes()
 			mockSNAPClient.EXPECT().
-				GetMemosFuncVUID(testPCIAddr).
+				GetMemosFuncVUID(testPCIAddr, gomock.Any()).
 				Return("test-function-vuid", nil).
 				AnyTimes()
 			mockSNAPClient.EXPECT().
@@ -1095,8 +1115,8 @@ var _ = Describe("VolumeAttachment Controller", func() {
 			}, testTimeout, testInterval).Should(Succeed())
 		})
 
-		It("should reject pciControllers for a MEMOS (blocktype kv) volume", func() {
-			By("Setting up mock expectations without a MEMOS expose")
+		It("should attach a MEMOS (blocktype kv) volume on the requested PCI controller", func() {
+			By("Setting up mock expectations")
 			setupMockExpectations(corev1.PersistentVolumeBlock)
 
 			By("Creating Volume with volumeMode Block and blocktype kv")
@@ -1113,30 +1133,35 @@ var _ = Describe("VolumeAttachment Controller", func() {
 			createVolumeAttachment(volumeAttachment)
 			cleanupObjects = append(cleanupObjects, volumeAttachment)
 
-			By("Verifying the attachment reports the error and nothing is exposed")
+			By("Verifying the volume is exposed on PCI controller 1")
 			Eventually(func(g Gomega) {
 				g.Expect(k8sClient.Get(testCtx, client.ObjectKeyFromObject(volumeAttachment), volumeAttachment)).To(Succeed())
-				g.Expect(volumeAttachment.Status.Message).To(ContainSubstring("only supported for NVMe block volumes"))
+				g.Expect(volumeAttachment.Status.DPU.Attached).To(BeTrue())
+				g.Expect(volumeAttachment.Status.DPU.PCIDevices).To(HaveLen(1))
+				g.Expect(volumeAttachment.Status.DPU.PCIDevices[0].PCIController).To(Equal(ptr.To[int32](1)))
+				g.Expect(volumeAttachment.Status.Message).To(BeEmpty())
 			}, testTimeout, testInterval).Should(Succeed())
-			Consistently(func(g Gomega) {
-				g.Expect(k8sClient.Get(testCtx, client.ObjectKeyFromObject(volumeAttachment), volumeAttachment)).To(Succeed())
-				g.Expect(volumeAttachment.Status.DPU.Attached).To(BeFalse())
-				g.Expect(volumeAttachment.Status.DPU.PCIDevices).To(BeEmpty())
-			}, testConsistentlyTimeout, testInterval).Should(Succeed())
+			Expect(lastExposedSpec().PCIControllers).To(Equal([]int32{1}))
 		})
 
-		It("should accept pciControllers only for an NVMe block volume", func() {
+		It("should accept pciControllers only for NVMe block and KV volumes", func() {
 			block := corev1.PersistentVolumeBlock
+			filesystem := corev1.PersistentVolumeFilesystem
 			Expect(validatePCIControllers([]int32{1}, &block, nil)).To(Succeed())
 			Expect(validatePCIControllers([]int32{2}, &block, map[string]string{
 				snapstoragev1.ParamBlockType: snapstoragev1.BlockTypeNVMe,
 			})).To(Succeed())
+			Expect(validatePCIControllers([]int32{2}, &block, map[string]string{
+				snapstoragev1.ParamBlockType: snapstoragev1.BlockTypeKV,
+			})).To(Succeed())
 			Expect(validatePCIControllers([]int32{1}, &block, map[string]string{
 				snapstoragev1.ParamBlockType: snapstoragev1.BlockTypeVirtio,
-			})).To(MatchError(ContainSubstring("only supported for NVMe block volumes")))
+			})).To(MatchError(ContainSubstring("only supported for NVMe block and KV volumes")))
 			Expect(validatePCIControllers([]int32{1}, &block, map[string]string{
 				snapstoragev1.ParamBlockTypeCSIKey: snapstoragev1.BlockTypeVirtio,
-			})).To(MatchError(ContainSubstring("only supported for NVMe block volumes")))
+			})).To(MatchError(ContainSubstring("only supported for NVMe block and KV volumes")))
+			Expect(validatePCIControllers([]int32{1}, &filesystem, nil)).
+				To(MatchError(ContainSubstring("only supported for NVMe block and KV volumes")))
 			Expect(validatePCIControllers(nil, &block, map[string]string{
 				snapstoragev1.ParamBlockType: snapstoragev1.BlockTypeVirtio,
 			})).To(Succeed())

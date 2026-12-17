@@ -94,8 +94,8 @@ type VolumeAttachmentStatusDPU struct {
 // +kubebuilder:validation:XValidation:rule="!has(self.bdevAttrs) || !has(self.fsdevAttrs)",message="bdevAttrs and fsdevAttrs are mutually exclusive"
 type PCIDevice struct {
 	// PCIController is the host PCI controller (link) the function is on, or 0
-	// when the link is not known: a function other than an NVMe block function,
-	// whose link is not read, or one recorded by an older node driver
+	// when the link is not known: a function other than an NVMe block or KV
+	// function, whose link is not read, or one recorded by an older node driver
 	// +required
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Maximum=2

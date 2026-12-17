@@ -18,6 +18,7 @@ package rpcclient
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -40,6 +41,12 @@ type MockMemosClient struct {
 	nvmeControllers []DocaNvmeController
 	// attachments maps a controller name to the namespaces attached to it.
 	attachments map[string][]string
+
+	// nvmeConfigManagers are the managers the NVMe module is configured with,
+	// empty while it is not configured, and nvmeConfigNetworkDevs its network
+	// devices.
+	nvmeConfigManagers    []string
+	nvmeConfigNetworkDevs []string
 
 	// failMethod makes that one method return an error.
 	failMethod string
@@ -133,12 +140,18 @@ func (m *MockMemosClient) payloadFor(method string, params map[string]interface{
 		return map[string]interface{}{"switches": m.switches}, nil
 	case "pci_switch_port_create":
 		vuid := fmt.Sprintf("MT2333X00000HP01%05d", m.countOf("pci_switch_port_create"))
+		// SNAP places a port without a requested link on the first one.
+		pciController, requested := params["pci_controller_num"].(int32)
+		if !requested {
+			pciController = 1
+		}
 		for i := range m.switches {
 			if m.switches[i].Name == params["switch"].(string) {
 				m.switches[i].Ports = append(m.switches[i].Ports, PCISwitchPort{
-					VUID:  vuid,
-					Type:  params["type"].(string),
-					Power: PCIPortStatePowerOff,
+					VUID:             vuid,
+					Type:             params["type"].(string),
+					Power:            PCIPortStatePowerOff,
+					PCIControllerNum: pciController,
 				})
 			}
 		}
@@ -162,7 +175,23 @@ func (m *MockMemosClient) payloadFor(method string, params map[string]interface{
 		return m.nvmeManagers, nil
 	case "doca_nvme_get_emulation_functions":
 		return map[string]interface{}{"nvme_functions": m.nvmeFunctions}, nil
+	case "doca_nvme_get_config":
+		return map[string]interface{}{
+			"requested": map[string]interface{}{},
+			"in_use": map[string]interface{}{
+				"managers":        m.nvmeConfigManagers,
+				"network_devices": m.nvmeConfigNetworkDevs,
+			},
+		}, nil
 	case "doca_nvme_set_config":
+		if len(m.nvmeSubsystems) > 0 {
+			return nil, fmt.Errorf("the NVMe configuration cannot be replaced while NVMe subsystems exist")
+		}
+		m.nvmeConfigManagers = strings.Split(params["managers_dev_list"].(string), ",")
+		m.nvmeConfigNetworkDevs = nil
+		if network, ok := params["network_dev_list"].(string); ok {
+			m.nvmeConfigNetworkDevs = strings.Split(network, ",")
+		}
 		return nil, nil
 	case "doca_nvme_get_subsystems":
 		return m.subsystemsWithControllers(), nil
@@ -428,16 +457,71 @@ func TestDocaNvmeFindFreeStaticFunction(t *testing.T) {
 	functions := []DocaNvmeEmulationFunction{
 		{VUID: "hotplug0", Kind: FunctionKindHotplug, BDF: "26:00.2"},
 		{VUID: "static0", Kind: FunctionKindStatic, BDF: "25:00.2", Controller: "NvmeCtrl0"},
-		{VUID: "static1", Kind: FunctionKindStatic, BDF: "25:00.3"},
+		{VUID: "static1", Kind: FunctionKindStatic, BDF: "25:00.3", PCIControllerNum: 1},
+		{VUID: "static2", Kind: FunctionKindStatic, BDF: "25:00.3", PCIControllerNum: 2},
 	}
 
-	function, found := DocaNvmeFindFreeStaticFunction(functions)
+	function, found := DocaNvmeFindFreeStaticFunction(functions, 0)
 	if !found || function.VUID != "static1" {
 		t.Errorf("got (%+v, %v), want static1", function, found)
 	}
 
-	if _, found := DocaNvmeFindFreeStaticFunction(functions[:2]); found {
+	if _, found := DocaNvmeFindFreeStaticFunction(functions[:2], 0); found {
 		t.Errorf("no function should be claimable when every static one is in use")
+	}
+
+	function, found = DocaNvmeFindFreeStaticFunction(functions, 2)
+	if !found || function.VUID != "static2" {
+		t.Errorf("got (%+v, %v), want static2 on PCI controller 2", function, found)
+	}
+	if _, found := DocaNvmeFindFreeStaticFunction(functions[:3], 3); found {
+		t.Errorf("no function should be claimable on a PCI controller without one")
+	}
+}
+
+func TestDocaNvmeCheckPCIController(t *testing.T) {
+	socketDirect := []DocaNvmeManager{{ManagerName: "mlx5_bond_0", PCIControllerNums: []int32{2, 1}}}
+	preSocketDirect := []DocaNvmeManager{{ManagerName: "mlx5_0"}}
+
+	for _, tt := range []struct {
+		name          string
+		managers      []DocaNvmeManager
+		pciController int32
+		wantErr       string
+	}{
+		{name: "no link requested", managers: preSocketDirect, pciController: 0},
+		{name: "link 1", managers: socketDirect, pciController: 1},
+		{name: "link 2", managers: socketDirect, pciController: 2},
+		{name: "missing link", managers: socketDirect, pciController: 3, wantErr: "only on PCI controllers [1 2]"},
+		{name: "manager without links", managers: preSocketDirect, pciController: 1, wantErr: "reports no PCI controllers"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			err := DocaNvmeCheckPCIController(tt.managers, tt.pciController)
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("error = %v, want one containing %q", err, tt.wantErr)
+			}
+			if !errors.Is(err, ErrPCILinkMismatch) {
+				t.Errorf("error %v should wrap ErrPCILinkMismatch", err)
+			}
+		})
+	}
+}
+
+func TestDocaNvmeCheckFunctionPCIController(t *testing.T) {
+	if err := DocaNvmeCheckFunctionPCIController("vuid0", 2, 0); err != nil {
+		t.Errorf("no requested link should accept any link: %v", err)
+	}
+	if err := DocaNvmeCheckFunctionPCIController("vuid0", 2, 2); err != nil {
+		t.Errorf("the requested link should match: %v", err)
+	}
+	if err := DocaNvmeCheckFunctionPCIController("vuid0", 1, 2); !errors.Is(err, ErrPCILinkMismatch) {
+		t.Errorf("a function on another link should fail with ErrPCILinkMismatch, got %v", err)
 	}
 }
 
@@ -463,16 +547,49 @@ func TestDocaNvmeFindFunctionByBDF(t *testing.T) {
 		VFs:  []DocaNvmeEmulationFunction{{VUID: "vf0", BDF: "25:00.4"}},
 	}}
 
-	function, found := DocaNvmeFindFunctionByBDF(functions, "5E:00.2")
-	if !found || function.VUID != "MT2547601P6QNVMES0D0F2" {
-		t.Errorf("got (%+v, %v), want the static PF", function, found)
+	function, found, err := DocaNvmeFindFunctionByBDF(functions, "5E:00.2", 0)
+	if err != nil || !found || function.VUID != "MT2547601P6QNVMES0D0F2" {
+		t.Errorf("got (%+v, %v, %v), want the static PF", function, found, err)
 	}
-	function, found = DocaNvmeFindFunctionByBDF(functions, "25:00.4")
-	if !found || function.VUID != "vf0" {
-		t.Errorf("got (%+v, %v), want the nested VF", function, found)
+	function, found, err = DocaNvmeFindFunctionByBDF(functions, "25:00.4", 0)
+	if err != nil || !found || function.VUID != "vf0" {
+		t.Errorf("got (%+v, %v, %v), want the nested VF", function, found, err)
 	}
-	if _, found := DocaNvmeFindFunctionByBDF(functions, "5F:00.0"); found {
-		t.Errorf("an unknown BDF should not match a function")
+	if _, found, err := DocaNvmeFindFunctionByBDF(functions, "5F:00.0", 0); err != nil || found {
+		t.Errorf("an unknown BDF should not match a function, got (%v, %v)", found, err)
+	}
+}
+
+func TestDocaNvmeFindFunctionByBDFOnPCIController(t *testing.T) {
+	// Each host PCI controller has its own PCI hierarchy, so the same BDF is
+	// listed once per link and the link picks the function.
+	functions := []DocaNvmeEmulationFunction{
+		{
+			VUID:             "link1",
+			Kind:             FunctionKindHotplug,
+			BDF:              "01:00.0",
+			PCIControllerNum: 1,
+		},
+		{
+			VUID:             "link2",
+			Kind:             FunctionKindHotplug,
+			BDF:              "01:00.0",
+			PCIControllerNum: 2,
+		},
+	}
+
+	function, found, err := DocaNvmeFindFunctionByBDF(functions, "01:00.0", 2)
+	if err != nil || !found || function.VUID != "link2" {
+		t.Errorf("got (%+v, %v, %v), want the function on PCI controller 2", function, found, err)
+	}
+	function, found, err = DocaNvmeFindFunctionByBDF(functions, "01:00.0", 1)
+	if err != nil || !found || function.VUID != "link1" {
+		t.Errorf("got (%+v, %v, %v), want the function on PCI controller 1", function, found, err)
+	}
+
+	// Without a link, either function could be another volume's.
+	if function, found, err := DocaNvmeFindFunctionByBDF(functions, "01:00.0", 0); err == nil || found {
+		t.Errorf("got (%+v, %v, %v), want an error for a BDF listed on both links", function, found, err)
 	}
 }
 
@@ -671,7 +788,7 @@ func TestPCISwitchPortCreateRequiresAVUIDInTheResponse(t *testing.T) {
 	// an error rather than an empty success.
 	client := &MockMemosClient{failMethod: "pci_switch_port_create"}
 
-	if _, err := PCISwitchPortCreate(NewMemosJSONRPCClient(client), "mlx5_0", PCIPortTypeNVMe); err == nil {
+	if _, err := PCISwitchPortCreate(NewMemosJSONRPCClient(client), "mlx5_0", PCIPortTypeNVMe, 0); err == nil {
 		t.Fatalf("expected the injected failure to surface")
 	}
 }
@@ -839,7 +956,7 @@ func TestDecodeCapturedResponses(t *testing.T) {
 		if len(response.NvmeFunctions) != 2 {
 			t.Fatalf("got %d functions, want 2", len(response.NvmeFunctions))
 		}
-		function, found := DocaNvmeFindFreeStaticFunction(response.NvmeFunctions)
+		function, found := DocaNvmeFindFreeStaticFunction(response.NvmeFunctions, 0)
 		if !found || function.BDF != "25:00.3" {
 			t.Errorf("free static function = (%+v, %v), want the one at 25:00.3", function, found)
 		}
@@ -931,4 +1048,64 @@ func TestDecodeCapturedResponses(t *testing.T) {
 			t.Errorf("manager names = %v, want [mlx5_0 mlx5_1]", names)
 		}
 	})
+}
+
+// TestDecodeSocketDirectLinks checks that a Socket Direct manager lists both
+// host links, and that every function and switch port reports its link.
+func TestDecodeSocketDirectLinks(t *testing.T) {
+	var legacyManagers []DocaNvmeManager
+	if err := json.Unmarshal([]byte(`[{"manager_name":"mlx5_0","in_use":true}]`), &legacyManagers); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if legacyManagers[0].PCIControllerNums != nil {
+		t.Errorf("a manager listing without pci_controller_nums should decode to nil, got %v", legacyManagers[0].PCIControllerNums)
+	}
+
+	const managersPayload = `[{"manager_name":"mlx5_bond_0","in_use":true,"pci_controller_nums":[1,2]}]`
+	var managers []DocaNvmeManager
+	if err := json.Unmarshal([]byte(managersPayload), &managers); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !slices.Equal(managers[0].PCIControllerNums, []int32{1, 2}) {
+		t.Errorf("pci_controller_nums = %v, want [1 2]", managers[0].PCIControllerNums)
+	}
+
+	const functionsPayload = `{"nvme_functions":[
+	  {"vuid":"MT2306XZ00HKNVMES0D0F3","kind":"static","bdf":"01:00.0","pci_controller_num":2}
+	]}`
+	var response docaNvmeEmulationFunctionsResponse
+	if err := json.Unmarshal([]byte(functionsPayload), &response); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got := response.NvmeFunctions[0].PCIControllerNum; got != 2 {
+		t.Errorf("function pci_controller_num = %d, want 2", got)
+	}
+
+	const switchesPayload = `{"switches":[{"name":"mlx5_bond_0","types":["nvme"],"max_ports":4,
+	  "ports":[{"vuid":"MT2306XZ00HKHP0100001","type":"nvme","power":"power_on","pci_controller_num":2}]}]}`
+	var switches pciSwitchShowInfoResponse
+	if err := json.Unmarshal([]byte(switchesPayload), &switches); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got := switches.Switches[0].Ports[0].PCIControllerNum; got != 2 {
+		t.Errorf("port pci_controller_num = %d, want 2", got)
+	}
+}
+
+func TestPCISwitchPortCreateSendsTheRequestedPCIController(t *testing.T) {
+	client := &MockMemosClient{switches: []PCISwitch{{Name: "mlx5_bond_0", Types: []string{PCIPortTypeNVMe}, MaxPorts: 4}}}
+
+	if _, err := PCISwitchPortCreate(NewMemosJSONRPCClient(client), "mlx5_bond_0", PCIPortTypeNVMe, 0); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if _, sent := client.params[0]["pci_controller_num"]; sent {
+		t.Errorf("pci_controller_num must not be sent without a requested link: %v", client.params[0])
+	}
+
+	if _, err := PCISwitchPortCreate(NewMemosJSONRPCClient(client), "mlx5_bond_0", PCIPortTypeNVMe, 2); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got := client.params[1]["pci_controller_num"]; got != int32(2) {
+		t.Errorf("pci_controller_num = %v, want 2", got)
+	}
 }

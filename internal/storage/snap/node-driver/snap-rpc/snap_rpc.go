@@ -64,6 +64,10 @@ var errSubsystemNQNRequired = errors.New("subsystem NQN is required")
 // so retrying the attachment cannot succeed.
 var ErrPCILinkMismatch = errors.New("PCI controller mismatch")
 
+// ErrPCIAddressAmbiguous reports that a PCI address is listed on more than one
+// PCI link and no link is known to pick between them.
+var ErrPCIAddressAmbiguous = errors.New("PCI address listed on more than one PCI link")
+
 // SubsystemNQNForDevice returns the NQN of the subsystem that holds deviceName's
 // namespace.
 //

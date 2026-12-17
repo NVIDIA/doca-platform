@@ -387,7 +387,8 @@ dpu:
           - "SYS_NICE"
     # arguments passed to the service in the APP_ARGS environment variable. The chart appends
     # "-s /var/lib/nvidia/storage/snap/providers/<providerName>/snap.sock", the RPC socket of the provider,
-    # so appArgs must not set -s.
-    appArgs: "-m 0xff"
+    # so appArgs must not set -s. --init makes the service apply the default configuration of its modules at
+    # startup and keep a configuration set by RPC across restarts; it needs a service version that supports it.
+    appArgs: "-m 0xff --init"
     # additional environment variables for the service container
     env: {}

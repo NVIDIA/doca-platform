@@ -1590,7 +1590,6 @@ func TestDestroyFSDevice(t *testing.T) {
 func testMemosParameters() map[string]string {
 	return map[string]string{
 		ParamMemosSubsystemNQN: "nqn.2026-01.io.spdk:cmx0",
-		ParamMemosNvmeManagers: "mlx5_0",
 	}
 }
 
@@ -1602,6 +1601,7 @@ func testMemosHotplugMock() *MockMemosClient {
 			Types:    []string{PCIPortTypeNVMe},
 			MaxPorts: 31,
 		}},
+		nvmeManagers: []DocaNvmeManager{{ManagerName: "mlx5_0"}},
 	}
 }
 
@@ -1609,7 +1609,8 @@ func testMemosHotplugMock() *MockMemosClient {
 // and no hotplug slots, which is how a DPU without hotplug firmware presents.
 func testMemosStaticMock() *MockMemosClient {
 	return &MockMemosClient{
-		switches: []PCISwitch{{Name: "mlx5_0", Types: []string{PCIPortTypeNVMe}}},
+		switches:     []PCISwitch{{Name: "mlx5_0", Types: []string{PCIPortTypeNVMe}}},
+		nvmeManagers: []DocaNvmeManager{{ManagerName: "mlx5_0"}},
 		nvmeFunctions: []DocaNvmeEmulationFunction{{
 			VUID:   "MT2333XZ0NVMES1D0F0",
 			Kind:   FunctionKindStatic,
@@ -1635,7 +1636,7 @@ func TestExposeMemosDevice(t *testing.T) {
 	mock := testMemosHotplugMock()
 	c := &client{rpcClient: mock}
 
-	nsid, pciBDF, nguid, funcVUID, err := c.ExposeMemosDevice(
+	nsid, pciBDF, nguid, funcVUID, _, err := c.ExposeMemosDevice(
 		testMemosDPUStatus(), testMemosHotplugSpec(), testMemosParameters())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -1728,7 +1729,7 @@ func TestExposeMemosDeviceClaimsAStaticFunction(t *testing.T) {
 
 	// A static function already exists on the DPU, so it is claimed rather than
 	// created, and it has no power to switch on.
-	_, pciBDF, _, funcVUID, err := c.ExposeMemosDevice(
+	_, pciBDF, _, funcVUID, _, err := c.ExposeMemosDevice(
 		testMemosDPUStatus(), snapstoragev1.VolumeAttachmentSpec{}, testMemosParameters())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -1752,7 +1753,7 @@ func TestExposeMemosDeviceIsIdempotent(t *testing.T) {
 	mock := testMemosHotplugMock()
 	c := &client{rpcClient: mock}
 
-	nsid, pciBDF, nguid, funcVUID, err := c.ExposeMemosDevice(
+	nsid, pciBDF, nguid, funcVUID, _, err := c.ExposeMemosDevice(
 		testMemosDPUStatus(), testMemosHotplugSpec(), testMemosParameters())
 	if err != nil {
 		t.Fatalf("unexpected error on the first call: %v", err)
@@ -1764,7 +1765,7 @@ func TestExposeMemosDeviceIsIdempotent(t *testing.T) {
 	status.PCIDevices[0].FuncVUID = funcVUID
 	status.PCIDevices[0].BdevAttrs = snapstoragev1.BdevAttrs{NVMeNsID: int64(nsid), NVMeUUID: nguid}
 
-	nsid2, pciBDF2, nguid2, funcVUID2, err := c.ExposeMemosDevice(
+	nsid2, pciBDF2, nguid2, funcVUID2, _, err := c.ExposeMemosDevice(
 		status, testMemosHotplugSpec(), testMemosParameters())
 	if err != nil {
 		t.Fatalf("unexpected error on the second call: %v", err)
@@ -1789,9 +1790,68 @@ func TestExposeMemosDeviceIsIdempotent(t *testing.T) {
 		}
 	}
 
-	// An existing subsystem means the module is already configured.
+	// The module stays configured, so the retry does not configure it again.
 	if count := mock.countOf("doca_nvme_set_config"); count != 1 {
 		t.Errorf("doca_nvme_set_config called %d times, want 1", count)
+	}
+}
+
+// TestExposeMemosDeviceKeepsAnExistingNvmeConfig covers a module that is
+// configured but has no subsystem: the service ran with --init, or the last
+// subsystem was destroyed on detach. The configuration belongs to the service,
+// so it is left in place.
+func TestExposeMemosDeviceKeepsAnExistingNvmeConfig(t *testing.T) {
+	mock := testMemosHotplugMock()
+	mock.nvmeConfigManagers = []string{"mlx5_1"}
+	c := &client{rpcClient: mock}
+
+	if _, _, _, _, _, err := c.ExposeMemosDevice(
+		testMemosDPUStatus(), testMemosHotplugSpec(), testMemosParameters()); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	for _, method := range []string{"doca_nvme_get_supported_managers", "doca_nvme_set_config"} {
+		if count := mock.countOf(method); count != 0 {
+			t.Errorf("%s called %d times on a configured module, want 0", method, count)
+		}
+	}
+	assertCallOrder(t, mock.methodsCalled(), []string{
+		"doca_nvme_get_config",
+		"doca_nvme_subsystem_create",
+		"doca_nvme_ns_create",
+		"doca_nvme_controller_create",
+	})
+}
+
+// TestExposeMemosDeviceReattachesAfterTheLastDetach covers attach, detach of
+// the last volume (which destroys the subsystem) and attach again on the same
+// service: the second attach finds the module configured and goes on.
+func TestExposeMemosDeviceReattachesAfterTheLastDetach(t *testing.T) {
+	mock := testMemosHotplugMock()
+	c := &client{rpcClient: mock}
+
+	nsid, pciBDF, _, funcVUID, _, err := c.ExposeMemosDevice(
+		testMemosDPUStatus(), testMemosHotplugSpec(), testMemosParameters())
+	if err != nil {
+		t.Fatalf("unexpected error on the first attach: %v", err)
+	}
+
+	if err := c.DestroyMemosDevice(funcVUID, nsid, pciBDF, 0, true, "memos_vol_1"); err != nil {
+		t.Fatalf("unexpected error on detach: %v", err)
+	}
+	if len(mock.nvmeSubsystems) != 0 {
+		t.Fatalf("detach left subsystems %v, want none", mock.nvmeSubsystems)
+	}
+
+	if _, _, _, _, _, err := c.ExposeMemosDevice(
+		testMemosDPUStatus(), testMemosHotplugSpec(), testMemosParameters()); err != nil {
+		t.Fatalf("unexpected error on the second attach: %v", err)
+	}
+	if count := mock.countOf("doca_nvme_set_config"); count != 1 {
+		t.Errorf("doca_nvme_set_config called %d times, want 1", count)
+	}
+	if count := mock.countOf("doca_nvme_subsystem_create"); count != 2 {
+		t.Errorf("doca_nvme_subsystem_create called %d times, want 2", count)
 	}
 }
 
@@ -1823,6 +1883,8 @@ func TestExposeMemosDeviceReusesExistingNamespaceSubsystem(t *testing.T) {
 			BDF:    testMemosPCIBDF,
 			EmuMgr: "mlx5_0",
 		}},
+		// A subsystem exists, so the module was configured before it.
+		nvmeConfigManagers: []string{"mlx5_0"},
 	}
 	c := &client{rpcClient: mock}
 
@@ -1830,10 +1892,9 @@ func TestExposeMemosDeviceReusesExistingNamespaceSubsystem(t *testing.T) {
 	// namespace was created in.
 	params := map[string]string{
 		ParamMemosSubsystemNQN: "nqn.2026-01.io.spdk:cmx-new",
-		ParamMemosNvmeManagers: "mlx5_0",
 	}
 
-	nsid, pciBDF, _, funcVUID, err := c.ExposeMemosDevice(
+	nsid, pciBDF, _, funcVUID, _, err := c.ExposeMemosDevice(
 		testMemosDPUStatus(), snapstoragev1.VolumeAttachmentSpec{}, params)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -1877,7 +1938,7 @@ func TestExposeMemosDeviceAttachesNamespaceToExistingController(t *testing.T) {
 	mock := testMemosHotplugMock()
 	c := &client{rpcClient: mock}
 
-	_, _, _, funcVUID, err := c.ExposeMemosDevice(
+	_, _, _, funcVUID, _, err := c.ExposeMemosDevice(
 		testMemosDPUStatus(), testMemosHotplugSpec(), testMemosParameters())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -1887,7 +1948,7 @@ func TestExposeMemosDeviceAttachesNamespaceToExistingController(t *testing.T) {
 
 	status := testMemosDPUStatus()
 	status.PCIDevices[0].FuncVUID = funcVUID
-	if _, _, _, _, err := c.ExposeMemosDevice(status, testMemosHotplugSpec(), testMemosParameters()); err != nil {
+	if _, _, _, _, _, err := c.ExposeMemosDevice(status, testMemosHotplugSpec(), testMemosParameters()); err != nil {
 		t.Fatalf("unexpected error on retry: %v", err)
 	}
 
@@ -1901,7 +1962,7 @@ func TestExposeMemosDeviceAttachesNamespaceToExistingController(t *testing.T) {
 
 	// Once attached, a further retry leaves the attachment alone.
 	mock.calls, mock.params = nil, nil
-	if _, _, _, _, err := c.ExposeMemosDevice(status, testMemosHotplugSpec(), testMemosParameters()); err != nil {
+	if _, _, _, _, _, err := c.ExposeMemosDevice(status, testMemosHotplugSpec(), testMemosParameters()); err != nil {
 		t.Fatalf("unexpected error on the second retry: %v", err)
 	}
 	if mock.countOf("doca_nvme_controller_attach_ns") != 0 {
@@ -1919,13 +1980,13 @@ func TestExposeMemosDeviceRecoversControllerWithoutFuncVUID(t *testing.T) {
 		mock := testMemosHotplugMock()
 		c := &client{rpcClient: mock}
 
-		_, pciBDF, _, funcVUID, err := c.ExposeMemosDevice(
+		_, pciBDF, _, funcVUID, _, err := c.ExposeMemosDevice(
 			testMemosDPUStatus(), testMemosHotplugSpec(), testMemosParameters())
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
 
-		_, pciBDF2, _, funcVUID2, err := c.ExposeMemosDevice(
+		_, pciBDF2, _, funcVUID2, _, err := c.ExposeMemosDevice(
 			testMemosDPUStatus(), testMemosHotplugSpec(), testMemosParameters())
 		if err != nil {
 			t.Fatalf("unexpected error on retry: %v", err)
@@ -1950,7 +2011,7 @@ func TestExposeMemosDeviceRecoversControllerWithoutFuncVUID(t *testing.T) {
 		})
 		c := &client{rpcClient: mock}
 
-		_, pciBDF, _, funcVUID, err := c.ExposeMemosDevice(
+		_, pciBDF, _, funcVUID, _, err := c.ExposeMemosDevice(
 			testMemosDPUStatus(), snapstoragev1.VolumeAttachmentSpec{}, testMemosParameters())
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
@@ -1959,7 +2020,7 @@ func TestExposeMemosDeviceRecoversControllerWithoutFuncVUID(t *testing.T) {
 		// no longer free.
 		mock.nvmeFunctions[0].Controller = "nvme_ctrl_memos_vol_1"
 
-		_, pciBDF2, _, funcVUID2, err := c.ExposeMemosDevice(
+		_, pciBDF2, _, funcVUID2, _, err := c.ExposeMemosDevice(
 			testMemosDPUStatus(), snapstoragev1.VolumeAttachmentSpec{}, testMemosParameters())
 		if err != nil {
 			t.Fatalf("unexpected error on retry: %v", err)
@@ -1977,12 +2038,8 @@ func TestExposeMemosDeviceDefaultsToEverySupportedManager(t *testing.T) {
 	mock := testMemosHotplugMock()
 	mock.nvmeManagers = []DocaNvmeManager{{ManagerName: "mlx5_0"}, {ManagerName: "mlx5_1"}}
 
-	parameters := testMemosParameters()
-	delete(parameters, ParamMemosNvmeManagers)
-	parameters[ParamMemosNvmeNetworkDevs] = "mlx5_2"
-
-	_, _, _, _, err := (&client{rpcClient: mock}).ExposeMemosDevice(
-		testMemosDPUStatus(), testMemosHotplugSpec(), parameters)
+	_, _, _, _, _, err := (&client{rpcClient: mock}).ExposeMemosDevice(
+		testMemosDPUStatus(), testMemosHotplugSpec(), testMemosParameters())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1991,9 +2048,9 @@ func TestExposeMemosDeviceDefaultsToEverySupportedManager(t *testing.T) {
 	if params["managers_dev_list"] != "mlx5_0,mlx5_1" {
 		t.Errorf("managers_dev_list = %v, want mlx5_0,mlx5_1", params["managers_dev_list"])
 	}
-	// The network list is where the CMX traffic goes, so it is passed through.
-	if params["network_dev_list"] != "mlx5_2" {
-		t.Errorf("network_dev_list = %v, want mlx5_2", params["network_dev_list"])
+	// The service picks its default network devices.
+	if _, sent := params["network_dev_list"]; sent {
+		t.Errorf("network_dev_list = %v, want it left out", params["network_dev_list"])
 	}
 }
 
@@ -2002,7 +2059,7 @@ func TestExposeMemosDeviceRequiresASubsystemNQN(t *testing.T) {
 	parameters := testMemosParameters()
 	delete(parameters, ParamMemosSubsystemNQN)
 
-	_, _, _, _, err := (&client{rpcClient: mock}).ExposeMemosDevice(
+	_, _, _, _, _, err := (&client{rpcClient: mock}).ExposeMemosDevice(
 		testMemosDPUStatus(), testMemosHotplugSpec(), parameters)
 	if err == nil {
 		t.Fatalf("expected an error when %s is missing", ParamMemosSubsystemNQN)
@@ -2017,7 +2074,7 @@ func TestExposeMemosDeviceRequiresTheVolume(t *testing.T) {
 	// expose: the plugin has not run yet.
 	mock := testMemosHotplugMock()
 
-	_, _, _, _, err := (&client{rpcClient: mock}).ExposeMemosDevice(
+	_, _, _, _, _, err := (&client{rpcClient: mock}).ExposeMemosDevice(
 		snapstoragev1.VolumeAttachmentStatusDPU{}, testMemosHotplugSpec(), testMemosParameters())
 	if err == nil {
 		t.Fatalf("expected an error when the attachment has no device name")
@@ -2034,7 +2091,7 @@ func TestExposeMemosDeviceRejectsVFFunctionType(t *testing.T) {
 	spec := testMemosHotplugSpec()
 	spec.FunctionTypeConfig.FunctionType = snapstoragev1.FunctionTypeVF
 
-	_, _, _, _, err := (&client{rpcClient: mock}).ExposeMemosDevice(
+	_, _, _, _, _, err := (&client{rpcClient: mock}).ExposeMemosDevice(
 		testMemosDPUStatus(), spec, testMemosParameters())
 	if err == nil {
 		t.Fatalf("expected an error when the function type is vf")
@@ -2048,7 +2105,7 @@ func TestExposeMemosDeviceRequiresNVMeCapableSwitch(t *testing.T) {
 	mock := testMemosHotplugMock()
 	mock.switches = []PCISwitch{{Name: "mlx5_0", Types: []string{"virtio_fs"}}}
 
-	_, _, _, _, err := (&client{rpcClient: mock}).ExposeMemosDevice(
+	_, _, _, _, _, err := (&client{rpcClient: mock}).ExposeMemosDevice(
 		testMemosDPUStatus(), testMemosHotplugSpec(), testMemosParameters())
 	if err == nil {
 		t.Fatalf("expected an error when no switch supports NVMe ports")
@@ -2062,14 +2119,14 @@ func TestDestroyMemosDevice(t *testing.T) {
 	mock := testMemosHotplugMock()
 	c := &client{rpcClient: mock}
 
-	nsid, pciBDF, _, funcVUID, err := c.ExposeMemosDevice(
+	nsid, pciBDF, _, funcVUID, _, err := c.ExposeMemosDevice(
 		testMemosDPUStatus(), testMemosHotplugSpec(), testMemosParameters())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	mock.calls, mock.params = nil, nil
 
-	if err := c.DestroyMemosDevice(funcVUID, nsid, pciBDF, true, "memos_vol_1"); err != nil {
+	if err := c.DestroyMemosDevice(funcVUID, nsid, pciBDF, 0, true, "memos_vol_1"); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
@@ -2115,7 +2172,7 @@ func TestDestroyMemosDeviceRecoversAfterFailedTeardown(t *testing.T) {
 	mock := testMemosHotplugMock()
 	c := &client{rpcClient: mock}
 
-	nsid, pciBDF, _, funcVUID, err := c.ExposeMemosDevice(
+	nsid, pciBDF, _, funcVUID, _, err := c.ExposeMemosDevice(
 		testMemosDPUStatus(), testMemosHotplugSpec(), testMemosParameters())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -2127,20 +2184,20 @@ func TestDestroyMemosDeviceRecoversAfterFailedTeardown(t *testing.T) {
 	// The first teardown fails at controller destroy, which runs after the
 	// hotunplug that clears the port's BDF.
 	mock.failMethod = "doca_nvme_controller_destroy"
-	if err := c.DestroyMemosDevice(funcVUID, nsid, pciBDF, true, "memos_vol_1"); err == nil {
+	if err := c.DestroyMemosDevice(funcVUID, nsid, pciBDF, 0, true, "memos_vol_1"); err == nil {
 		t.Fatalf("expected the injected controller-destroy failure")
 	}
 
 	// The hotunplug cleared the BDF, so the port can no longer be found by it -
 	// only the persisted funcVUID still identifies the resources.
-	if _, _, found := findPCISwitchPortByBDF(mock.switches, pciBDF); found {
+	if _, _, found, _ := findPCISwitchPortByBDF(mock.switches, pciBDF, 0); found {
 		t.Fatalf("precondition: hotunplug should have cleared the port BDF")
 	}
 
 	mock.failMethod = ""
 	mock.calls, mock.params = nil, nil
 
-	if err := c.DestroyMemosDevice(funcVUID, nsid, pciBDF, true, "memos_vol_1"); err != nil {
+	if err := c.DestroyMemosDevice(funcVUID, nsid, pciBDF, 0, true, "memos_vol_1"); err != nil {
 		t.Fatalf("unexpected error on retry: %v", err)
 	}
 
@@ -2171,7 +2228,7 @@ func TestDestroyMemosDeviceReleasesSubsystemAfterControllerDestroyed(t *testing.
 	mock := testMemosHotplugMock()
 	c := &client{rpcClient: mock}
 
-	nsid, pciBDF, _, funcVUID, err := c.ExposeMemosDevice(
+	nsid, pciBDF, _, funcVUID, _, err := c.ExposeMemosDevice(
 		testMemosDPUStatus(), testMemosHotplugSpec(), testMemosParameters())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -2180,7 +2237,7 @@ func TestDestroyMemosDeviceReleasesSubsystemAfterControllerDestroyed(t *testing.
 	// The first teardown fails at namespace destroy, which runs after the
 	// controller has already been destroyed.
 	mock.failMethod = "doca_nvme_ns_destroy"
-	if err := c.DestroyMemosDevice(funcVUID, nsid, pciBDF, true, "memos_vol_1"); err == nil {
+	if err := c.DestroyMemosDevice(funcVUID, nsid, pciBDF, 0, true, "memos_vol_1"); err == nil {
 		t.Fatalf("expected the injected namespace-destroy failure")
 	}
 	if len(mock.nvmeControllers) != 0 {
@@ -2194,7 +2251,7 @@ func TestDestroyMemosDeviceReleasesSubsystemAfterControllerDestroyed(t *testing.
 	mock.failMethod = ""
 	mock.calls, mock.params = nil, nil
 
-	if err := c.DestroyMemosDevice(funcVUID, nsid, pciBDF, true, "memos_vol_1"); err != nil {
+	if err := c.DestroyMemosDevice(funcVUID, nsid, pciBDF, 0, true, "memos_vol_1"); err != nil {
 		t.Fatalf("unexpected error on retry: %v", err)
 	}
 
@@ -2215,18 +2272,73 @@ func TestDestroyMemosDeviceReleasesSubsystemAfterControllerDestroyed(t *testing.
 	}
 }
 
+// TestDestroyMemosDeviceConvergesOnAmbiguousLegacyBDF retries the teardown of a
+// legacy attachment, with no recorded funcVUID or PCI controller, after its
+// controller is already gone, while its BDF is listed on both PCI links. The
+// function cannot be resolved, so it must be left alone, but the namespace and
+// subsystem are still released and the detach completes.
+func TestDestroyMemosDeviceConvergesOnAmbiguousLegacyBDF(t *testing.T) {
+	for _, hotplug := range []bool{true, false} {
+		t.Run(fmt.Sprintf("hotplug=%v", hotplug), func(t *testing.T) {
+			mock, spec := testMemosStaticMock(), snapstoragev1.VolumeAttachmentSpec{}
+			if hotplug {
+				mock, spec = testMemosHotplugMock(), testMemosHotplugSpec()
+			}
+			c := &client{rpcClient: mock}
+
+			nsid, pciBDF, _, _, _, err := c.ExposeMemosDevice(testMemosDPUStatus(), spec, testMemosParameters())
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+
+			// The first teardown fails after the controller is destroyed.
+			mock.failMethod = "doca_nvme_ns_destroy"
+			if err := c.DestroyMemosDevice("", nsid, pciBDF, 0, hotplug, "memos_vol_1"); err == nil {
+				t.Fatalf("expected the injected namespace-destroy failure")
+			}
+			if len(mock.nvmeControllers) != 0 {
+				t.Fatalf("precondition: the controller should already be destroyed, got %v", mock.nvmeControllers)
+			}
+
+			// Other volumes now hold the same BDF on each PCI link.
+			if hotplug {
+				mock.switches[0].Ports = append(mock.switches[0].Ports,
+					PCISwitchPort{VUID: "LINK1NVMES1D0F0", BDF: pciBDF, PCIControllerNum: 1},
+					PCISwitchPort{VUID: "LINK2NVMES1D0F0", BDF: pciBDF, PCIControllerNum: 2})
+			} else {
+				mock.nvmeFunctions = append(mock.nvmeFunctions,
+					DocaNvmeEmulationFunction{VUID: "LINK1NVMES0D0F2", Kind: FunctionKindStatic, BDF: pciBDF, PCIControllerNum: 1},
+					DocaNvmeEmulationFunction{VUID: "LINK2NVMES0D0F2", Kind: FunctionKindStatic, BDF: pciBDF, PCIControllerNum: 2})
+			}
+
+			mock.failMethod = ""
+			mock.calls, mock.params = nil, nil
+			if err := c.DestroyMemosDevice("", nsid, pciBDF, 0, hotplug, "memos_vol_1"); err != nil {
+				t.Fatalf("expected the retry to converge, got: %v", err)
+			}
+
+			if len(mock.nvmeNamespaces) != 0 || len(mock.nvmeSubsystems) != 0 {
+				t.Errorf("NVMe objects survived teardown: ns=%v subsys=%v", mock.nvmeNamespaces, mock.nvmeSubsystems)
+			}
+			if mock.countOf("pci_switch_port_destroy") != 0 {
+				t.Errorf("no port may be destroyed when its BDF is ambiguous, calls=%v", mock.methodsCalled())
+			}
+		})
+	}
+}
+
 func TestDestroyMemosDeviceKeepsAStaticFunction(t *testing.T) {
 	mock := testMemosStaticMock()
 	c := &client{rpcClient: mock}
 
-	nsid, pciBDF, _, funcVUID, err := c.ExposeMemosDevice(
+	nsid, pciBDF, _, funcVUID, _, err := c.ExposeMemosDevice(
 		testMemosDPUStatus(), snapstoragev1.VolumeAttachmentSpec{}, testMemosParameters())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	mock.calls, mock.params = nil, nil
 
-	if err := c.DestroyMemosDevice(funcVUID, nsid, pciBDF, false, "memos_vol_1"); err != nil {
+	if err := c.DestroyMemosDevice(funcVUID, nsid, pciBDF, 0, false, "memos_vol_1"); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
@@ -2253,14 +2365,14 @@ func TestExposeMemosDeviceIsolatesVolumesInDistinctSubsystems(t *testing.T) {
 	mock := testMemosHotplugMock()
 	c := &client{rpcClient: mock}
 
-	if _, _, _, _, err := c.ExposeMemosDevice(
+	if _, _, _, _, _, err := c.ExposeMemosDevice(
 		testMemosDPUStatus(), testMemosHotplugSpec(), testMemosParameters()); err != nil {
 		t.Fatalf("unexpected error attaching the first volume: %v", err)
 	}
 
 	second := testMemosDPUStatus()
 	second.PCIDevices[0].DeviceName = "memos_vol_2"
-	if _, _, _, _, err := c.ExposeMemosDevice(second, testMemosHotplugSpec(), testMemosParameters()); err != nil {
+	if _, _, _, _, _, err := c.ExposeMemosDevice(second, testMemosHotplugSpec(), testMemosParameters()); err != nil {
 		t.Fatalf("unexpected error attaching the second volume: %v", err)
 	}
 
@@ -2305,7 +2417,7 @@ func TestDestroyMemosDeviceLeavesOtherVolumesIntact(t *testing.T) {
 	mock := testMemosHotplugMock()
 	c := &client{rpcClient: mock}
 
-	nsid, pciBDF, _, funcVUID, err := c.ExposeMemosDevice(
+	nsid, pciBDF, _, funcVUID, _, err := c.ExposeMemosDevice(
 		testMemosDPUStatus(), testMemosHotplugSpec(), testMemosParameters())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -2313,12 +2425,12 @@ func TestDestroyMemosDeviceLeavesOtherVolumesIntact(t *testing.T) {
 
 	second := testMemosDPUStatus()
 	second.PCIDevices[0].DeviceName = "memos_vol_2"
-	if _, _, _, _, err := c.ExposeMemosDevice(second, testMemosHotplugSpec(), testMemosParameters()); err != nil {
+	if _, _, _, _, _, err := c.ExposeMemosDevice(second, testMemosHotplugSpec(), testMemosParameters()); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	mock.calls, mock.params = nil, nil
 
-	if err := c.DestroyMemosDevice(funcVUID, nsid, pciBDF, true, "memos_vol_1"); err != nil {
+	if err := c.DestroyMemosDevice(funcVUID, nsid, pciBDF, 0, true, "memos_vol_1"); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
@@ -2347,7 +2459,7 @@ func TestGetMemosFuncVUID(t *testing.T) {
 	mock := testMemosStaticMock()
 	c := &client{rpcClient: mock}
 
-	vuid, err := c.GetMemosFuncVUID(testMemosPCIBDF)
+	vuid, err := c.GetMemosFuncVUID(testMemosPCIBDF, 0)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -2358,8 +2470,284 @@ func TestGetMemosFuncVUID(t *testing.T) {
 		t.Errorf("expected doca_nvme_get_emulation_functions")
 	}
 
-	if _, err := c.GetMemosFuncVUID("5F:00.0"); err == nil {
+	if _, err := c.GetMemosFuncVUID("5F:00.0", 0); err == nil {
 		t.Errorf("expected an error for a BDF that is not on the function list")
+	}
+}
+
+/*
+ * Socket Direct: a CMX volume pinned to one host PCI controller (link).
+ */
+
+// testMemosSocketDirectManagers is an emulation manager with a link per socket.
+func testMemosSocketDirectManagers() []DocaNvmeManager {
+	return []DocaNvmeManager{{
+		ManagerName:       "mlx5_0",
+		InUse:             true,
+		PCIControllerNums: []int32{1, 2},
+	}}
+}
+
+// testMemosPinnedSpec requests a function on pciController.
+func testMemosPinnedSpec(hotplug bool, pciController int32) snapstoragev1.VolumeAttachmentSpec {
+	spec := snapstoragev1.VolumeAttachmentSpec{PCIControllers: []int32{pciController}}
+	spec.FunctionTypeConfig.HotplugFunction = hotplug
+	return spec
+}
+
+// testMemosSocketDirectStaticMock is a Socket Direct SNAP service with one free
+// static function per link, both at the same BDF in their link's hierarchy.
+func testMemosSocketDirectStaticMock() *MockMemosClient {
+	mock := testMemosStaticMock()
+	mock.nvmeManagers = testMemosSocketDirectManagers()
+	mock.nvmeFunctions = []DocaNvmeEmulationFunction{
+		{
+			VUID:             "MT2306XZ00HKNVMES0D0F2",
+			Kind:             FunctionKindStatic,
+			BDF:              testMemosPCIBDF,
+			EmuMgr:           "mlx5_0",
+			PCIControllerNum: 1,
+		},
+		{
+			VUID:             "MT2306XZ00HKNVMES0D0F3",
+			Kind:             FunctionKindStatic,
+			BDF:              testMemosPCIBDF,
+			EmuMgr:           "mlx5_0",
+			PCIControllerNum: 2,
+		},
+	}
+	return mock
+}
+
+func TestExposeMemosDevicePinsAHotplugPort(t *testing.T) {
+	mock := testMemosHotplugMock()
+	mock.nvmeManagers = testMemosSocketDirectManagers()
+	c := &client{rpcClient: mock}
+
+	_, pciBDF, _, funcVUID, pciController, err := c.ExposeMemosDevice(
+		testMemosDPUStatus(), testMemosPinnedSpec(true, 2), testMemosParameters())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if got := mock.paramsFor("pci_switch_port_create")["pci_controller_num"]; got != int32(2) {
+		t.Errorf("pci_controller_num = %v, want 2", got)
+	}
+	if pciController != 2 {
+		t.Errorf("pciController = %d, want 2", pciController)
+	}
+	if pciBDF != testMemosPCIBDF || funcVUID == "" {
+		t.Errorf("got (%q, %q), want the hotplugged port", pciBDF, funcVUID)
+	}
+	// The link is checked before anything is created.
+	assertCallOrder(t, mock.methodsCalled(), []string{
+		"doca_nvme_get_supported_managers",
+		"doca_nvme_subsystem_create",
+		"pci_switch_port_create",
+	})
+}
+
+func TestExposeMemosDeviceReportsTheLinkSNAPPicked(t *testing.T) {
+	mock := testMemosHotplugMock()
+	mock.nvmeConfigManagers = []string{"mlx5_0"}
+	c := &client{rpcClient: mock}
+
+	// Without a requested link the port is created as before, and the link SNAP
+	// placed it on is read back from the switch listing.
+	_, _, _, _, pciController, err := c.ExposeMemosDevice(
+		testMemosDPUStatus(), testMemosHotplugSpec(), testMemosParameters())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if _, sent := mock.paramsFor("pci_switch_port_create")["pci_controller_num"]; sent {
+		t.Errorf("pci_controller_num must not be sent without a requested link")
+	}
+	if mock.countOf("doca_nvme_get_supported_managers") != 0 {
+		t.Errorf("the managers are not listed when no link is requested and the module is configured")
+	}
+	if pciController != 1 {
+		t.Errorf("pciController = %d, want the link the port was placed on, 1", pciController)
+	}
+}
+
+func TestExposeMemosDevicePinsAStaticFunction(t *testing.T) {
+	for _, pciController := range []int32{1, 2} {
+		t.Run(fmt.Sprintf("link %d", pciController), func(t *testing.T) {
+			mock := testMemosSocketDirectStaticMock()
+			c := &client{rpcClient: mock}
+
+			_, pciBDF, _, funcVUID, gotPCIController, err := c.ExposeMemosDevice(
+				testMemosDPUStatus(), testMemosPinnedSpec(false, pciController), testMemosParameters())
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+
+			want := mock.nvmeFunctions[pciController-1].VUID
+			if funcVUID != want || pciBDF != testMemosPCIBDF {
+				t.Errorf("got (%q, %q), want the static function %s on PCI controller %d", pciBDF, funcVUID, want, pciController)
+			}
+			if gotPCIController != pciController {
+				t.Errorf("pciController = %d, want %d", gotPCIController, pciController)
+			}
+			if got := mock.paramsFor("doca_nvme_controller_create")["vuid"]; got != want {
+				t.Errorf("controller vuid = %v, want %s", got, want)
+			}
+		})
+	}
+}
+
+func TestExposeMemosDeviceRejectsAnUnavailableLink(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		managers []DocaNvmeManager
+	}{
+		{
+			name: "link missing",
+			managers: []DocaNvmeManager{{
+				ManagerName:       "mlx5_0",
+				PCIControllerNums: []int32{1},
+			}},
+		},
+		{
+			name:     "SNAP without Socket Direct",
+			managers: []DocaNvmeManager{{ManagerName: "mlx5_0"}},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			mock := testMemosHotplugMock()
+			mock.nvmeManagers = tt.managers
+			c := &client{rpcClient: mock}
+
+			_, _, _, _, _, err := c.ExposeMemosDevice(
+				testMemosDPUStatus(), testMemosPinnedSpec(true, 2), testMemosParameters())
+			if !errors.Is(err, ErrPCILinkMismatch) {
+				t.Fatalf("error = %v, want ErrPCILinkMismatch", err)
+			}
+			for _, method := range []string{"doca_nvme_subsystem_create", "doca_nvme_ns_create", "pci_switch_port_create"} {
+				if mock.countOf(method) != 0 {
+					t.Errorf("%s ran although the requested link is unavailable", method)
+				}
+			}
+		})
+	}
+}
+
+func TestExposeMemosDeviceRejectsAPortOnAnotherLink(t *testing.T) {
+	mock := testMemosHotplugMock()
+	mock.nvmeManagers = testMemosSocketDirectManagers()
+	mock.switches[0].Ports = []PCISwitchPort{{
+		VUID:             "MT2333X00000HP0100007",
+		Type:             PCIPortTypeNVMe,
+		Power:            PCIPortStatePowerOff,
+		PCIControllerNum: 1,
+	}}
+	c := &client{rpcClient: mock}
+
+	// The persisted port is on link 1, so a retry of an attachment pinned to
+	// link 2 must not adopt it, nor create a second port.
+	status := testMemosDPUStatus()
+	status.PCIDevices[0].FuncVUID = "MT2333X00000HP0100007"
+	_, _, _, _, _, err := c.ExposeMemosDevice(status, testMemosPinnedSpec(true, 2), testMemosParameters())
+	if !errors.Is(err, ErrPCILinkMismatch) {
+		t.Fatalf("error = %v, want ErrPCILinkMismatch", err)
+	}
+	for _, method := range []string{"pci_switch_port_create", "doca_nvme_controller_create"} {
+		if mock.countOf(method) != 0 {
+			t.Errorf("%s ran for a port on another link", method)
+		}
+	}
+}
+
+func TestExposeMemosDeviceRejectsAStaticFunctionOnAnotherLink(t *testing.T) {
+	mock := testMemosSocketDirectStaticMock()
+	c := &client{rpcClient: mock}
+
+	status := testMemosDPUStatus()
+	status.PCIDevices[0].FuncVUID = mock.nvmeFunctions[0].VUID
+	_, _, _, _, _, err := c.ExposeMemosDevice(status, testMemosPinnedSpec(false, 2), testMemosParameters())
+	if !errors.Is(err, ErrPCILinkMismatch) {
+		t.Fatalf("error = %v, want ErrPCILinkMismatch", err)
+	}
+	if mock.countOf("doca_nvme_controller_create") != 0 {
+		t.Errorf("a controller was created on a function on another link")
+	}
+}
+
+func TestGetMemosFuncVUIDOnPCIController(t *testing.T) {
+	mock := testMemosSocketDirectStaticMock()
+	c := &client{rpcClient: mock}
+
+	// Both links list a function at the same BDF, so the recorded link picks one.
+	for _, pciController := range []int32{1, 2} {
+		vuid, err := c.GetMemosFuncVUID(testMemosPCIBDF, pciController)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if want := mock.nvmeFunctions[pciController-1].VUID; vuid != want {
+			t.Errorf("PCI controller %d: vuid = %q, want %q", pciController, vuid, want)
+		}
+	}
+
+	// Without a recorded link either function could be another volume's.
+	if vuid, err := c.GetMemosFuncVUID(testMemosPCIBDF, 0); err == nil {
+		t.Errorf("vuid = %q, want an error for a BDF listed on both links", vuid)
+	}
+}
+
+// TestDestroyMemosDeviceFindsItsControllerByName covers a teardown with no
+// recorded funcVUID or link when both links list a function at the BDF: the
+// controller named after the volume picks the attachment's function, and the
+// function on the other link is left alone.
+func TestDestroyMemosDeviceFindsItsControllerByName(t *testing.T) {
+	mock := testMemosSocketDirectStaticMock()
+	c := &client{rpcClient: mock}
+
+	nsid, pciBDF, _, funcVUID, _, err := c.ExposeMemosDevice(
+		testMemosDPUStatus(), testMemosPinnedSpec(false, 2), testMemosParameters())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if err := c.DestroyMemosDevice("", nsid, pciBDF, 0, false, "memos_vol_1"); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got := mock.paramsFor("doca_nvme_controller_destroy"); got == nil {
+		t.Fatalf("the controller of function %s was not destroyed", funcVUID)
+	}
+	if len(mock.nvmeControllers) != 0 {
+		t.Errorf("controllers left behind: %+v", mock.nvmeControllers)
+	}
+}
+
+// TestDestroyMemosDeviceLeavesAnotherVolumesController covers a retried
+// teardown with no recorded funcVUID whose controller is already gone, after
+// another volume got a port at the same BDF: that port and its controller are
+// not this attachment's, so they are left in place.
+func TestDestroyMemosDeviceLeavesAnotherVolumesController(t *testing.T) {
+	mock := testMemosHotplugMock()
+	c := &client{rpcClient: mock}
+
+	other := testMemosDPUStatus()
+	other.PCIDevices[0].DeviceName = "memos_vol_2"
+	if _, _, _, _, _, err := c.ExposeMemosDevice(other, testMemosHotplugSpec(), testMemosParameters()); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if err := c.DestroyMemosDevice("", 1, testMemosPCIBDF, 0, true, "memos_vol_1"); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	for _, method := range []string{
+		"doca_nvme_controller_hotunplug",
+		"doca_nvme_controller_destroy",
+		"pci_switch_port_destroy",
+	} {
+		if mock.countOf(method) != 0 {
+			t.Errorf("%s ran on another volume's function", method)
+		}
+	}
+	if len(mock.nvmeControllers) != 1 {
+		t.Errorf("controllers = %+v, want the other volume's controller", mock.nvmeControllers)
 	}
 }
 
@@ -2369,7 +2757,7 @@ func TestDestroyMemosDeviceToleratesMissingObjects(t *testing.T) {
 	// Detaching something already torn down has to converge: the controller
 	// retries detachment until it succeeds. An empty funcVUID exercises the
 	// legacy BDF-only fallback for attachments that never recorded one.
-	if err := (&client{rpcClient: mock}).DestroyMemosDevice("", 1, testMemosPCIBDF, true, "memos_vol_1"); err != nil {
+	if err := (&client{rpcClient: mock}).DestroyMemosDevice("", 1, testMemosPCIBDF, 0, true, "memos_vol_1"); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 

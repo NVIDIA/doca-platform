@@ -18,7 +18,7 @@ A Helm chart for DPF storage subsystem
 | dpu.blockStorageVendorDpuPlugin.imagePullSecrets | list | `[]` |  |
 | dpu.blockStorageVendorDpuPlugin.securityContext.runAsUser | int | `0` |  |
 | dpu.blockStorageVendorDpuPlugin.tolerations | list | `[]` |  |
-| dpu.cmxInitiator.appArgs | string | `"-m 0xff"` |  |
+| dpu.cmxInitiator.appArgs | string | `"-m 0xff --init"` |  |
 | dpu.cmxInitiator.enabled | bool | `false` |  |
 | dpu.cmxInitiator.env | object | `{}` |  |
 | dpu.cmxInitiator.hostNetwork | bool | `false` |  |

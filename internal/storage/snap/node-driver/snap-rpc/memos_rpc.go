@@ -156,6 +156,9 @@ type PCISwitchPort struct {
 	BDF   string `json:"bdf"`
 	Type  string `json:"type"`
 	Power string `json:"power"`
+	// PCIControllerNum is the host PCI controller (link) of the port, counting
+	// from 1. It is 0 when SNAP does not report it.
+	PCIControllerNum int32 `json:"pci_controller_num"`
 }
 
 // PCISwitch is an entry of pci_switch_show_info.
@@ -197,7 +200,8 @@ func PCISwitchShowInfo(client JSONRPCClient) ([]PCISwitch, error) {
 }
 
 // PCISwitchPortCreate creates a hotplug port of portType and returns its VUID.
-func PCISwitchPortCreate(client JSONRPCClient, switchName, portType string) (string, error) {
+// The port is created on host PCI controller (link) pciController.
+func PCISwitchPortCreate(client JSONRPCClient, switchName, portType string, pciController int32) (string, error) {
 	if switchName == "" || portType == "" {
 		return "", fmt.Errorf("PCI switch name and port type are required")
 	}
@@ -205,6 +209,10 @@ func PCISwitchPortCreate(client JSONRPCClient, switchName, portType string) (str
 	params := map[string]interface{}{
 		"switch": switchName,
 		"type":   portType,
+	}
+
+	if pciController > 0 {
+		params["pci_controller_num"] = pciController
 	}
 
 	result, err := client.Call("pci_switch_port_create", params)
@@ -392,7 +400,10 @@ type DocaNvmeEmulationFunction struct {
 	// Controller names the controller bound to the function, and is absent while
 	// the function is free.
 	Controller string `json:"controller"`
-	NumVFs     int    `json:"num_vfs"`
+	// PCIControllerNum is the host PCI controller (link) of the function,
+	// counting from 1. It is 0 when SNAP does not report it.
+	PCIControllerNum int32 `json:"pci_controller_num"`
+	NumVFs           int   `json:"num_vfs"`
 	// VFs are the SR-IOV functions nested under a PF.
 	VFs []DocaNvmeEmulationFunction `json:"vfs"`
 }
@@ -409,6 +420,9 @@ type DocaNvmeManager struct {
 	ManagerName    string `json:"manager_name"`
 	InUse          bool   `json:"in_use"`
 	MaxIOQueueSize int    `json:"max_io_queue_size"`
+	// PCIControllerNums lists the host PCI controllers (links) the manager can
+	// expose functions on, counting from 1.
+	PCIControllerNums []int32 `json:"pci_controller_nums"`
 }
 
 // DocaNvmeSubsystemCreateRequest describes an NVMe subsystem to create.
@@ -778,6 +792,45 @@ func DocaNvmeGetSupportedManagers(client JSONRPCClient) ([]DocaNvmeManager, erro
 	return managers, nil
 }
 
+// DocaNvmeConfigInUse is the in_use part of doca_nvme_get_config: the devices
+// the NVMe module uses, defaults included. It is empty while the module is not
+// configured.
+type DocaNvmeConfigInUse struct {
+	Managers       []string `json:"managers"`
+	NetworkDevices []string `json:"network_devices"`
+}
+
+// DocaNvmeConfig is the doca_nvme_get_config reply. The requested part, the
+// last set_config request as given, is not decoded: in_use is what tells
+// whether the module is configured.
+type DocaNvmeConfig struct {
+	InUse DocaNvmeConfigInUse `json:"in_use"`
+}
+
+// Configured reports whether the NVMe module has a configuration, set either
+// by doca_nvme_set_config or by the service's --init option.
+func (c DocaNvmeConfig) Configured() bool {
+	return len(c.InUse.Managers) > 0
+}
+
+// DocaNvmeGetConfig reads the NVMe module configuration.
+func DocaNvmeGetConfig(client JSONRPCClient) (DocaNvmeConfig, error) {
+	result, err := client.Call("doca_nvme_get_config", nil)
+	if err != nil {
+		return DocaNvmeConfig{}, fmt.Errorf("failed to get NVMe config: %w", err)
+	}
+	resultBytes, _ := json.MarshalIndent(result, "", "  ")
+
+	var config DocaNvmeConfig
+	if err := json.Unmarshal(resultBytes, &config); err != nil {
+		return DocaNvmeConfig{}, fmt.Errorf("failed to decode NVMe config response: %w", err)
+	}
+
+	klog.V(4).Infof("Retrieved NVMe config: %+v", config)
+
+	return config, nil
+}
+
 // DocaNvmeSetConfig selects the emulation managers and network devices the NVMe
 // module uses. Every subsystem depends on this configuration, so it has to run
 // before the first subsystem is created.
@@ -814,12 +867,55 @@ func DocaNvmeManagerNames(managers []DocaNvmeManager) []string {
 	return names
 }
 
+// DocaNvmeCheckPCIController fails when no manager can expose functions on host
+// PCI controller (link) pciController. A pciController of 0
+// requests no specific link and always passes. A manager that does not report
+// its links predates Socket Direct support, so it cannot place a function on a
+// requested link either.
+func DocaNvmeCheckPCIController(managers []DocaNvmeManager, pciController int32) error {
+	if pciController == 0 {
+		return nil
+	}
+	links := []int32{}
+	for _, manager := range managers {
+		if slices.Contains(manager.PCIControllerNums, pciController) {
+			return nil
+		}
+		for _, link := range manager.PCIControllerNums {
+			if !slices.Contains(links, link) {
+				links = append(links, link)
+			}
+		}
+	}
+	if len(links) == 0 {
+		return fmt.Errorf("%w: PCI controller %d is requested but the SNAP service reports no PCI controllers for its NVMe managers",
+			ErrPCILinkMismatch, pciController)
+	}
+	slices.Sort(links)
+	return fmt.Errorf("%w: PCI controller %d is not available, the NVMe managers expose functions only on PCI controllers %v",
+		ErrPCILinkMismatch, pciController, links)
+}
+
+// DocaNvmeCheckFunctionPCIController fails when a function that is reused rather
+// than picked is on another host PCI controller (link) than pciController, so a
+// volume never moves to another link. A pciController of 0 always passes.
+func DocaNvmeCheckFunctionPCIController(vuid string, functionPCIController, pciController int32) error {
+	if pciController == 0 || functionPCIController == pciController {
+		return nil
+	}
+	return fmt.Errorf("%w: NVMe function %s is on PCI controller %d but the attachment asks for PCI controller %d",
+		ErrPCILinkMismatch, vuid, functionPCIController, pciController)
+}
+
 // DocaNvmeFindFreeStaticFunction returns a static emulation function that has no
-// controller bound to it. A static function is the non-hotplug way to expose a
-// controller: it already exists on the DPU, so it is claimed rather than created.
-func DocaNvmeFindFreeStaticFunction(functions []DocaNvmeEmulationFunction) (DocaNvmeEmulationFunction, bool) {
+// controller bound to it, on host PCI controller (link) pciController, or on any
+// link when pciController is 0. A static function is the non-hotplug way to
+// expose a controller: it already exists on the DPU, so it is claimed rather
+// than created.
+func DocaNvmeFindFreeStaticFunction(functions []DocaNvmeEmulationFunction, pciController int32) (DocaNvmeEmulationFunction, bool) {
 	for _, function := range functions {
-		if function.Kind == FunctionKindStatic && function.Controller == "" {
+		if function.Kind == FunctionKindStatic && function.Controller == "" &&
+			(pciController == 0 || function.PCIControllerNum == pciController) {
 			return function, true
 		}
 	}
@@ -828,20 +924,40 @@ func DocaNvmeFindFreeStaticFunction(functions []DocaNvmeEmulationFunction) (Doca
 
 // DocaNvmeFindFunctionByBDF locates an emulation function by PCI BDF, including
 // the VFs nested under each PF. This is the listing backfill uses to recover
-// funcVUID from pciDeviceAddress.
-func DocaNvmeFindFunctionByBDF(functions []DocaNvmeEmulationFunction, pciAddr string) (DocaNvmeEmulationFunction, bool) {
+// funcVUID from pciDeviceAddress. With Socket Direct each host PCI controller
+// (link) has its own PCI hierarchy, so the same BDF can be listed on both; a
+// non-zero pciController selects the function on that link. A VF is on the link
+// of its PF. Without a link, a BDF listed on more than one link is an error:
+// picking one could select the function of another volume.
+func DocaNvmeFindFunctionByBDF(functions []DocaNvmeEmulationFunction, pciAddr string,
+	pciController int32) (DocaNvmeEmulationFunction, bool, error) {
 	if pciAddr == "" {
-		return DocaNvmeEmulationFunction{}, false
+		return DocaNvmeEmulationFunction{}, false, nil
 	}
+	var matches []DocaNvmeEmulationFunction
 	for _, function := range functions {
-		if function.BDF == pciAddr {
-			return function, true
+		if pciController != 0 && function.PCIControllerNum != pciController {
+			continue
 		}
-		if vf, found := DocaNvmeFindFunctionByBDF(function.VFs, pciAddr); found {
-			return vf, true
+		if function.BDF == pciAddr {
+			matches = append(matches, function)
+		}
+		for _, vf := range function.VFs {
+			if vf.BDF == pciAddr {
+				matches = append(matches, vf)
+			}
 		}
 	}
-	return DocaNvmeEmulationFunction{}, false
+	switch len(matches) {
+	case 0:
+		return DocaNvmeEmulationFunction{}, false, nil
+	case 1:
+		return matches[0], true, nil
+	default:
+		return DocaNvmeEmulationFunction{}, false, fmt.Errorf(
+			"%w: NVMe emulation function at PCI address %s is listed %d times and the PCI controller is unknown",
+			ErrPCIAddressAmbiguous, pciAddr, len(matches))
+	}
 }
 
 // DocaNvmeFindFunctionByVUID locates an emulation function by VUID, including the

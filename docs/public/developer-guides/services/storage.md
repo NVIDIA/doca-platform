@@ -838,13 +838,13 @@ spec:
     parameter1: value1
   functionType: vf  # pf or vf
   hotplugFunction: false
-  pciControllers: [1]  # optional: host PCI controller (link) 1 or 2, omit for any link
+  pciControllers: [1]  # optional, NVMe block and KV volumes only: host PCI controller (link) 1 or 2, omit for any link
 status:
   storageAttached: true
   dpu:
     attached: true
     pciDevices:
-      - pciController: 1  # 0 for a function other than an NVMe block function
+      - pciController: 1  # 0 for a function other than an NVMe block or KV function
         funcType: vf
         hotplugFunc: false
         pciDeviceAddress: "03:00.2"  # bus:device.function
