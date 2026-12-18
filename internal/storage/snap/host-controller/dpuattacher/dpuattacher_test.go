@@ -183,6 +183,45 @@ func createPartiallyAttachedVolumeAttachment(name, namespace string, dpuVolumeAt
 	return va
 }
 
+// createLegacyAttachedVolumeAttachment creates a VolumeAttachment that is fully attached, with its
+// device recorded only in the deprecated status fields, as a node driver from before pciDevices
+// writes it
+func createLegacyAttachedVolumeAttachment(name, namespace string, dpuVolumeAttachment *storagev1.DPUVolumeAttachment) *storagev1.VolumeAttachment {
+	va := createVolumeAttachment(name, namespace, dpuVolumeAttachment)
+	va.Status = storagev1.VolumeAttachmentStatus{
+		StorageAttached: true,
+		DPU: storagev1.VolumeAttachmentStatusDPU{
+			Attached:         true,
+			PCIDeviceAddress: testPCIAddress, //nolint:staticcheck
+			FuncVUID:         testFuncVUID,   //nolint:staticcheck
+			DeviceName:       testDeviceName, //nolint:staticcheck
+			BdevAttrs: storagev1.BdevAttrs{ //nolint:staticcheck
+				NVMeNsID: testNVMeNsID,
+				NVMeUUID: testNVMeUUID,
+			},
+			FSdevAttrs: storagev1.FSdevAttrs{ //nolint:staticcheck
+				FilesystemTag: testFilesystemTag,
+			},
+		},
+	}
+	return va
+}
+
+// expectCompleteAttachData checks that data carries every attribute the fully attached fixtures
+// record
+func expectCompleteAttachData(data *DPUAttachData) {
+	GinkgoHelper()
+	Expect(data).NotTo(BeNil())
+	Expect(data.PCIAddress).To(Equal(testPCIAddress))
+	Expect(data.FuncVUID).To(Equal(testFuncVUID))
+	Expect(data.DeviceName).To(Equal(testDeviceName))
+	Expect(data.NVMEAttrs).NotTo(BeNil())
+	Expect(*data.NVMEAttrs.NamespaceID).To(Equal(testNVMeNsID))
+	Expect(*data.NVMEAttrs.NamespaceUUID).To(Equal(testNVMeUUID))
+	Expect(data.VirtioFSAttrs).NotTo(BeNil())
+	Expect(*data.VirtioFSAttrs.FilesystemTag).To(Equal(testFilesystemTag))
+}
+
 var _ = Describe("DPUAttacher", func() {
 	var (
 		ctx                 context.Context
@@ -348,15 +387,19 @@ var _ = Describe("DPUAttacher", func() {
 					result, err := attacher.DPUAttach(ctx, createClientForDPUCluster(fakeClient), dpuVolumeAttachment, testDPU)
 					Expect(err).NotTo(HaveOccurred())
 					Expect(result.Ready).To(BeTrue())
-					Expect(result.Data).NotTo(BeNil())
-					Expect(result.Data.PCIAddress).To(Equal(testPCIAddress))
-					Expect(result.Data.FuncVUID).To(Equal(testFuncVUID))
-					Expect(result.Data.DeviceName).To(Equal(testDeviceName))
-					Expect(result.Data.NVMEAttrs).NotTo(BeNil())
-					Expect(*result.Data.NVMEAttrs.NamespaceID).To(Equal(testNVMeNsID))
-					Expect(*result.Data.NVMEAttrs.NamespaceUUID).To(Equal(testNVMeUUID))
-					Expect(result.Data.VirtioFSAttrs).NotTo(BeNil())
-					Expect(*result.Data.VirtioFSAttrs.FilesystemTag).To(Equal(testFilesystemTag))
+					expectCompleteAttachData(result.Data)
+				})
+			})
+			Context("with all attachment details only in the deprecated status fields", func() {
+				It("should return ready with complete attachment data", func() {
+					volumeAttachment := createLegacyAttachedVolumeAttachment(dpuVolumeAttachment.Name, testNamespace, dpuVolumeAttachment)
+					ownedByHelper.SetOwnedBy(volumeAttachment, client.ObjectKeyFromObject(dpuVolumeAttachment))
+					Expect(fakeClient.Create(ctx, volumeAttachment)).To(Succeed())
+
+					result, err := attacher.DPUAttach(ctx, createClientForDPUCluster(fakeClient), dpuVolumeAttachment, testDPU)
+					Expect(err).NotTo(HaveOccurred())
+					Expect(result.Ready).To(BeTrue())
+					expectCompleteAttachData(result.Data)
 				})
 			})
 			Context("with minimal attachment details", func() {
