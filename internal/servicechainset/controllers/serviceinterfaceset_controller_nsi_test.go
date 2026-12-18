@@ -532,6 +532,13 @@ var _ = Describe("ServiceInterfaceSet Controller — NSI path", func() {
 			legacyManager := legacyNSIFieldManagerPrefix + "old_set"
 			Expect(testClient.Patch(ctx, fillers, client.Apply, client.ForceOwnership, client.FieldOwner(legacyManager))).To(Succeed())
 
+			// The controller replaces the whole entry list from its cache, without an optimistic lock. A write
+			// from a cache that does not hold the fillers yet would remove them. testClient reads from that cache.
+			By("Waiting until the cache of the controller holds the fillers")
+			Eventually(func(g Gomega) {
+				g.Expect(nodeNSI(g, nodeName).Spec.Interfaces).To(HaveLen(nsiMaxEntries + 1))
+			}, timeout*3, interval).Should(Succeed())
+
 			By("Changing the set so its entry is written again")
 			got := &dpuservicev1.ServiceInterfaceSet{}
 			Expect(testClient.Get(ctx, client.ObjectKeyFromObject(sis), got)).To(Succeed())
@@ -870,6 +877,14 @@ var _ = Describe("ServiceInterfaceSet Controller — NSI path", func() {
 			legacy.SetGroupVersionKind(dpuservicev1.NodeServiceInterfacesGroupVersionKind)
 			legacyManager := legacyNSIFieldManagerPrefix + testNS.Name + "_" + svcIfcSetName
 			Expect(testClient.Patch(ctx, legacy, client.Apply, client.ForceOwnership, client.FieldOwner(legacyManager))).To(Succeed())
+
+			// The controller only drops the field managers it finds in its cache. A write from a cache that does
+			// not hold the older release's field manager yet would keep it. testClient reads from that cache.
+			By("Waiting until the cache of the controller holds the older release's field manager")
+			Eventually(func(g Gomega) {
+				g.Expect(testClient.Get(ctx, nsiKey, nsi)).To(Succeed())
+				g.Expect(fieldManagers(nsi)).To(ContainElement(legacyManager))
+			}, timeout*3, interval).Should(Succeed())
 
 			By("Changing the set so its entry is written again")
 			got := &dpuservicev1.ServiceInterfaceSet{}
