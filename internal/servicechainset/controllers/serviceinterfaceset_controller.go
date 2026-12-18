@@ -769,10 +769,11 @@ func buildInterfaceEntry(set *dpuservicev1.ServiceInterfaceSet, name, nodeName s
 		}
 	case dpuservicev1.InterfaceTypeVF:
 		entry.VF = &dpuservicev1.VF{
-			NICSelector:    tmpl.Spec.VF.NICSelector.DeepCopy(),
-			VFID:           tmpl.Spec.VF.VFID,
-			PFID:           tmpl.Spec.VF.PFID,
-			VirtualNetwork: tmpl.Spec.VF.VirtualNetwork,
+			NICSelector:              tmpl.Spec.VF.NICSelector.DeepCopy(),
+			VFID:                     tmpl.Spec.VF.VFID,
+			PFID:                     tmpl.Spec.VF.PFID,
+			VirtualNetwork:           tmpl.Spec.VF.VirtualNetwork,
+			MissingRepresentorPolicy: tmpl.Spec.VF.MissingRepresentorPolicy,
 		}
 		if tmpl.Spec.VF.ParentInterfaceRef != nil {
 			entry.VF.ParentInterfaceRef = ptr.To(*tmpl.Spec.VF.ParentInterfaceRef + "-" + nodeName)

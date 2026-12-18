@@ -774,7 +774,7 @@ var _ = Describe("ServiceChainSet Controller", func() {
 					HaveField("Status", metav1.ConditionFalse),
 					HaveField("Reason", string(conditions.ReasonPending)),
 					HaveField("Message", fmt.Sprintf("A VF representor does not exist yet for the ServiceChains:\n* %s\n"+
-						"It appears once the VF is created on the host.", gotServiceChainList.Items[0].Name)),
+						"It appears once the VF is created.", gotServiceChainList.Items[0].Name)),
 				),
 			))
 		})

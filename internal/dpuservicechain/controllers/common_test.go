@@ -72,7 +72,7 @@ func TestRepresentorsPresentObserverSetCondition(t *testing.T) {
 			wantStatus:  metav1.ConditionFalse,
 			wantReason:  conditions.ReasonPending,
 			wantMessage: "A VF representor does not exist yet in the DPU clusters:\n* Cluster: ns/other\n  ServiceChainSet: ns/chain\n" +
-				"It appears once the VF is created on the host.",
+				"It appears once the VF is created.",
 		},
 		{
 			name:        "False with the reason Error if the objects of another DPU cluster cannot be read",

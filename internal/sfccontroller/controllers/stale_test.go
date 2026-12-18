@@ -18,11 +18,13 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 
 	dpuservicev1 "github.com/nvidia/doca-platform/api/dpuservice/v1alpha1"
 	"github.com/nvidia/doca-platform/internal/utils"
+	"github.com/nvidia/doca-platform/pkg/ecpf"
 	ecpfMock "github.com/nvidia/doca-platform/pkg/ecpf/mock"
 	"github.com/nvidia/doca-platform/pkg/ovsmodel"
 	"github.com/nvidia/doca-platform/pkg/ovsutils"
@@ -380,5 +382,120 @@ var _ = Describe("stale ports cleanup", func() {
 		ECPFManagerMock.EXPECT().GetRepresentorForVFServiceInterface(gomock.Any()).Return("pf0vf3", nil).Times(1)
 
 		Expect(sor.removeStalePorts(ctx)).To(Succeed())
+	})
+
+	It("removes stale ports although the representor of a tolerated host VF NSI entry does not exist", func() {
+		nsi := &dpuservicev1.NodeServiceInterfaces{
+			ObjectMeta: metav1.ObjectMeta{Name: "test-nsi-tolerate", Namespace: utils.NSIObjectsNamespace},
+			Spec: dpuservicev1.NodeServiceInterfacesSpec{
+				Node: testNodeName,
+				Type: dpuservicev1.NSITypeSFC,
+				Interfaces: []dpuservicev1.InterfaceEntry{{
+					Name:          "nsi-entry-tolerate",
+					InterfaceType: dpuservicev1.InterfaceTypeVF,
+					VF:            &dpuservicev1.VF{PFID: 0, VFID: 3, MissingRepresentorPolicy: dpuservicev1.MissingRepresentorPolicyTolerate},
+				}},
+			},
+		}
+		Expect(testClient.Create(ctx, nsi)).To(Succeed())
+		cleanupObjects = append(cleanupObjects, nsi)
+		Eventually(func() error {
+			return mgrClient.Get(ctx, client.ObjectKeyFromObject(nsi), &dpuservicev1.NodeServiceInterfaces{})
+		}).Should(Succeed())
+
+		ovsMock.EXPECT().Get(gomock.Any(), gomock.AssignableToTypeOf(&ovsmodel.Bridge{})).DoAndReturn(
+			func(ctx context.Context, bridge *ovsmodel.Bridge) error {
+				bridge.Ports = []string{"1"}
+				return nil
+			},
+		).Times(1)
+
+		ovsConditionalAPIMock.EXPECT().List(gomock.Any(), gomock.Any()).DoAndReturn(
+			func(_ context.Context, ports *[]ovsmodel.Port) error {
+				*ports = []ovsmodel.Port{{Name: "some-port"}}
+				return nil
+			},
+		).Times(1)
+		ovsMock.EXPECT().WhereAll(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(ovsConditionalAPIMock).Times(1)
+		ECPFManagerMock.EXPECT().GetRepresentorForVFServiceInterface(gomock.Any()).Return("", fmt.Errorf("%w on ECPF candidates: 0000:03:00.0", ecpf.ErrRepresentorNotFound)).Times(1)
+		// The entry has no port yet, so only "some-port" is stale.
+		ovsMock.EXPECT().DelPortByName(gomock.Any(), SFCBridge, "some-port", nil).Return(nil).Times(1)
+		Expect(sor.removeStalePorts(ctx)).To(Succeed())
+	})
+
+	It("fails if the representor of a host VF NSI entry does not exist and the policy is Fail", func() {
+		nsi := &dpuservicev1.NodeServiceInterfaces{
+			ObjectMeta: metav1.ObjectMeta{Name: "test-nsi-fail", Namespace: utils.NSIObjectsNamespace},
+			Spec: dpuservicev1.NodeServiceInterfacesSpec{
+				Node: testNodeName,
+				Type: dpuservicev1.NSITypeSFC,
+				Interfaces: []dpuservicev1.InterfaceEntry{{
+					Name:          "nsi-entry-fail",
+					InterfaceType: dpuservicev1.InterfaceTypeVF,
+					VF:            &dpuservicev1.VF{PFID: 0, VFID: 3, MissingRepresentorPolicy: dpuservicev1.MissingRepresentorPolicyFail},
+				}},
+			},
+		}
+		Expect(testClient.Create(ctx, nsi)).To(Succeed())
+		cleanupObjects = append(cleanupObjects, nsi)
+		Eventually(func() error {
+			return mgrClient.Get(ctx, client.ObjectKeyFromObject(nsi), &dpuservicev1.NodeServiceInterfaces{})
+		}).Should(Succeed())
+
+		ovsMock.EXPECT().Get(gomock.Any(), gomock.AssignableToTypeOf(&ovsmodel.Bridge{})).DoAndReturn(
+			func(ctx context.Context, bridge *ovsmodel.Bridge) error {
+				bridge.Ports = []string{"1"}
+				return nil
+			},
+		).Times(1)
+
+		ovsConditionalAPIMock.EXPECT().List(gomock.Any(), gomock.Any()).DoAndReturn(
+			func(_ context.Context, ports *[]ovsmodel.Port) error {
+				*ports = []ovsmodel.Port{{Name: "some-port"}}
+				return nil
+			},
+		).Times(1)
+		ovsMock.EXPECT().WhereAll(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(ovsConditionalAPIMock).Times(1)
+		ECPFManagerMock.EXPECT().GetRepresentorForVFServiceInterface(gomock.Any()).Return("", fmt.Errorf("%w on ECPF candidates: 0000:03:00.0", ecpf.ErrRepresentorNotFound)).Times(1)
+		// No port is removed, because the port of the entry is not known.
+		Expect(sor.removeStalePorts(ctx)).NotTo(Succeed())
+	})
+
+	It("fails if the lookup of the representor of a tolerated host VF NSI entry fails for another reason", func() {
+		nsi := &dpuservicev1.NodeServiceInterfaces{
+			ObjectMeta: metav1.ObjectMeta{Name: "test-nsi-tolerate-lookup-error", Namespace: utils.NSIObjectsNamespace},
+			Spec: dpuservicev1.NodeServiceInterfacesSpec{
+				Node: testNodeName,
+				Type: dpuservicev1.NSITypeSFC,
+				Interfaces: []dpuservicev1.InterfaceEntry{{
+					Name:          "nsi-entry-tolerate-lookup-error",
+					InterfaceType: dpuservicev1.InterfaceTypeVF,
+					VF:            &dpuservicev1.VF{PFID: 0, VFID: 3, MissingRepresentorPolicy: dpuservicev1.MissingRepresentorPolicyTolerate},
+				}},
+			},
+		}
+		Expect(testClient.Create(ctx, nsi)).To(Succeed())
+		cleanupObjects = append(cleanupObjects, nsi)
+		Eventually(func() error {
+			return mgrClient.Get(ctx, client.ObjectKeyFromObject(nsi), &dpuservicev1.NodeServiceInterfaces{})
+		}).Should(Succeed())
+
+		ovsMock.EXPECT().Get(gomock.Any(), gomock.AssignableToTypeOf(&ovsmodel.Bridge{})).DoAndReturn(
+			func(ctx context.Context, bridge *ovsmodel.Bridge) error {
+				bridge.Ports = []string{"1"}
+				return nil
+			},
+		).Times(1)
+
+		ovsConditionalAPIMock.EXPECT().List(gomock.Any(), gomock.Any()).DoAndReturn(
+			func(_ context.Context, ports *[]ovsmodel.Port) error {
+				*ports = []ovsmodel.Port{{Name: "some-port"}}
+				return nil
+			},
+		).Times(1)
+		ovsMock.EXPECT().WhereAll(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(ovsConditionalAPIMock).Times(1)
+		ECPFManagerMock.EXPECT().GetRepresentorForVFServiceInterface(gomock.Any()).Return("", errors.New("devlink failed")).Times(1)
+		// No port is removed, because the port of the entry is not known.
+		Expect(sor.removeStalePorts(ctx)).NotTo(Succeed())
 	})
 })

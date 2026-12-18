@@ -483,6 +483,10 @@ func (r *ServiceChainReconciler) resolveSwitchPort(ctx context.Context, sc *dpus
 	if isValid, reason := candidate.ready(); !isValid {
 		return "", fmt.Errorf("invalid service interface: %s", reason)
 	}
+	// An entry whose missing VF representor is tolerated is ready, but it has no port yet.
+	if candidate.vfRepresentorMissing != nil && candidate.vfRepresentorMissing() {
+		return "", &vfRepresentorMissingError{entry: candidate.condition}
+	}
 	return r.getPortNameForInterfaceEntry(ctx, sc.Namespace, candidate.spec, candidate.condition)
 }
 
@@ -512,6 +516,12 @@ func (r *ServiceChainReconciler) reconcileFlows(ctx context.Context, sc *dpuserv
 	// don't fail immediately, operate on best effort basis to enable partial chains
 	// to enable some of the traffic to pass
 	ports, errs := r.buildChainPorts(ctx, sc, nsi, representors)
+	// A port whose missing VF representor is tolerated is left out of the flows, which is not an error. The
+	// NodeServiceInterfaces watch reconciles this ServiceChain again once the VF representor exists.
+	missing, errs := splitVFRepresentorMissingErrors(errs)
+	if len(missing) > 0 {
+		ctrllog.FromContext(ctx).V(2).Info("Leaving out ports that wait for their VF representor", "entries", missing)
+	}
 	// Applied fire-and-forget every reconcile: ovs-ofctl is idempotent, so this is harmless.
 	if err := r.SC.GenerateAndApplyOpenFlows(ctx, ports, hashedName); err != nil {
 		errs = append(errs, err)

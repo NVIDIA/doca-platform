@@ -453,21 +453,22 @@ var _ = Describe("node service interfaces controller", func() {
 
 			storedEntry := findSpecEntry(nsi, entry.Name)
 			Expect(nsi.IsEntryReady(storedEntry)).To(BeFalse())
+			Expect(nsi.IsVFEntryReadyWithoutRepresentor(storedEntry)).To(BeFalse())
 			Expect(conditions.Get(nsi.GetEntryStatus(entry.Name), conditions.TypeReady)).To(And(
 				HaveField("Status", metav1.ConditionFalse),
 				HaveField("Reason", string(conditions.ReasonError)),
-				HaveField("Message", hostVFMissingMessage(entry.VF)),
+				HaveField("Message", vfRepresentorMissingMessage(entry.VF)),
 			))
 			Expect(conditions.Get(nsi.GetEntryStatus(entry.Name), dpuservicev1.RepresentorPresent)).To(And(
 				HaveField("Status", metav1.ConditionFalse),
 				HaveField("Reason", string(conditions.ReasonPending)),
-				HaveField("Message", hostVFMissingMessage(entry.VF)),
+				HaveField("Message", vfRepresentorMissingMessage(entry.VF)),
 			))
 			// The condition of the NodeServiceInterfaces shows the same message, not the lookup error.
 			Expect(conditions.Get(nsi, dpuservicev1.NodeServiceInterfacesReconciled)).To(And(
 				HaveField("Status", metav1.ConditionFalse),
 				HaveField("Reason", string(conditions.ReasonError)),
-				HaveField("Message", ContainSubstring("entry "+entry.Name+": "+hostVFMissingMessage(entry.VF))),
+				HaveField("Message", ContainSubstring("entry "+entry.Name+": "+vfRepresentorMissingMessage(entry.VF))),
 				HaveField("Message", Not(ContainSubstring("no representor found"))),
 			))
 		})
@@ -488,6 +489,7 @@ var _ = Describe("node service interfaces controller", func() {
 			Expect(testClient.Get(ctx, client.ObjectKeyFromObject(nsi), nsi)).To(Succeed())
 			storedEntry := findSpecEntry(nsi, entry.Name)
 			Expect(nsi.IsEntryReady(storedEntry)).To(BeTrue())
+			Expect(nsi.IsVFEntryReadyWithoutRepresentor(storedEntry)).To(BeFalse())
 			Expect(conditions.Get(nsi.GetEntryStatus(entry.Name), conditions.TypeReady)).To(And(
 				HaveField("Status", metav1.ConditionTrue),
 				HaveField("Reason", string(conditions.ReasonSuccess)),
@@ -544,7 +546,7 @@ var _ = Describe("node service interfaces controller", func() {
 				HaveField("Reason", string(conditions.ReasonError)),
 				HaveField("Message", ContainSubstring("no representor found")),
 			))
-			// Only the missing representor of a host VF is reported as Pending.
+			// Only the missing representor of a VF is reported as Pending.
 			Expect(conditions.Get(nsi.GetEntryStatus(entry.Name), dpuservicev1.RepresentorPresent)).To(And(
 				HaveField("Status", metav1.ConditionFalse),
 				HaveField("Reason", string(conditions.ReasonError)),
@@ -552,7 +554,7 @@ var _ = Describe("node service interfaces controller", func() {
 			))
 		})
 
-		It("reports the error itself for a VF of the DPU itself, which the host does not create", func() {
+		It("explains the missing VF for a VF of the DPU itself as well, because the controller number does not matter", func() {
 			entry := vfEntry()
 			entry.VF.NICSelector = &dpuservicev1.NICSelectorSpec{
 				Type:             dpuservicev1.NICSelectorTypeDPU,
@@ -563,13 +565,12 @@ var _ = Describe("node service interfaces controller", func() {
 			nsi, _ := reconcileEntry(entry)
 			Expect(conditions.Get(nsi.GetEntryStatus(entry.Name), conditions.TypeReady)).To(And(
 				HaveField("Reason", string(conditions.ReasonError)),
-				HaveField("Message", ContainSubstring("no representor found")),
+				HaveField("Message", vfRepresentorMissingMessage(entry.VF)),
 			))
-			// Only the missing representor of a host VF is reported as Pending.
 			Expect(conditions.Get(nsi.GetEntryStatus(entry.Name), dpuservicev1.RepresentorPresent)).To(And(
 				HaveField("Status", metav1.ConditionFalse),
-				HaveField("Reason", string(conditions.ReasonError)),
-				HaveField("Message", representorNotFoundMessage),
+				HaveField("Reason", string(conditions.ReasonPending)),
+				HaveField("Message", "Representor (controller 0, PF 0, VF 3) does not exist yet."),
 			))
 			Expect(conditions.Get(nsi, dpuservicev1.NodeServiceInterfacesReconciled)).To(
 				HaveField("Reason", string(conditions.ReasonError)))
@@ -591,8 +592,156 @@ var _ = Describe("node service interfaces controller", func() {
 			Expect(conditions.Get(nsi.GetEntryStatus(entry.Name), dpuservicev1.RepresentorPresent)).To(And(
 				HaveField("Status", metav1.ConditionFalse),
 				HaveField("Reason", string(conditions.ReasonPending)),
-				HaveField("Message", hostVFMissingMessage(entry.VF)),
+				HaveField("Message", vfRepresentorMissingMessage(entry.VF)),
 			))
+		})
+
+		It("reports an error for a missing host VF when the policy is Fail", func() {
+			entry := vfEntry()
+			entry.VF.MissingRepresentorPolicy = dpuservicev1.MissingRepresentorPolicyFail
+			ecpfManagerMock.EXPECT().GetRepresentorForVFServiceInterface(gomock.Any()).Return("", errMissing)
+
+			nsi, _ := reconcileEntry(entry)
+			Expect(nsi.IsEntryReady(findSpecEntry(nsi, entry.Name))).To(BeFalse())
+			Expect(conditions.Get(nsi.GetEntryStatus(entry.Name), conditions.TypeReady)).To(And(
+				HaveField("Reason", string(conditions.ReasonError)),
+				HaveField("Message", vfRepresentorMissingMessage(entry.VF)),
+			))
+			Expect(conditions.Get(nsi.GetEntryStatus(entry.Name), dpuservicev1.RepresentorPresent)).To(And(
+				HaveField("Status", metav1.ConditionFalse),
+				HaveField("Reason", string(conditions.ReasonPending)),
+				HaveField("Message", vfRepresentorMissingMessage(entry.VF)),
+			))
+		})
+
+		Context("and the entry tolerates a missing representor", func() {
+			toleratingEntry := func() dpuservicev1.InterfaceEntry {
+				entry := vfEntry()
+				entry.VF.MissingRepresentorPolicy = dpuservicev1.MissingRepresentorPolicyTolerate
+				return entry
+			}
+
+			It("sets the entry Ready while RepresentorPresent is False and keeps re-checking", func() {
+				entry := toleratingEntry()
+				ecpfManagerMock.EXPECT().GetRepresentorForVFServiceInterface(gomock.Any()).Return("", errMissing)
+
+				nsi, result := reconcileEntry(entry)
+				Expect(result.RequeueAfter).To(Equal(requeueIntervalMissingRepresentor))
+
+				storedEntry := findSpecEntry(nsi, entry.Name)
+				Expect(nsi.IsEntryReady(storedEntry)).To(BeTrue())
+				Expect(nsi.IsVFEntryReadyWithoutRepresentor(storedEntry)).To(BeTrue())
+				// Ready is True as for a connected entry. RepresentorPresent tells that the host VF is missing.
+				Expect(conditions.Get(nsi.GetEntryStatus(entry.Name), conditions.TypeReady)).To(And(
+					HaveField("Status", metav1.ConditionTrue),
+					HaveField("Reason", string(conditions.ReasonSuccess)),
+					HaveField("Message", BeEmpty()),
+				))
+				Expect(conditions.Get(nsi.GetEntryStatus(entry.Name), dpuservicev1.RepresentorPresent)).To(And(
+					HaveField("Status", metav1.ConditionFalse),
+					HaveField("Reason", string(conditions.ReasonPending)),
+					HaveField("Message", vfRepresentorMissingMessage(entry.VF)),
+				))
+				// Everything else follows from the status of the entry's Ready condition.
+				Expect(conditions.Get(nsi, dpuservicev1.NodeServiceInterfacesReconciled)).To(And(
+					HaveField("Status", metav1.ConditionTrue),
+					HaveField("Reason", string(conditions.ReasonSuccess)),
+					HaveField("Message", BeEmpty()),
+				))
+				Expect(conditions.IsTrue(nsi, conditions.TypeReady)).To(BeTrue())
+			})
+
+			It("connects the VF and sets RepresentorPresent once the representor exists", func() {
+				entry := toleratingEntry()
+				ecpfManagerMock.EXPECT().GetRepresentorForVFServiceInterface(gomock.Any()).Return("", errMissing)
+				nsi, _ := reconcileEntry(entry)
+
+				ecpfManagerMock.EXPECT().GetRepresentorForVFServiceInterface(gomock.Any()).Return("pf0vf3", nil)
+				ovsMock.EXPECT().AddPort(gomock.Any(), gomock.Any()).Return(nil)
+				ovsMock.EXPECT().SetIfaceExternalIDs(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+				ovsMock.EXPECT().SetPortExternalIDs(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+				result, err := nsir.Reconcile(ctx, reconcileReq(nsi))
+				Expect(err).To(Succeed())
+				Expect(result.RequeueAfter).To(Equal(RequeueIntervalSuccess))
+
+				Expect(testClient.Get(ctx, client.ObjectKeyFromObject(nsi), nsi)).To(Succeed())
+				storedEntry := findSpecEntry(nsi, entry.Name)
+				Expect(nsi.IsEntryReady(storedEntry)).To(BeTrue())
+				Expect(nsi.IsVFEntryReadyWithoutRepresentor(storedEntry)).To(BeFalse())
+				Expect(conditions.Get(nsi.GetEntryStatus(entry.Name), conditions.TypeReady)).To(And(
+					HaveField("Status", metav1.ConditionTrue),
+					HaveField("Reason", string(conditions.ReasonSuccess)),
+					HaveField("Message", BeEmpty()),
+				))
+				Expect(conditions.Get(nsi.GetEntryStatus(entry.Name), dpuservicev1.RepresentorPresent)).To(And(
+					HaveField("Status", metav1.ConditionTrue),
+					HaveField("Reason", string(conditions.ReasonSuccess)),
+					HaveField("Message", BeEmpty()),
+				))
+				Expect(conditions.Get(nsi, dpuservicev1.NodeServiceInterfacesReconciled)).To(And(
+					HaveField("Status", metav1.ConditionTrue),
+					HaveField("Reason", string(conditions.ReasonSuccess)),
+				))
+			})
+
+			It("still reports an error when the representor lookup itself fails", func() {
+				entry := toleratingEntry()
+				ecpfManagerMock.EXPECT().GetRepresentorForVFServiceInterface(gomock.Any()).Return("", errors.New("devlink failed"))
+
+				nsi, _ := reconcileEntry(entry)
+				storedEntry := findSpecEntry(nsi, entry.Name)
+				Expect(nsi.IsEntryReady(storedEntry)).To(BeFalse())
+				Expect(nsi.IsVFEntryReadyWithoutRepresentor(storedEntry)).To(BeFalse())
+				Expect(conditions.Get(nsi.GetEntryStatus(entry.Name), conditions.TypeReady)).To(And(
+					HaveField("Status", metav1.ConditionFalse),
+					HaveField("Reason", string(conditions.ReasonError)),
+				))
+				Expect(conditions.Get(nsi.GetEntryStatus(entry.Name), dpuservicev1.RepresentorPresent)).To(And(
+					HaveField("Status", metav1.ConditionFalse),
+					HaveField("Reason", string(conditions.ReasonError)),
+					HaveField("Message", representorNotCheckedMessage),
+				))
+				Expect(conditions.Get(nsi, dpuservicev1.NodeServiceInterfacesReconciled)).To(
+					HaveField("Reason", string(conditions.ReasonError)))
+			})
+
+			It("tolerates the missing representor of a VF of the DPU itself as well, because the user chose the policy", func() {
+				entry := toleratingEntry()
+				entry.VF.NICSelector = &dpuservicev1.NICSelectorSpec{
+					Type:             dpuservicev1.NICSelectorTypeDPU,
+					ControllerNumber: ptr.To[int32](0),
+				}
+				ecpfManagerMock.EXPECT().GetRepresentorForVFServiceInterface(gomock.Any()).Return("", errMissing)
+
+				nsi, result := reconcileEntry(entry)
+				Expect(result.RequeueAfter).To(Equal(requeueIntervalMissingRepresentor))
+				Expect(nsi.IsVFEntryReadyWithoutRepresentor(findSpecEntry(nsi, entry.Name))).To(BeTrue())
+				Expect(conditions.Get(nsi.GetEntryStatus(entry.Name), dpuservicev1.RepresentorPresent)).To(And(
+					HaveField("Status", metav1.ConditionFalse),
+					HaveField("Reason", string(conditions.ReasonPending)),
+				))
+			})
+
+			It("reports an error when another entry fails while the missing host VF is tolerated", func() {
+				vf, pf := toleratingEntry(), pfEntry()
+				nsi := newNSI(vf, pf)
+				controllerutil.AddFinalizer(nsi, dpuservicev1.NodeServiceInterfacesFinalizer)
+				Expect(testClient.Create(ctx, nsi)).To(Succeed())
+				cleanupObjects = append(cleanupObjects, nsi)
+
+				ecpfManagerMock.EXPECT().GetRepresentorForVFServiceInterface(gomock.Any()).Return("", errMissing)
+				ecpfManagerMock.EXPECT().GetRepresentorForPFServiceInterface(gomock.Any()).Return("", errors.New("devlink failed"))
+				_, err := nsir.Reconcile(ctx, reconcileReq(nsi))
+				Expect(err).To(Succeed())
+
+				Expect(testClient.Get(ctx, client.ObjectKeyFromObject(nsi), nsi)).To(Succeed())
+				Expect(nsi.IsVFEntryReadyWithoutRepresentor(findSpecEntry(nsi, vf.Name))).To(BeTrue())
+				Expect(conditions.Get(nsi, dpuservicev1.NodeServiceInterfacesReconciled)).To(And(
+					HaveField("Status", metav1.ConditionFalse),
+					HaveField("Reason", string(conditions.ReasonError)),
+					HaveField("Message", And(ContainSubstring("devlink failed"), Not(ContainSubstring("waiting for its VF representor")))),
+				))
+			})
 		})
 	})
 

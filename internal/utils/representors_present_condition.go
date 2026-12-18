@@ -105,7 +105,7 @@ func (s *RepresentorsPresentSummary) SetCondition(obj conditions.GetSet, scope R
 		messages = append(messages, fmt.Sprintf("Representor check failed %s", listSources(scope, s.failed)))
 	}
 	if len(s.missing) > 0 {
-		messages = append(messages, fmt.Sprintf("A VF representor does not exist yet %s\nIt appears once the VF is created on the host.", listSources(scope, s.missing)))
+		messages = append(messages, fmt.Sprintf("A VF representor does not exist yet %s\nIt appears once the VF is created.", listSources(scope, s.missing)))
 	}
 
 	if len(messages) > 0 {

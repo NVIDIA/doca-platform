@@ -61,7 +61,7 @@ func TestRepresentorsPresentSummary(t *testing.T) {
 			sources:     map[string]*metav1.Condition{"b": missing, "c": present, "a": missing},
 			wantStatus:  metav1.ConditionFalse,
 			wantReason:  conditions.ReasonPending,
-			wantMessage: "A VF representor does not exist yet in the DPU clusters:\n* a\n* b\nIt appears once the VF is created on the host.",
+			wantMessage: "A VF representor does not exist yet in the DPU clusters:\n* a\n* b\nIt appears once the VF is created.",
 		},
 		{
 			name:        "False with the reason Error if a source could not tell",
@@ -76,7 +76,7 @@ func TestRepresentorsPresentSummary(t *testing.T) {
 			wantStatus: metav1.ConditionFalse,
 			wantReason: conditions.ReasonError,
 			wantMessage: "Representor check failed in the DPU clusters:\n* b\n" +
-				"A VF representor does not exist yet in the DPU clusters:\n* a\nIt appears once the VF is created on the host.",
+				"A VF representor does not exist yet in the DPU clusters:\n* a\nIt appears once the VF is created.",
 		},
 		{
 			name:        "Unknown if a source does not report the condition",
@@ -93,7 +93,7 @@ func TestRepresentorsPresentSummary(t *testing.T) {
 			wantStatus: metav1.ConditionFalse,
 			wantReason: conditions.ReasonPending,
 			wantMessage: "A VF representor does not exist yet in the DPU clusters:\n* a\n* b\n* c\n... and 4 more\n" +
-				"It appears once the VF is created on the host.",
+				"It appears once the VF is created.",
 		},
 		{
 			name:        "lists three sources without saying that there are more",
@@ -111,14 +111,14 @@ func TestRepresentorsPresentSummary(t *testing.T) {
 			wantReason: conditions.ReasonError,
 			wantMessage: "Representor check failed in the DPU clusters:\n* e\n* f\n* g\n... and 2 more\n" +
 				"A VF representor does not exist yet in the DPU clusters:\n* a\n* b\n* c\n... and 1 more\n" +
-				"It appears once the VF is created on the host.",
+				"It appears once the VF is created.",
 		},
 		{
 			name:        "False wins over a source that does not report the condition",
 			sources:     map[string]*metav1.Condition{"a": nil, "b": missing},
 			wantStatus:  metav1.ConditionFalse,
 			wantReason:  conditions.ReasonPending,
-			wantMessage: "A VF representor does not exist yet in the DPU clusters:\n* b\nIt appears once the VF is created on the host.",
+			wantMessage: "A VF representor does not exist yet in the DPU clusters:\n* b\nIt appears once the VF is created.",
 		},
 	}
 	for _, tt := range tests {

@@ -510,12 +510,12 @@ var _ = Describe("service interface controller", func() {
 			Expect(meta.FindStatusCondition(si.Status.Conditions, string(dpuservicev1.ServiceInterfaceReconciled))).To(And(
 				HaveField("Status", metav1.ConditionFalse),
 				HaveField("Reason", string(dpfconditions.ReasonError)),
-				HaveField("Message", "Error occurred: "+hostVFMissingMessage(si.GetVF())),
+				HaveField("Message", "Error occurred: "+vfRepresentorMissingMessage(si.GetVF())),
 			))
 			Expect(meta.FindStatusCondition(si.Status.Conditions, string(dpuservicev1.RepresentorPresent))).To(And(
 				HaveField("Status", metav1.ConditionFalse),
 				HaveField("Reason", string(dpfconditions.ReasonPending)),
-				HaveField("Message", hostVFMissingMessage(si.GetVF())),
+				HaveField("Message", vfRepresentorMissingMessage(si.GetVF())),
 			))
 		})
 
@@ -552,7 +552,7 @@ var _ = Describe("service interface controller", func() {
 			))
 		})
 
-		It("reports the error itself for a VF of the DPU itself, which the host does not create", func() {
+		It("explains the missing VF for a VF of the DPU itself as well, because the controller number does not matter", func() {
 			ecpfManagerMock.EXPECT().GetRepresentorForVFServiceInterface(gomock.Any()).Return("", errMissing)
 
 			spec := *vfIfaceSpec.DeepCopy()
@@ -574,12 +574,12 @@ var _ = Describe("service interface controller", func() {
 			Expect(testClient.Get(ctx, req.NamespacedName, si)).To(Succeed())
 			Expect(meta.FindStatusCondition(si.Status.Conditions, string(dpuservicev1.ServiceInterfaceReconciled))).To(And(
 				HaveField("Status", metav1.ConditionFalse),
-				HaveField("Message", ContainSubstring("no representor found")),
+				HaveField("Message", ContainSubstring("Representor (controller 0, PF 1, VF 2) does not exist yet.")),
 			))
 			Expect(meta.FindStatusCondition(si.Status.Conditions, string(dpuservicev1.RepresentorPresent))).To(And(
 				HaveField("Status", metav1.ConditionFalse),
-				HaveField("Reason", string(dpfconditions.ReasonError)),
-				HaveField("Message", representorNotFoundMessage),
+				HaveField("Reason", string(dpfconditions.ReasonPending)),
+				HaveField("Message", "Representor (controller 0, PF 1, VF 2) does not exist yet."),
 			))
 		})
 	})

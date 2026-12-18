@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	dpuservicev1 "github.com/nvidia/doca-platform/api/dpuservice/v1alpha1"
 	"github.com/nvidia/doca-platform/internal/features"
@@ -50,12 +51,12 @@ const (
 	representorNotCheckedMessage = "Cannot tell whether the representor exists because the lookup failed."
 
 	// representorNotFoundMessage is the message of the RepresentorPresent condition of an interface whose
-	// representor does not exist, while it is not the representor of a host VF that the host creates later.
+	// representor does not exist, while it is not the representor of a VF, which can be created later.
 	representorNotFoundMessage = "Representor does not exist."
 
-	// localControllerNumber is the controller number of the DPU itself. A VF with this controller number is a VF
-	// of the DPU, any other controller number selects a VF of the host.
-	localControllerNumber = 0
+	// requeueIntervalMissingRepresentor is the interval for checking again whether a tolerated VF representor
+	// exists. The representor can appear at any time without an event.
+	requeueIntervalMissingRepresentor = 20 * time.Second
 )
 
 // NodeServiceInterfacesReconciler reconciles SFC-owned NodeServiceInterfaces objects.
@@ -160,15 +161,25 @@ func (r *NodeServiceInterfacesReconciler) reconcileEntry(ctx context.Context, ns
 		return nil
 	}
 
-	err := addInterfacesToOvsTraced(ctx, r.OVS, r.ECPFManager, entry, entry.Name, nsi.IsEntryReady(entry))
+	// An entry that is Ready without its representor is not connected yet.
+	connected := nsi.IsEntryReady(entry) && !nsi.IsVFEntryReadyWithoutRepresentor(entry)
+	err := addInterfacesToOvsTraced(ctx, r.OVS, r.ECPFManager, entry, entry.Name, connected)
 	setRepresentorPresentCondition(condView, entry, err)
 	if err != nil {
+		vfRepresentorMissing := isVFRepresentorMissing(entry, err)
+		if vfRepresentorMissing && toleratesMissingRepresentor(entry) {
+			log.V(2).Info("VF representor does not exist yet, which is tolerated", "entry", entry.Name, "details", err.Error())
+			// The entry is Ready although its interface is not connected. RepresentorPresent tells that.
+			conditions.AddTrue(condView, conditions.TypeReady)
+			entryStatus.SetObservedSpecHash(entry)
+			return &vfRepresentorMissingError{entry: entry.Name}
+		}
 		log.Error(err, "failed to reconcile interface", "entry", entry.Name)
 		message := conditions.ConditionMessage(fmt.Sprintf("Error occurred: %v", err))
-		if isHostVFMissing(entry, err) {
+		if vfRepresentorMissing {
 			// The lookup error lists every ECPF candidate. It is logged above. The status tells what is missing
 			// instead, in the entry and in the conditions of the NodeServiceInterfaces.
-			message = conditions.ConditionMessage(hostVFMissingMessage(entry.GetVF()))
+			message = conditions.ConditionMessage(vfRepresentorMissingMessage(entry.GetVF()))
 			err = fmt.Errorf("entry %s: %s", entry.Name, message)
 		}
 		conditions.AddFalse(condView, conditions.TypeReady, conditions.ReasonError, message)
@@ -231,6 +242,7 @@ func (r *NodeServiceInterfacesReconciler) Reconcile(ctx context.Context, req ctr
 		}
 	}
 
+	missing, errs := splitVFRepresentorMissingErrors(errs)
 	if len(errs) > 0 {
 		err := kerrors.NewAggregate(errs)
 		setFalseNodeServiceInterfacesReconciledCondition(err, nsi)
@@ -239,6 +251,11 @@ func (r *NodeServiceInterfacesReconciler) Reconcile(ctx context.Context, req ctr
 	}
 
 	setTrueNodeServiceInterfacesReconciledCondition(nsi)
+	if len(missing) > 0 {
+		// A tolerated VF representor is still missing. Its representor can appear at any time without an event, so
+		// keep re-checking.
+		return ctrl.Result{RequeueAfter: requeueIntervalMissingRepresentor}, nil
+	}
 	return requeueSuccess()
 }
 
@@ -336,8 +353,8 @@ func setRepresentorPresentCondition(obj conditions.GetSet, entry interfaceEntryS
 		// The interface is connected, or it failed in OVS. In both cases the lookup found the representor, or
 		// the interface type has no representor lookup.
 		conditions.AddTrue(obj, dpuservicev1.RepresentorPresent)
-	case isHostVFMissing(entry, err):
-		conditions.AddFalse(obj, dpuservicev1.RepresentorPresent, conditions.ReasonPending, conditions.ConditionMessage(hostVFMissingMessage(entry.GetVF())))
+	case isVFRepresentorMissing(entry, err):
+		conditions.AddFalse(obj, dpuservicev1.RepresentorPresent, conditions.ReasonPending, conditions.ConditionMessage(vfRepresentorMissingMessage(entry.GetVF())))
 	case errors.Is(err, ecpf.ErrRepresentorNotFound):
 		// The lookup worked and found no representor. Nothing creates it later, so this is an error.
 		conditions.AddFalse(obj, dpuservicev1.RepresentorPresent, conditions.ReasonError, representorNotFoundMessage)
@@ -347,29 +364,54 @@ func setRepresentorPresentCondition(obj conditions.GetSet, entry interfaceEntryS
 	}
 }
 
-// isHostInterface reports whether entry depends on the host, which is the case for a host VF.
-// Only a VF of the host is created later, by the host. A VF of the DPU itself is created by the DPF agent
-// at the end of the provisioning and at every reboot.
-// The entry is a NodeServiceInterfaces entry or a legacy ServiceInterface.
-func isHostInterface(entry interfaceEntrySpec) bool {
-	if entry.GetInterfaceType() != dpuservicev1.InterfaceTypeVF {
-		return false
-	}
-	vf := entry.GetVF()
-	return vf != nil && vf.NICSelector.GetControllerNumber() != localControllerNumber
+// toleratesMissingRepresentor reports whether the VF entry is Ready although its representor does not exist
+// yet. The setting comes from the DPUServiceInterface.
+func toleratesMissingRepresentor(entry *dpuservicev1.InterfaceEntry) bool {
+	return isVFInterface(entry) && entry.GetVF().MissingRepresentorPolicy == dpuservicev1.MissingRepresentorPolicyTolerate
 }
 
-// hostVFMissingMessage returns the message of the RepresentorPresent condition of a host VF whose representor
+// isVFInterface reports whether entry is a VF, whose representor can appear later: it only exists once the VF
+// is created. The controller number of the VF does not matter. It cannot tell reliably whether the host or the
+// DPU creates the VF, because the controller numbers differ between devices.
+// The entry is a NodeServiceInterfaces entry or a legacy ServiceInterface.
+func isVFInterface(entry interfaceEntrySpec) bool {
+	return entry.GetInterfaceType() == dpuservicev1.InterfaceTypeVF && entry.GetVF() != nil
+}
+
+// vfRepresentorMissingMessage returns the message of the RepresentorPresent condition of a VF whose representor
 // does not exist yet. It is the message of the condition that fails because of that as well: Ready of a
 // NodeServiceInterfaces entry, and ServiceInterfaceReconciled of a legacy ServiceInterface. It names the VF,
-// because a wrong pfID, vfID or controllerNumber looks the same as a VF that the host has not created yet.
-func hostVFMissingMessage(vf *dpuservicev1.VF) string {
+// because a wrong pfID, vfID or controllerNumber looks the same as a VF that is not created yet.
+func vfRepresentorMissingMessage(vf *dpuservicev1.VF) string {
 	return fmt.Sprintf("Representor (controller %d, PF %d, VF %d) does not exist yet.",
 		vf.NICSelector.GetControllerNumber(), vf.PFID, vf.VFID)
 }
 
-// isHostVFMissing reports whether err means that the representor of a host VF entry does not exist yet.
+// isVFRepresentorMissing reports whether err means that the representor of a VF entry does not exist yet.
 // For every other entry a missing representor is an error.
-func isHostVFMissing(entry interfaceEntrySpec, err error) bool {
-	return isHostInterface(entry) && errors.Is(err, ecpf.ErrRepresentorNotFound)
+func isVFRepresentorMissing(entry interfaceEntrySpec, err error) bool {
+	return isVFInterface(entry) && errors.Is(err, ecpf.ErrRepresentorNotFound)
+}
+
+// vfRepresentorMissingError marks a VF interface entry whose representor does not exist on the DPU yet, while
+// the entry tolerates that. The entry is Ready, so this is not a failure.
+type vfRepresentorMissingError struct {
+	entry string
+}
+
+func (e *vfRepresentorMissingError) Error() string {
+	return fmt.Sprintf("NodeServiceInterfaces entry %s is waiting for its VF representor", e.entry)
+}
+
+// splitVFRepresentorMissingErrors separates the entries whose missing VF representor is tolerated from real errors.
+func splitVFRepresentorMissingErrors(errs []error) (missing []string, remaining []error) {
+	for _, err := range errs {
+		var missingErr *vfRepresentorMissingError
+		if errors.As(err, &missingErr) {
+			missing = append(missing, missingErr.entry)
+			continue
+		}
+		remaining = append(remaining, err)
+	}
+	return missing, remaining
 }

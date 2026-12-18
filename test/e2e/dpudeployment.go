@@ -35,6 +35,7 @@ import (
 	"github.com/nvidia/doca-platform/internal/utils"
 	"github.com/nvidia/doca-platform/pkg/conditions"
 	testutils "github.com/nvidia/doca-platform/test/utils"
+	"github.com/nvidia/doca-platform/test/utils/dpuservice"
 	"github.com/nvidia/doca-platform/test/utils/metrics"
 	argov1 "github.com/nvidia/doca-platform/third_party/forked/argoproj/argo-cd/pkg/apis/application/v1alpha1"
 
@@ -64,6 +65,10 @@ const (
 	// ArgoCD Application is only re-evaluated on the periodic ArgoCD resync, so this must stay greater than the
 	// ArgoCD resync period (including jitter).
 	dpfOperatorConfigReadyTimeout = 5 * time.Minute
+
+	// missingHostVFName is the name of the DPUServiceInterface for the host VF that does not exist, and the value of
+	// its "vf" label that a port of the DPUDeployment matches.
+	missingHostVFName = "dpudeployment-missing-host-vf"
 )
 
 // useFlavorTemplate reports whether the DPUDeployment full-creation flow should render a
@@ -782,8 +787,31 @@ func ValidateDPUDeploymentFullCreation(ctx context.Context, input *systemTestInp
 						},
 					},
 				},
+				// A host VF that does not exist, like a VF that the host creates only after the DPU is ready. The
+				// DPUDeployment and its disruptive upgrades must not wait for it.
+				{
+					ServiceInterface: &dpuservicev1.ServiceIfc{
+						MatchLabels: map[string]string{"vf": missingHostVFName},
+					},
+				},
 			},
 		}
+		By("Create a DPUServiceInterface for a host VF that does not exist, with the policy Tolerate")
+		missingHostVFDPUServiceInterface := &dpuservicev1.DPUServiceInterface{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      missingHostVFName,
+				Namespace: dpfOperatorSystemNamespace,
+				Labels:    CleanupScope.Suite,
+			},
+		}
+		dpuservice.SetDPUServiceInterfaceVF(missingHostVFDPUServiceInterface, dpuservice.TestDPUServiceInterfaceConfig{
+			PFIndex: 0,
+			// No host of the e2e setups creates this VF: the DPUFlavors set NUM_OF_VFS to at most 46.
+			VFIndex: 200,
+			Labels:  map[string]string{"vf": missingHostVFName},
+		})
+		missingHostVFDPUServiceInterface.Spec.Template.Spec.Template.Spec.VF.MissingRepresentorPolicy = dpuservicev1.MissingRepresentorPolicyTolerate
+		Expect(client.IgnoreAlreadyExists(input.client.Create(ctx, missingHostVFDPUServiceInterface))).To(Succeed())
 	}
 
 	if input.hostOSInitToggle && input.dpuFlavor != nil {
@@ -903,6 +931,8 @@ func VerifyDPUDeploymentIsReady(ctx context.Context, input *systemTestInput) {
 		g.Expect(input.client.Get(ctx, client.ObjectKeyFromObject(dpuDeployment), dpuDeployment)).To(Succeed())
 		g.Expect(conditions.IsTrue(dpuDeployment, conditions.TypeReady)).To(BeTrue())
 	}).WithTimeout(15 * time.Minute).WithPolling(1 * time.Second).Should(Succeed())
+
+	verifyMissingHostVFTolerated(ctx, input.client, dpuDeployment)
 }
 
 // ValidateDPUDeploymentDPUServiceDisruptiveUpgradeDrain validates that DPUDeployment disruptive upgrade flow for
@@ -1115,6 +1145,9 @@ func ValidateDPUDeploymentDPUServiceDisruptiveUpgradeDrain(ctx context.Context, 
 			g.Expect(pod.Labels).To(HaveKeyWithValue("test-disruptive-upgrade", "true"))
 		}
 	}).WithTimeout(5 * time.Minute).Should(Succeed())
+
+	// The disruptive upgrade went through although the host VF of the DPUServiceChain still does not exist.
+	verifyMissingHostVFTolerated(ctx, input.client, dpuDeployment)
 }
 
 // ValidateDPUDeploymentDPUServiceDisruptiveUpgradeHold validates that DPUDeployment disruptive upgrade flow for
@@ -1370,6 +1403,9 @@ func ValidateDPUDeploymentDPUServiceDisruptiveUpgradeHold(ctx context.Context, i
 			fmt.Sprintf("expected all %d DPUs to be ready, but only %d are ready",
 				input.totalDPUs(), readyDPUs))
 	}).WithTimeout(5 * time.Minute).WithPolling(1 * time.Second).Should(Succeed())
+
+	// The disruptive upgrade went through although the host VF of the DPUServiceChain still does not exist.
+	verifyMissingHostVFTolerated(ctx, input.client, dpuDeployment)
 }
 
 // ValidateDPUDeploymentDPUServiceDisruptiveUpgradeBadConfigurationAndBack validates that DPUDeployment disruptive upgrade flow
@@ -1907,6 +1943,9 @@ func ValidateDPUDeploymentDPUServiceChainDisruptiveUpgradeDrain(ctx context.Cont
 			g.Expect(*serviceChain.Spec.Switches[0].ServiceMTU).To(Equal(testMTUValue))
 		}
 	}).WithTimeout(5 * time.Minute).Should(Succeed())
+
+	// The disruptive upgrade went through although the host VF of the DPUServiceChain still does not exist.
+	verifyMissingHostVFTolerated(ctx, input.client, dpuDeployment)
 }
 
 // ValidateDPUDeploymentDPUServiceChainDisruptiveUpgradeHold validates that DPUDeployment disruptive upgrade flow for
@@ -2101,6 +2140,9 @@ func ValidateDPUDeploymentDPUServiceChainDisruptiveUpgradeHold(ctx context.Conte
 			fmt.Sprintf("expected all %d DPUs to be ready, but only %d are ready",
 				input.totalDPUs(), readyDPUs))
 	}).WithTimeout(5 * time.Minute).WithPolling(1 * time.Second).Should(Succeed())
+
+	// The disruptive upgrade went through although the host VF of the DPUServiceChain still does not exist.
+	verifyMissingHostVFTolerated(ctx, input.client, dpuDeployment)
 }
 
 // ValidateDPUDeploymentDPUServiceChainDisruptiveUpgradeBadConfigurationAndBack validates that the DPUDeployment
@@ -2321,6 +2363,45 @@ func ValidateDPUDeploymentDPUServiceChainDisruptiveUpgradeBadConfigurationAndBac
 		g.Expect(foundNewReadyServiceChain).To(BeTrue(), "Expected to find the new ready ServiceChain on the previously drained node")
 		g.Expect(foundIntactServiceChain).To(BeTrue(), "Expected to find the intact ServiceChain on the non-drained node")
 	}).WithTimeout(15 * time.Minute).Should(Succeed())
+}
+
+// verifyMissingHostVFTolerated verifies that the host VF, which a port of the DPUDeployment uses, still does not
+// exist and is tolerated: the DPUServiceInterface of the host VF and the DPUServiceChains of the DPUDeployment are
+// Ready and report in RepresentorsPresent that a VF representor does not exist yet. The DPUDeployment has no such
+// port on OCP.
+func verifyMissingHostVFTolerated(ctx context.Context, c client.Client, dpuDeployment *dpuservicev1.DPUDeployment) {
+	GinkgoHelper()
+	if isGinkgoLabelApplied(Domain.OCP) {
+		return
+	}
+
+	By("Verifying that the missing host VF is tolerated and still reported as missing")
+	Eventually(func(g Gomega) {
+		dpuServiceInterface := &dpuservicev1.DPUServiceInterface{}
+		g.Expect(c.Get(ctx, client.ObjectKey{Namespace: dpfOperatorSystemNamespace, Name: missingHostVFName}, dpuServiceInterface)).To(Succeed())
+		verifyReadyWithMissingRepresentor(g, dpuServiceInterface)
+
+		dpuServiceChainList := &dpuservicev1.DPUServiceChainList{}
+		g.Expect(c.List(ctx, dpuServiceChainList,
+			client.InNamespace(dpuDeployment.GetNamespace()),
+			client.MatchingLabels{
+				dpuservicev1.ParentDPUDeploymentNameLabel: fmt.Sprintf("%s_%s", dpuDeployment.GetNamespace(), dpuDeployment.GetName()),
+			})).To(Succeed())
+		g.Expect(dpuServiceChainList.Items).ToNot(BeEmpty())
+		for i := range dpuServiceChainList.Items {
+			verifyReadyWithMissingRepresentor(g, &dpuServiceChainList.Items[i])
+		}
+	}).WithTimeout(3 * time.Minute).WithPolling(time.Second).Should(Succeed())
+}
+
+// verifyReadyWithMissingRepresentor verifies that obj is Ready and reports in RepresentorsPresent that a VF
+// representor does not exist yet.
+func verifyReadyWithMissingRepresentor(g Gomega, obj conditions.GetSet) {
+	g.Expect(conditions.IsTrue(obj, conditions.TypeReady)).To(BeTrue())
+	g.Expect(conditions.Get(obj, dpuservicev1.ConditionRepresentorsPresent)).To(And(
+		HaveField("Status", metav1.ConditionFalse),
+		HaveField("Reason", string(conditions.ReasonPending)),
+	))
 }
 
 // useServiceAccountTokenForDPUAgentBootstrap selects the ServiceAccountToken bootstrap credential for

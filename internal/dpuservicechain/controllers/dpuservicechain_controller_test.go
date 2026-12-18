@@ -636,7 +636,7 @@ var _ = Describe("DPUServiceChain Controller", func() {
 					HaveField("Status", metav1.ConditionFalse),
 					HaveField("Reason", string(conditions.ReasonPending)),
 					HaveField("Message", fmt.Sprintf("A VF representor does not exist yet in the DPU clusters:\n* Cluster: %s/%s\n  ServiceChainSet: %s/%s\n"+
-						"It appears once the VF is created on the host.",
+						"It appears once the VF is created.",
 						dpuCluster.Namespace, dpuCluster.Name, dpuServiceChain.Namespace, dpuServiceChain.Name)),
 				),
 			))

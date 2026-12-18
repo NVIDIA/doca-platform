@@ -241,6 +241,11 @@ func (r *StaleObjectRemover) desiredNSIEntryPorts(ctx context.Context, nsi *dpus
 		entry := &nsi.Spec.Interfaces[j]
 		portName, err := r.desiredOvsPortName(ctx, entry, entry.Name)
 		if err != nil {
+			// A VF whose missing representor is tolerated has no port yet, which must not keep the stale
+			// ports of the other interfaces from being removed.
+			if isVFRepresentorMissing(entry, err) && toleratesMissingRepresentor(entry) {
+				continue
+			}
 			return nil, fmt.Errorf("failed to get port name from NodeServiceInterfaces entry %s: %w", entry.Name, err)
 		}
 		if portName != "" {

@@ -6784,6 +6784,25 @@ _Appears in:_
 | `name` _string_ | Name is the name of the object |  | Required: \{\} <br /> |
 
 
+#### MissingRepresentorPolicy
+
+_Underlying type:_ _string_
+
+MissingRepresentorPolicy defines what happens while the representor of a VF
+does not exist on the DPU.
+
+_Validation:_
+- Enum: [Fail Tolerate]
+
+_Appears in:_
+- [VF](#vf)
+
+| Field | Description |
+| --- | --- |
+| `Fail` | MissingRepresentorPolicyFail treats a missing VF representor as an<br />error, so the interface is not Ready.<br /> |
+| `Tolerate` | MissingRepresentorPolicyTolerate makes the interface Ready although the<br />VF representor is missing. The interface is connected once the<br />representor exists.<br /> |
+
+
 #### NICSelectorSpec
 
 
@@ -7682,6 +7701,7 @@ _Appears in:_
 | `pfID` _integer_ | The PF ID |  | Maximum: 255 <br />Minimum: 0 <br />Required: \{\} <br /> |
 | `parentInterfaceRef` _string_ | The parent interface reference |  | Optional: \{\} <br /> |
 | `virtualNetwork` _string_ | VirtualNetwork is the VirtualNetwork name in the same namespace |  | Optional: \{\} <br /> |
+| `missingRepresentorPolicy` _[MissingRepresentorPolicy](#missingrepresentorpolicy)_ | MissingRepresentorPolicy specifies whether the VF representor must exist<br />on the DPU for the interface to be Ready.<br />"Tolerate" makes the interface Ready although the representor does not<br />exist yet. It is meant for host VFs, where the representor appears after<br />the VF is created on the host.<br />Defaults to "Fail". |  | Enum: [Fail Tolerate] <br />Optional: \{\} <br /> |
 
 
 #### VLAN

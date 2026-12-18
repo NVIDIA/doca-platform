@@ -360,6 +360,15 @@ var _ = Describe("ServiceInterfaceSet Controller — NSI path", func() {
 		Expect(pfEntry.PF.NICSelector).NotTo(BeIdenticalTo(selector))
 	})
 
+	It("copies missingRepresentorPolicy of a VF into the NSI entry", func() {
+		vfSet := getServiceInterfaceSet("default", &metav1.LabelSelector{})
+		Expect(buildInterfaceEntry(vfSet, "default_vf", "node-1").VF.MissingRepresentorPolicy).To(BeEmpty())
+
+		vfSet.Spec.Template.Spec.VF.MissingRepresentorPolicy = dpuservicev1.MissingRepresentorPolicyTolerate
+		Expect(buildInterfaceEntry(vfSet, "default_vf", "node-1").VF.MissingRepresentorPolicy).To(
+			Equal(dpuservicev1.MissingRepresentorPolicyTolerate))
+	})
+
 	Context("When reconciling a new ServiceInterfaceSet", func() {
 		var (
 			cleanupObjects []client.Object

@@ -287,6 +287,20 @@ spec:
                       vf:
                         description: The VF definition
                         properties:
+                          missingRepresentorPolicy:
+                            description: |-
+                              MissingRepresentorPolicy specifies whether the VF representor must exist
+                              on the DPU for the interface to be Ready.
+
+                              "Tolerate" makes the interface Ready although the representor does not
+                              exist yet. It is meant for host VFs, where the representor appears after
+                              the VF is created on the host.
+
+                              Defaults to "Fail".
+                            enum:
+                            - Fail
+                            - Tolerate
+                            type: string
                           nicSelector:
                             description: NICSelector defines the NIC selected for
                               the VF interface

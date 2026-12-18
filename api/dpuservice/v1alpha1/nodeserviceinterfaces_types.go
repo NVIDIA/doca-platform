@@ -45,14 +45,14 @@ const (
 
 	// RepresentorPresent indicates whether the representor of the interface
 	// of a NodeServiceInterfaces entry exists on the DPU. It is False with the
-	// reason Pending while the representor of a host VF does not exist, which
-	// is the case until the VF is created on the host. It is False with the
-	// reason Error while another representor does not exist, and while the
-	// lookup of the representor fails, because it is not known then whether
-	// the representor exists. It is True for an interface type that has no
-	// representor lookup, and it does not change if the entry fails after the
-	// lookup. The condition reports a fact only: whether the entry is Ready is
-	// decided separately.
+	// reason Pending while the representor of a VF does not exist, which is
+	// the case until the VF is created, for a host VF on the host. It is
+	// False with the reason Error while another representor does not exist,
+	// and while the lookup of the representor fails, because it is not known
+	// then whether the representor exists. It is True for an interface type
+	// that has no representor lookup, and it does not change if the entry
+	// fails after the lookup. The condition reports a fact only: whether the
+	// entry is Ready is decided separately.
 	RepresentorPresent conditions.ConditionType = "RepresentorPresent"
 
 	// NodeServiceInterfacesFinalizer is set on a NodeServiceInterfaces when it
@@ -134,6 +134,19 @@ func (c *NodeServiceInterfaces) IsEntryReady(entry *InterfaceEntry) bool {
 // current (typically terminating) entry spec via ObservedSpecHash match.
 func (c *NodeServiceInterfaces) IsEntryResourceReleased(entry *InterfaceEntry) bool {
 	return c.isEntryConditionFresh(entry, ResourceReleased)
+}
+
+// IsVFEntryReadyWithoutRepresentor reports whether the named VF entry is Ready
+// for the current entry spec although its RepresentorPresent condition is
+// False. Such an entry counts as ready, but its interface is not connected
+// yet. The sfc-controller reports this for a VF whose representor does
+// not exist on the DPU yet, if the missingRepresentorPolicy of the VF is
+// Tolerate. It is false for every entry that is not a VF.
+func (c *NodeServiceInterfaces) IsVFEntryReadyWithoutRepresentor(entry *InterfaceEntry) bool {
+	if entry.InterfaceType != InterfaceTypeVF || !c.IsEntryReady(entry) {
+		return false
+	}
+	return meta.IsStatusConditionFalse(c.FindInterfaceEntryStatus(entry.Name).Conditions, string(RepresentorPresent))
 }
 
 // EntryRepresentorPresent returns the RepresentorPresent condition of the

@@ -616,6 +616,30 @@ var _ = Describe("ServiceInterfaceSet Controller", func() {
 		It("should fail to create the ServiceInterfaceSet with missing vf interface", func() {
 			createInvalidTypedServiceInterfaceSet(ctx, testNS.Name, &metav1.LabelSelector{MatchLabels: map[string]string{"role": "firewall"}}, dpuservicev1.InterfaceTypeVF)
 		})
+		It("should fail to create the ServiceInterfaceSet with an unknown missingRepresentorPolicy", func() {
+			sis := serviceInterfaceSpec(testNS.Name, nil)
+			sis.Spec.Template.Spec = getTypedTestServiceInterfaceSpec(dpuservicev1.InterfaceTypeVF, nil)
+			sis.Spec.Template.Spec.VF.MissingRepresentorPolicy = "ignore"
+			Expect(testClient.Create(ctx, sis)).To(MatchError(ContainSubstring("Unsupported value")))
+		})
+		It("should successfully create the ServiceInterfaceSet with missingRepresentorPolicy Tolerate", func() {
+			sis := serviceInterfaceSpec(testNS.Name, nil)
+			sis.Spec.Template.Spec = getTypedTestServiceInterfaceSpec(dpuservicev1.InterfaceTypeVF, nil)
+			sis.Spec.Template.Spec.VF.MissingRepresentorPolicy = dpuservicev1.MissingRepresentorPolicyTolerate
+			Expect(testClient.Create(ctx, sis)).To(Succeed())
+			cleanupObjects = append(cleanupObjects, sis)
+		})
+		It("should successfully create the ServiceInterfaceSet with missingRepresentorPolicy Tolerate for a VF of the DPU itself, which is not validated", func() {
+			sis := serviceInterfaceSpec(testNS.Name, nil)
+			sis.Spec.Template.Spec = getTypedTestServiceInterfaceSpec(dpuservicev1.InterfaceTypeVF, nil)
+			sis.Spec.Template.Spec.VF.MissingRepresentorPolicy = dpuservicev1.MissingRepresentorPolicyTolerate
+			sis.Spec.Template.Spec.VF.NICSelector = &dpuservicev1.NICSelectorSpec{
+				Type:             dpuservicev1.NICSelectorTypeDPU,
+				ControllerNumber: ptr.To[int32](0),
+			}
+			Expect(testClient.Create(ctx, sis)).To(Succeed())
+			cleanupObjects = append(cleanupObjects, sis)
+		})
 		It("should fail to create the ServiceInterfaceSet with missing physical interface", func() {
 			createInvalidTypedServiceInterfaceSet(ctx, testNS.Name, &metav1.LabelSelector{MatchLabels: map[string]string{"role": "firewall"}}, dpuservicev1.InterfaceTypePhysical)
 		})

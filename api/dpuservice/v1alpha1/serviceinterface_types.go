@@ -243,7 +243,32 @@ type VF struct {
 	// VirtualNetwork is the VirtualNetwork name in the same namespace
 	// +optional
 	VirtualNetwork *string `json:"virtualNetwork,omitempty"`
+	// MissingRepresentorPolicy specifies whether the VF representor must exist
+	// on the DPU for the interface to be Ready.
+	//
+	// "Tolerate" makes the interface Ready although the representor does not
+	// exist yet. It is meant for host VFs, where the representor appears after
+	// the VF is created on the host.
+	//
+	// Defaults to "Fail".
+	// +optional
+	MissingRepresentorPolicy MissingRepresentorPolicy `json:"missingRepresentorPolicy,omitempty"`
 }
+
+// MissingRepresentorPolicy defines what happens while the representor of a VF
+// does not exist on the DPU.
+// +kubebuilder:validation:Enum=Fail;Tolerate
+type MissingRepresentorPolicy string
+
+const (
+	// MissingRepresentorPolicyFail treats a missing VF representor as an
+	// error, so the interface is not Ready.
+	MissingRepresentorPolicyFail MissingRepresentorPolicy = "Fail"
+	// MissingRepresentorPolicyTolerate makes the interface Ready although the
+	// VF representor is missing. The interface is connected once the
+	// representor exists.
+	MissingRepresentorPolicyTolerate MissingRepresentorPolicy = "Tolerate"
+)
 
 // PF defines the PF configuration
 type PF struct {

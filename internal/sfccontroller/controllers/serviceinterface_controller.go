@@ -345,7 +345,6 @@ func AddInterfacesToOvs(
 	log := ctrllog.FromContext(ctx)
 	portName, err := FigureOutName(ctx, ecpfManager, spec)
 	if err != nil {
-		log.Error(err, "failed to get port name")
 		// Only the lookup of a representor fails here. Mark the error, so that the RepresentorPresent condition
 		// can tell it from a failure in OVS.
 		return &representorLookupError{err: err}
@@ -651,10 +650,10 @@ func (r *ServiceInterfaceReconciler) Reconcile(ctx context.Context, req ctrl.Req
 	err := addInterfacesToOvsTraced(ctx, r.OVS, r.ECPFManager, serviceInterface, req.NamespacedName.String(), reconciled)
 	setRepresentorPresentCondition(serviceInterface, serviceInterface, err)
 	if err != nil {
-		log.Info("failed to add AddInterfacesToOvs")
-		if isHostVFMissing(serviceInterface, err) {
+		log.Error(err, "failed to add AddInterfacesToOvs")
+		if isVFRepresentorMissing(serviceInterface, err) {
 			// The lookup error lists every ECPF candidate. Tell what is missing instead.
-			err = errors.New(hostVFMissingMessage(serviceInterface.GetVF()))
+			err = errors.New(vfRepresentorMissingMessage(serviceInterface.GetVF()))
 		}
 		setFalseServiceInterfaceReconciledCondition(err, serviceInterface)
 		tracing.Fail(ctx, err)
@@ -679,6 +678,11 @@ func addInterfacesToOvsTraced(
 	err := AddInterfacesToOvs(ctx, ovs, ecpfManager, spec, metadata)
 	if err == nil && reconciled {
 		tracing.MarkUnchanged(ctx)
+	}
+	if entry, ok := spec.(*dpuservicev1.InterfaceEntry); ok && isVFRepresentorMissing(entry, err) && toleratesMissingRepresentor(entry) {
+		// A tolerated missing VF representor is not a failure of the span.
+		tracing.EndSpan(span, nil)
+		return err
 	}
 	tracing.EndSpan(span, err)
 	return err

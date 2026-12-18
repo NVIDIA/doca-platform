@@ -40,6 +40,10 @@ type resolvedInterface struct {
 	// representorPresent returns the RepresentorPresent condition of the interface, or nil if it does not
 	// report the condition.
 	representorPresent func() *metav1.Condition
+	// vfRepresentorMissing reports whether the interface is ready although it has no port, because its VF does
+	// not exist yet and that is tolerated. See IsVFEntryReadyWithoutRepresentor.
+	// It is nil for legacy ServiceInterfaces, which do not report this state.
+	vfRepresentorMissing func() bool
 }
 
 // isSFCNodeShard reports whether nsi is the SFC-typed NodeServiceInterfaces shard owned by node in the central NSI namespace.
@@ -120,11 +124,12 @@ func (r *ServiceChainReconciler) getInterfaceCandidates(ctx context.Context, nam
 			}
 			matchedNSI = true
 			nsiCandidates = append(nsiCandidates, resolvedInterface{
-				spec:               entry,
-				condition:          entry.Name,
-				representorSource:  utils.NSIEntrySourceName(nsi.Name, entry.Name),
-				ready:              func() (bool, string) { return isNSIEntryReady(nsi, entry) },
-				representorPresent: func() *metav1.Condition { return nsi.EntryRepresentorPresent(entry) },
+				spec:                 entry,
+				condition:            entry.Name,
+				representorSource:    utils.NSIEntrySourceName(nsi.Name, entry.Name),
+				ready:                func() (bool, string) { return isNSIEntryReady(nsi, entry) },
+				representorPresent:   func() *metav1.Condition { return nsi.EntryRepresentorPresent(entry) },
+				vfRepresentorMissing: func() bool { return nsi.IsVFEntryReadyWithoutRepresentor(entry) },
 			})
 		}
 		if matchedNSI {

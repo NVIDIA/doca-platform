@@ -136,11 +136,11 @@ spec:
 ### Example: ServiceInterface of type vf for a host VF that is created later
 
 The representor of a host VF only exists on the DPU once the VF is created on the host. This can be long after the
-DPU is provisioned, for example if a tenant creates the VFs. Until then the interface is not Ready, and a
-`DPUServiceChain` that uses it is not Ready either.
+DPU is provisioned, for example if a tenant creates the VFs. With the default `vf.missingRepresentorPolicy: Fail`,
+the interface is not Ready until then. A `DPUServiceChain` that uses it and the DPU are not Ready either.
 
 The condition `RepresentorsPresent` of the `DPUServiceInterface` tells whether the representors exist. It is `False`
-with the reason `Pending` while the representor of a host VF does not exist. The condition is not part of the `Ready`
+with the reason `Pending` while the representor of a VF does not exist. The condition is not part of the `Ready`
 summary.
 
 ```yaml
@@ -156,16 +156,53 @@ status:
         A VF representor does not exist yet in the DPU clusters:
         * Cluster: dpf-operator-system/dpu-cplane-tenant1
           ServiceInterfaceSet: dpf-operator-system/vf10
-        It appears once the VF is created on the host.
+        It appears once the VF is created.
 ```
 
 * A `DPUServiceChain` has the condition `RepresentorsPresent` as well, for the interfaces that its ports use.
 * `RepresentorsPresent` is `False` with the reason `Error` while a representor does not exist that is not the one of a
-  host VF, and while the lookup of a representor fails, because it is not known then whether the representor exists.
+  VF, and while the lookup of a representor fails, because it is not known then whether the representor exists.
   Another failure of an interface does not change the condition. It is reported in `Ready`.
 * `RepresentorsPresent` is `Unknown` while it is not reported. This is the case during an upgrade until the DPU
   clusters run the new version, and if the feature gate `NSIPathForSFC` is disabled.
 * The representor of an interface with a `virtualNetwork` is not checked. `RepresentorsPresent` is `Unknown` for it.
+
+Set `vf.missingRepresentorPolicy` to `Tolerate` to make the interface Ready although the representor does not exist
+yet. A `DPUServiceChain` that uses the interface is then Ready as well, and its flows are applied without this port:
+the other ports of the switch are connected to each other, and a switch that is left with fewer than two ports has
+no flows. The interface is connected and added to the flows once the VF is created on the host. The default is
+`Fail`, which keeps the interface from being Ready.
+
+```yaml
+apiVersion: svc.dpu.nvidia.com/v1alpha1
+kind: DPUServiceInterface
+metadata:
+  name: vf10
+  namespace: dpf-operator-system
+spec:
+  template:
+    spec:
+      template:
+        metadata:
+          labels:
+            vf: "vf10"
+        spec:
+          interfaceType: vf
+          vf:
+            pfID: 0
+            vfID: 10
+            missingRepresentorPolicy: Tolerate
+```
+
+* With `Tolerate`, the `DPUServiceInterface`, a `DPUServiceChain` that uses it and the DPU become `Ready` before
+  the VF exists on the host. A `Ready` DPU does not tell then that the VF is connected. `RepresentorsPresent` of the
+  `DPUServiceInterface` and of the `DPUServiceChain` still tells whether the representor exists.
+* `Tolerate` is meant for a host VF, but it is not restricted to one. It applies to every VF, whatever its
+  `vf.nicSelector.controllerNumber`. For a VF of the DPU itself, which the DPU creates, it hides a VF that is missing
+  by mistake.
+* All other failures still keep the interface from being Ready.
+* The field has no effect for a VF with a `virtualNetwork`, and no effect if the feature gate `NSIPathForSFC` is
+  disabled.
 
 ### Example: ServiceInterface of type service
 

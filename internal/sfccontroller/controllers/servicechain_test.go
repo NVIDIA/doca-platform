@@ -558,6 +558,13 @@ var _ = Describe("service chain controller port resolution", func() {
 		}
 	}
 
+	// setNSIEntryRepresentorMissing marks the representor of the named entry within nsi as missing. An entry
+	// that is Ready nevertheless is one whose missing host VF is tolerated.
+	setNSIEntryRepresentorMissing := func(nsi *dpuservicev1.NodeServiceInterfaces, entryName string) {
+		conditions.AddFalse(nsi.GetEntryStatus(entryName), dpuservicev1.RepresentorPresent,
+			conditions.ReasonPending, "missing for testing")
+	}
+
 	BeforeEach(func() {
 		mockCtrl = gomock.NewController(GinkgoT())
 		ovsMock = ovsutils.NewMockAPI(mockCtrl)
@@ -991,7 +998,13 @@ var _ = Describe("service chain controller port resolution", func() {
 				conditions.AddFalse(nsi.GetEntryStatus(entryName), dpuservicev1.RepresentorPresent, conditions.ReasonPending, "missing for testing")
 			},
 			metav1.ConditionFalse, conditions.ReasonPending,
-			"A VF representor does not exist yet for the interfaces:\n* NodeServiceInterfaces test-nsi, entry default_nsi-entry-subject\nIt appears once the VF is created on the host."),
+			"A VF representor does not exist yet for the interfaces:\n* NodeServiceInterfaces test-nsi, entry default_nsi-entry-subject\nIt appears once the VF is created."),
+		Entry("False with the reason Pending if the missing host VF is tolerated, so its entry is Ready",
+			func(nsi *dpuservicev1.NodeServiceInterfaces, entryName string) {
+				setNSIEntryRepresentorMissing(nsi, entryName)
+			},
+			metav1.ConditionFalse, conditions.ReasonPending,
+			"A VF representor does not exist yet for the interfaces:\n* NodeServiceInterfaces test-nsi, entry default_nsi-entry-subject\nIt appears once the VF is created."),
 		Entry("False with the reason Error if an interface failed for another reason",
 			func(nsi *dpuservicev1.NodeServiceInterfaces, entryName string) {
 				setNSIEntryNotReady(nsi, entryName)
@@ -1090,6 +1103,53 @@ var _ = Describe("service chain controller port resolution", func() {
 			HaveField("Reason", string(conditions.ReasonError)),
 			HaveField("Message", "Error occurred: list failed for testing"),
 		))
+	})
+
+	It("drops a Ready NSI entry whose missing host VF is tolerated, which is not an error", func() {
+		// The entry is Ready although it has no port in OVS: no port lookup must happen for it.
+		entry := newNSIEntry(subjectLabels, 2)
+		nsi := newSFCNodeServiceInterfaces(entry)
+		setNSIEntryRepresentorMissing(nsi, entry.Name)
+
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(siControl).Build()
+		scr := &ServiceChainReconciler{Client: fakeClient, NodeName: testNodeName, OVS: ovsMock}
+
+		ports, errs := scr.buildChainPorts(ctx, sc, nsi, &utils.RepresentorsPresentSummary{})
+		Expect(ports).To(Equal([][]string{{"10"}}))
+		missing, errs := splitVFRepresentorMissingErrors(errs)
+		Expect(errs).To(BeEmpty())
+		Expect(missing).To(ConsistOf(entry.Name))
+	})
+
+	It("treats a tolerated missing host VF reported for an outdated entry spec as an error", func() {
+		entry := newNSIEntry(subjectLabels, 2)
+		nsi := newSFCNodeServiceInterfaces(entry)
+		setNSIEntryRepresentorMissing(nsi, entry.Name)
+		nsi.Status.InterfaceStatuses[0].ObservedSpecHash = "outdated"
+
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(siControl).Build()
+		scr := &ServiceChainReconciler{Client: fakeClient, NodeName: testNodeName, OVS: ovsMock}
+
+		_, errs := scr.buildChainPorts(ctx, sc, nsi, &utils.RepresentorsPresentSummary{})
+		missing, errs := splitVFRepresentorMissingErrors(errs)
+		Expect(missing).To(BeEmpty())
+		Expect(errs).To(HaveLen(1))
+	})
+
+	It("treats an NSI entry that is not Ready as an error, also if its representor is missing", func() {
+		// This is what a missing host VF looks like if it is not tolerated.
+		entry := newNSIEntry(subjectLabels, 2)
+		nsi := newSFCNodeServiceInterfaces(entry)
+		conditions.AddFalse(nsi.GetEntryStatus(entry.Name), conditions.TypeReady, conditions.ReasonError, "missing for testing")
+		setNSIEntryRepresentorMissing(nsi, entry.Name)
+
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(siControl).Build()
+		scr := &ServiceChainReconciler{Client: fakeClient, NodeName: testNodeName, OVS: ovsMock}
+
+		_, errs := scr.buildChainPorts(ctx, sc, nsi, &utils.RepresentorsPresentSummary{})
+		missing, errs := splitVFRepresentorMissingErrors(errs)
+		Expect(missing).To(BeEmpty())
+		Expect(errs).To(HaveLen(1))
 	})
 
 	It("drops a Terminating NSI entry, without affecting other ports", func() {
@@ -1879,6 +1939,144 @@ var _ = Describe("service chain controller flow application on the NSI path", fu
 		expectApply("21")
 		_, err = scr.Reconcile(ctx, ctrl.Request{NamespacedName: nn})
 		Expect(err).ToNot(HaveOccurred())
+	})
+
+	Context("when the missing host VF of the entry is tolerated", func() {
+		// setEntryConditions rewrites the Ready and the RepresentorPresent condition of the only entry of this
+		// node's NSI shard, as the NodeServiceInterfaces controller writes them for a host VF.
+		setEntryConditions := func(ready, representorPresent metav1.ConditionStatus) {
+			reason := func(status metav1.ConditionStatus, falseReason conditions.ConditionReason) string {
+				if status == metav1.ConditionTrue {
+					return string(conditions.ReasonSuccess)
+				}
+				return string(falseReason)
+			}
+			nsiList := &dpuservicev1.NodeServiceInterfacesList{}
+			Expect(testClient.List(ctx, nsiList, client.InNamespace(utils.NSIObjectsNamespace))).To(Succeed())
+			for i := range nsiList.Items {
+				nsi := &nsiList.Items[i]
+				if nsi.Spec.Node != testNode {
+					continue
+				}
+				meta.SetStatusCondition(&nsi.Status.InterfaceStatuses[0].Conditions, metav1.Condition{
+					Type:   string(conditions.TypeReady),
+					Status: ready,
+					Reason: reason(ready, conditions.ReasonError),
+				})
+				meta.SetStatusCondition(&nsi.Status.InterfaceStatuses[0].Conditions, metav1.Condition{
+					Type:   string(dpuservicev1.RepresentorPresent),
+					Status: representorPresent,
+					Reason: reason(representorPresent, conditions.ReasonPending),
+				})
+				Expect(testClient.Status().Update(ctx, nsi)).To(Succeed())
+			}
+		}
+		// What the NodeServiceInterfaces controller writes for a host VF entry in each state.
+		setEntryTolerated := func() {
+			setEntryConditions(metav1.ConditionTrue, metav1.ConditionFalse)
+		}
+		setEntryConnected := func() {
+			setEntryConditions(metav1.ConditionTrue, metav1.ConditionTrue)
+		}
+		// What it writes for a missing host VF that is not tolerated.
+		setEntryFailed := func() {
+			setEntryConditions(metav1.ConditionFalse, metav1.ConditionFalse)
+		}
+
+		getConditions := func() []metav1.Condition {
+			sc := &dpuservicev1.ServiceChain{}
+			Expect(testClient.Get(ctx, nn, sc)).To(Succeed())
+			return sc.GetConditions()
+		}
+
+		// The waiting port is left out, so the switch is applied without any port.
+		expectApplyNoPorts := func() {
+			scMock.EXPECT().GenerateAndApplyOpenFlows(gomock.Any(), [][]string{{}}, hash(nn.String())).Return(nil).Times(1)
+		}
+
+		BeforeEach(func() {
+			// 1st reconcile: only adds the finalizer.
+			_, err := scr.Reconcile(ctx, ctrl.Request{NamespacedName: nn})
+			Expect(err).ToNot(HaveOccurred())
+			setEntryTolerated()
+		})
+
+		It("skips the port, reconciles without error and is Ready", func() {
+			expectApplyNoPorts()
+			_, err := scr.Reconcile(ctx, ctrl.Request{NamespacedName: nn})
+			Expect(err).ToNot(HaveOccurred())
+
+			got := getConditions()
+			Expect(got).To(ContainElement(And(
+				HaveField("Type", string(dpuservicev1.ServiceChainReconciled)),
+				HaveField("Status", metav1.ConditionTrue),
+				HaveField("Reason", string(conditions.ReasonSuccess)),
+				HaveField("Message", BeEmpty()),
+			)))
+			Expect(got).To(ContainElement(And(
+				HaveField("Type", string(conditions.TypeReady)),
+				HaveField("Status", metav1.ConditionTrue),
+			)))
+			// The ServiceChain reports the missing representor in RepresentorsPresent, which does not affect Ready.
+			Expect(got).To(ContainElement(And(
+				HaveField("Type", string(dpuservicev1.ConditionRepresentorsPresent)),
+				HaveField("Status", metav1.ConditionFalse),
+			)))
+		})
+
+		It("adds the port once the representor exists, although the entry was Ready before", func() {
+			expectApplyNoPorts()
+			_, err := scr.Reconcile(ctx, ctrl.Request{NamespacedName: nn})
+			Expect(err).ToNot(HaveOccurred())
+
+			setEntryConnected()
+			expectPortLookup()
+			expectApply(fmt.Sprint(nsiIfaceOfport))
+			_, err = scr.Reconcile(ctx, ctrl.Request{NamespacedName: nn})
+			Expect(err).ToNot(HaveOccurred())
+
+			got := getConditions()
+			Expect(got).To(ContainElement(And(
+				HaveField("Type", string(dpuservicev1.ServiceChainReconciled)),
+				HaveField("Status", metav1.ConditionTrue),
+				HaveField("Reason", string(conditions.ReasonSuccess)),
+				HaveField("Message", BeEmpty()),
+			)))
+			Expect(got).To(ContainElement(And(
+				HaveField("Type", string(conditions.TypeReady)),
+				HaveField("Status", metav1.ConditionTrue),
+			)))
+			Expect(got).To(ContainElement(And(
+				HaveField("Type", string(dpuservicev1.ConditionRepresentorsPresent)),
+				HaveField("Status", metav1.ConditionTrue),
+			)))
+		})
+
+		It("reports an error once the entry is not Ready", func() {
+			expectApplyNoPorts()
+			_, err := scr.Reconcile(ctx, ctrl.Request{NamespacedName: nn})
+			Expect(err).ToNot(HaveOccurred())
+			Expect(getConditions()).To(ContainElement(And(
+				HaveField("Type", string(conditions.TypeReady)),
+				HaveField("Status", metav1.ConditionTrue),
+			)))
+
+			setEntryFailed()
+			expectApplyNoPorts()
+			_, err = scr.Reconcile(ctx, ctrl.Request{NamespacedName: nn})
+			Expect(err).To(MatchError(ContainSubstring("invalid service interface")))
+
+			got := getConditions()
+			Expect(got).To(ContainElement(And(
+				HaveField("Type", string(dpuservicev1.ServiceChainReconciled)),
+				HaveField("Status", metav1.ConditionFalse),
+				HaveField("Reason", string(conditions.ReasonError)),
+			)))
+			Expect(got).To(ContainElement(And(
+				HaveField("Type", string(conditions.TypeReady)),
+				HaveField("Status", metav1.ConditionFalse),
+			)))
+		})
 	})
 
 	It("reports an error and applies no port when the entry's NSI shard is gone", func() {
