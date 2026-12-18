@@ -47,7 +47,7 @@ sequenceDiagram
   SS-->>DPU: Agent SVID
   DPU->>DPU: spiffe-helper writes JWT-SVID to token file
   DPU->>API: DPU Agent authenticates with JWT-SVID
-  DPU->>DPF: Heartbeat to DPU.status.agentStatus.spiffe
+  DPU->>API: Renew heartbeat Lease dpu-agent-<DPU name>
 
   Admin->>DS: Set DPUService.spec.security.spiffe
   DS->>SCM: Create per-(DPUService, DPU) ClusterStaticEntry
@@ -399,14 +399,22 @@ kubectl -n dpf-operator-system get dpuservice <name> \
 `SPIFFEEntriesReady` is `True` with no entries when a DPUService does not use SPIFFE, so it never
 holds back the readiness of services that do not opt in.
 
-Check that the DPU Agent is reporting its SPIFFE heartbeat, and whether it has enabled the Kubernetes
-workload attestor:
+Check that the DPU Agent is renewing its heartbeat Lease. DPF creates one Lease per DPU, named
+`dpu-agent-<DPU name>`, in the DPU's namespace:
+
+```bash
+kubectl -n dpf-operator-system get lease \
+  -o custom-columns=NAME:.metadata.name,HOLDER:.spec.holderIdentity,RENEWED:.spec.renewTime \
+  | grep -E '^(NAME|dpu-agent-)'
+```
+
+Check whether a renewal failed, and whether the DPU Agent has enabled the Kubernetes workload
+attestor:
 
 ```bash
 kubectl -n dpf-operator-system get dpu -o jsonpath='
 {range .items[*]}
 {.metadata.name}{"\t"}
-{.status.agentStatus.spiffe.lastProbeTime}{"\t"}
 {.status.agentStatus.spiffe.lastProbeMessage}{"\t"}
 {range .status.agentStatus.conditions[?(@.type=="SPIREWorkloadAttestorEnabled")]}{.status}{"/"}{.reason}{end}
 {"\n"}
@@ -421,8 +429,13 @@ kubectl get clusterstaticentries -l dpu.nvidia.com/dpuservice-name
 ```
 
 A healthy SPIFFE-mode DPU shows `identityMode: spiffe`, `SPIFFEEntryReady=True/Success`,
-`SPIREWorkloadAttestorEnabled=True`, and a `lastProbeTime` that advances (the DPU Agent probes every
-30 seconds). A healthy opted-in DPUService shows `SPIFFEEntriesReady=True`.
+`SPIREWorkloadAttestorEnabled=True`, no `lastProbeMessage`, and a Lease whose `renewTime` advances
+every 30 seconds and whose `holderIdentity` equals the DPU's UID. A healthy opted-in DPUService shows
+`SPIFFEEntriesReady=True`.
+
+A DPU provisioned by an earlier DPF version runs a DPU Agent that does not renew the Lease. Until the
+DPU is provisioned again, that agent reports `status.agentStatus.spiffe.lastProbeTime` on the DPU
+instead.
 
 # Troubleshooting
 
@@ -487,8 +500,16 @@ kubectl -n dpf-operator-system get events --field-selector involvedObject.name=$
 
 ## The DPU Agent is not reaching the API server
 
-If `SPIFFEEntryReady=True` but `status.agentStatus.spiffe.lastProbeTime` is stale or absent, the
-registration is healthy and the problem is on the DPU or at the API server. Check, in order:
+If `SPIFFEEntryReady=True` but the heartbeat Lease's `renewTime` is stale, the registration is
+healthy and the problem is on the DPU or at the API server. When the DPU Agent can reach the API
+server but cannot renew the Lease, it reports why in `status.agentStatus.spiffe.lastProbeMessage`:
+
+* `get lease ... not found`: DPF has not created the Lease yet. It does so while provisioning the DPU.
+* `... forbidden`: the per-DPU `Role` does not grant the DPU Agent access to the Lease yet, or the
+  subject does not match (item 4 below).
+
+If the `holderIdentity` of the Lease is not the DPU's UID, the DPU Agent belongs to an earlier DPU
+object of the same name and leaves the Lease untouched. Otherwise, check, in order:
 
 1. `spire-agent` attested successfully. Attestation fails if the `dpu_hw` NodeAttestor plugin is
    missing on the SPIRE Server, or if the DPU's hardware serial is unreadable.

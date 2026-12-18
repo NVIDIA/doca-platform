@@ -32,8 +32,10 @@ import (
 	"github.com/nvidia/doca-platform/internal/provisioning/utils/netaddr"
 	"github.com/nvidia/doca-platform/internal/spire"
 	dpfutils "github.com/nvidia/doca-platform/internal/utils"
+	"github.com/nvidia/doca-platform/pkg/dpuheartbeat"
 
 	authenticationv1 "k8s.io/api/authentication/v1"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -110,6 +112,12 @@ func CreateDPUAgentRole(ctx context.Context, client crclient.Client, scheme *run
 			ResourceNames: []string{dpu.Spec.DPUFlavor},
 			Verbs:         []string{"get"},
 		},
+		{
+			APIGroups:     []string{coordinationv1.GroupName},
+			Resources:     []string{"leases"},
+			ResourceNames: []string{dpuheartbeat.LeaseName(dpu.Name)},
+			Verbs:         []string{"get", "update"},
+		},
 	}
 	configMapNames := referencedConfigMapNames(flavor, caTrustBundleConfigMapName)
 	if len(configMapNames) > 0 {
@@ -152,8 +160,9 @@ func CreateDPUAgentRole(ctx context.Context, client crclient.Client, scheme *run
 	return nil
 }
 
-// EnsureDPUAgentRole creates or updates both the per-DPU Role (pinned to the
-// current dpu.Spec.DPUFlavor) and the per-DPU RoleBinding. It is idempotent, so
+// EnsureDPUAgentRole creates or updates the per-DPU Role (pinned to the
+// current dpu.Spec.DPUFlavor), the per-DPU RoleBinding and the agent's
+// heartbeat Lease. It is idempotent, so
 // callers in phases that block on the in-band agent must call it on every
 // reconcile: on reprovision the previous generation's Role and RoleBinding are
 // garbage-collected with the DPUSet that owned them, and without a repeated
@@ -166,7 +175,24 @@ func EnsureDPUAgentRole(ctx context.Context, client crclient.Client, dpu *provis
 	if err != nil {
 		return err
 	}
-	return CreateDPUAgentRoleBinding(ctx, client, client.Scheme(), dpu, subject)
+	if err := CreateDPUAgentRoleBinding(ctx, client, client.Scheme(), dpu, subject); err != nil {
+		return err
+	}
+	return EnsureDPUAgentLease(ctx, client, client.Scheme(), dpu)
+}
+
+// EnsureDPUAgentLease creates the DPU agent's heartbeat Lease. Its holderIdentity
+// is the DPU's UID, so an agent left from an earlier DPU of the same name stops
+// renewing it.
+func EnsureDPUAgentLease(ctx context.Context, client crclient.Client, scheme *runtime.Scheme, dpu *provisioningv1.DPU) error {
+	lease := &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Name: dpuheartbeat.LeaseName(dpu.Name), Namespace: dpu.Namespace}}
+	if _, err := controllerutil.CreateOrUpdate(ctx, client, lease, func() error {
+		lease.Spec.HolderIdentity = new(string(dpu.UID))
+		return controllerutil.SetOwnerReference(dpu, lease, scheme)
+	}); err != nil {
+		return fmt.Errorf("reconciling heartbeat lease %s: %w", lease.Name, err)
+	}
+	return nil
 }
 
 // DPUAgentRoleBindingSubject returns the RBAC subject name for the per-DPU

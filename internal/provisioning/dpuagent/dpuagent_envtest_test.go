@@ -72,7 +72,7 @@ var _ = Describe("DPUAgent status patches (envtest)", Ordered, func() {
 		}
 	})
 
-	It("preserves heartbeat fields during a normal agent status update", func() {
+	It("preserves the heartbeat probe message during a normal agent status update", func() {
 		dpu := &provisioningv1.DPU{
 			ObjectMeta: metav1.ObjectMeta{Name: "heartbeat-status-" + utilrand.String(6), Namespace: "default"},
 			Spec: provisioningv1.DPUSpec{
@@ -106,15 +106,12 @@ var _ = Describe("DPUAgent status patches (envtest)", Ordered, func() {
 			g.Expect(k8sClient.Get(envCtx, key, got)).To(Succeed())
 			g.Expect(got.Status.AgentStatus).NotTo(BeNil())
 			g.Expect(got.Status.AgentStatus.Spiffe).NotTo(BeNil())
-			g.Expect(got.Status.AgentStatus.Spiffe.LastProbeTime).NotTo(BeNil())
-			g.Expect(got.Status.AgentStatus.Spiffe.LastProbeMessage).NotTo(BeNil())
+			g.Expect(got.Status.AgentStatus.Spiffe.LastProbeMessage).To(HaveValue(ContainSubstring("get lease")))
 		}).Should(Succeed())
 		cancelHeartbeat()
 		Eventually(heartbeatDone).Should(BeClosed())
 		Expect(k8sClient.Get(envCtx, key, got)).To(Succeed())
-		Expect(got.Status.AgentStatus.Spiffe.LastProbeTime).NotTo(BeNil())
 		Expect(got.Status.AgentStatus.Spiffe.LastProbeMessage).NotTo(BeNil())
-		probeTime := got.Status.AgentStatus.Spiffe.LastProbeTime.DeepCopy()
 		probeMessage := *got.Status.AgentStatus.Spiffe.LastProbeMessage
 
 		agent := &DPUAgent{optCtx: newTestOptCtx(k8sClient)}
@@ -146,7 +143,6 @@ var _ = Describe("DPUAgent status patches (envtest)", Ordered, func() {
 		Expect(agent.optCtx.Status.UpdateRemote(false)).To(Succeed())
 
 		Expect(k8sClient.Get(envCtx, key, got)).To(Succeed())
-		Expect(got.Status.AgentStatus.Spiffe.LastProbeTime).To(Equal(probeTime))
 		Expect(*got.Status.AgentStatus.Spiffe.LastProbeMessage).To(Equal(probeMessage))
 		Expect(meta.FindStatusCondition(got.Status.AgentStatus.Conditions, "HeartbeatCoexistence")).NotTo(BeNil())
 		Expect(got.Status.AgentStatus.EWNICRuntimeConfig).To(Equal(ewnicRuntimeConfig))

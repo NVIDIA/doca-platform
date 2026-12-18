@@ -954,16 +954,20 @@ const (
 	IdentityModeBootstrapToken IdentityMode = "bootstrap-token"
 )
 
-// SpiffeStatus is the DPU Agent's SPIFFE heartbeat sub-status.
+// SpiffeStatus is the DPU Agent's SPIFFE heartbeat sub-status. The heartbeat
+// itself is the Lease named dpu-agent-<DPU name> in the DPU's namespace, which
+// the DPU Agent renews.
 type SpiffeStatus struct {
 	// LastProbeTime is the wall-clock timestamp the DPU Agent recorded on its
-	// most recent successful status report. It is informational and subject to
-	// DPU clock skew, so it is not a precise liveness signal on its own.
+	// most recent successful status report.
+	//
+	// Deprecated: the DPU agent renews its heartbeat Lease instead and removes
+	// this field. Kept only for older agents.
 	// +optional
 	LastProbeTime *metav1.Time `json:"lastProbeTime,omitempty"`
 
 	// LastProbeMessage is a structured one-line diagnostic for the most recent
-	// self-probe. Unset in the steady-state happy path. Bounded to 256 chars
+	// failed heartbeat Lease renewal. Unset in the steady-state happy path. Bounded to 256 chars
 	// (truncated agent-side).
 	// +kubebuilder:validation:MaxLength=256
 	// +optional

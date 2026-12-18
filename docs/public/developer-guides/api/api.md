@@ -4594,7 +4594,9 @@ _Appears in:_
 
 
 
-SpiffeStatus is the DPU Agent's SPIFFE heartbeat sub-status.
+SpiffeStatus is the DPU Agent's SPIFFE heartbeat sub-status. The heartbeat
+itself is the Lease named dpu-agent-<DPU name> in the DPU's namespace, which
+the DPU Agent renews.
 
 
 
@@ -4603,8 +4605,8 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `lastProbeTime` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.34/#time-v1-meta)_ | LastProbeTime is the wall-clock timestamp the DPU Agent recorded on its<br />most recent successful status report. It is informational and subject to<br />DPU clock skew, so it is not a precise liveness signal on its own. |  | Optional: \{\} <br /> |
-| `lastProbeMessage` _string_ | LastProbeMessage is a structured one-line diagnostic for the most recent<br />self-probe. Unset in the steady-state happy path. Bounded to 256 chars<br />(truncated agent-side). |  | MaxLength: 256 <br />Optional: \{\} <br /> |
+| `lastProbeTime` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.34/#time-v1-meta)_ | LastProbeTime is the wall-clock timestamp the DPU Agent recorded on its<br />most recent successful status report.<br />Deprecated: the DPU agent renews its heartbeat Lease instead and removes<br />this field. Kept only for older agents. |  | Optional: \{\} <br /> |
+| `lastProbeMessage` _string_ | LastProbeMessage is a structured one-line diagnostic for the most recent<br />failed heartbeat Lease renewal. Unset in the steady-state happy path. Bounded to 256 chars<br />(truncated agent-side). |  | MaxLength: 256 <br />Optional: \{\} <br /> |
 
 
 #### StrategyType

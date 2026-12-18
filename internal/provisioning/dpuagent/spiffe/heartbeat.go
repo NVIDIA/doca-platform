@@ -20,6 +20,7 @@ package spiffe
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -27,11 +28,12 @@ import (
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	"github.com/nvidia/doca-platform/pkg/dpuheartbeat"
 
+	coordinationv1 "k8s.io/api/coordination/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/klog/v2"
+	"k8s.io/utils/ptr"
 	crclient "sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -39,6 +41,8 @@ const (
 	probeInterval      = 30 * time.Second
 	maxProbeMessageLen = 256
 )
+
+var errStaleDPU = errors.New("heartbeat lease is held by another DPU")
 
 // Config holds the heartbeat writer dependencies.
 type Config struct {
@@ -48,13 +52,16 @@ type Config struct {
 	DPUUID       string
 }
 
-// Run probes the management-cluster API and SSA-patches status.agentStatus.spiffe until ctx is canceled.
+// Run renews the DPU's heartbeat Lease (dpuheartbeat.LeaseName) until ctx is canceled. A renewal
+// failure is reported on the DPU as status.agentStatus.spiffe.lastProbeMessage and cleared once
+// a renewal succeeds again, so the DPU is written only when that message changes.
 func Run(ctx context.Context, cfg Config) {
 	ticker := time.NewTicker(probeInterval)
 	defer ticker.Stop()
 
+	var reported *string
 	for {
-		cfg.probeOnce(ctx)
+		reported = cfg.probeOnce(ctx, reported)
 		select {
 		case <-ctx.Done():
 			return
@@ -63,78 +70,76 @@ func Run(ctx context.Context, cfg Config) {
 	}
 }
 
-func (cfg Config) probeOnce(ctx context.Context) {
-	// On shutdown the context is canceled; skip the probe so a canceled-context Get failure
-	// doesn't write a misleading failure status as the agent stops.
+func (cfg Config) probeOnce(ctx context.Context, reported *string) *string {
+	// On shutdown the context is canceled; skip the probe so a canceled-context failure doesn't
+	// write a misleading failure status as the agent stops.
 	if ctx.Err() != nil {
-		return
+		return reported
 	}
-	dpu := &provisioningv1.DPU{}
-	key := types.NamespacedName{Namespace: cfg.DPUNamespace, Name: cfg.DPUName}
-	if err := cfg.Client.Get(ctx, key, dpu); err != nil {
-		// If the context was canceled mid-Get (shutdown), don't stamp a spurious failure.
+	message := ""
+	if err := cfg.renewLease(ctx); err != nil {
 		if ctx.Err() != nil {
-			return
+			return reported
 		}
-		klog.ErrorS(err, "SPIFFE heartbeat probe failed to get DPU")
-		cfg.applyFailure(ctx, fmt.Sprintf("get DPU: %v", err))
-		return
+		if errors.Is(err, errStaleDPU) {
+			klog.Errorf("SPIFFE heartbeat: %v, expected holder %s; skipping", err, cfg.DPUUID)
+			return reported
+		}
+		klog.ErrorS(err, "SPIFFE heartbeat failed to renew the lease")
+		message = truncateProbeMessage(err.Error())
 	}
-	// UID guard against delete+recreate: cfg.DPUUID is captured at process start, so a replaced
-	// object's UID never matches and this agent stops stamping it. No resourceVersion precondition
-	// on the Get->Patch window on purpose: LastProbeTime is observability-only and self-corrects,
-	// and an object-wide precondition would conflict with unrelated SSA writes.
-	if string(dpu.UID) != cfg.DPUUID {
-		klog.Errorf("SPIFFE heartbeat: stale DPU object, expected UID %s but got %s; skipping status update", cfg.DPUUID, dpu.UID)
-		return
+	if reported != nil && *reported == message {
+		return reported
 	}
-
-	if err := cfg.applySuccess(ctx); err != nil {
-		klog.ErrorS(err, "SPIFFE heartbeat status apply failed")
+	if err := cfg.reportProbeMessage(ctx, message); err != nil {
+		if apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err) {
+			klog.V(2).ErrorS(err, "SPIFFE heartbeat status patch denied", "message", message)
+		} else {
+			klog.ErrorS(err, "SPIFFE heartbeat status patch failed", "message", message)
+		}
+		return reported
 	}
+	return &message
 }
 
-func (cfg Config) applySuccess(ctx context.Context) error {
-	now := metav1.Now()
-	// Apply only the spiffe subtree as unstructured: a typed DPU apply serializes a zero-value
-	// status.phase and null conditions (not omitempty), which the apiserver rejects.
-	u := &unstructured.Unstructured{}
-	u.SetGroupVersionKind(provisioningv1.GroupVersion.WithKind(provisioningv1.DPUKind))
-	u.SetName(cfg.DPUName)
-	u.SetNamespace(cfg.DPUNamespace)
-	if err := unstructured.SetNestedMap(u.Object, map[string]any{
-		"lastProbeTime":    now.UTC().Format(time.RFC3339),
-		"lastProbeMessage": "",
-	}, "status", "agentStatus", "spiffe"); err != nil {
-		return fmt.Errorf("building spiffe heartbeat status: %w", err)
+func (cfg Config) renewLease(ctx context.Context) error {
+	lease := &coordinationv1.Lease{}
+	key := types.NamespacedName{Namespace: cfg.DPUNamespace, Name: dpuheartbeat.LeaseName(cfg.DPUName)}
+	if err := cfg.Client.Get(ctx, key, lease); err != nil {
+		return fmt.Errorf("get lease %s: %w", key.Name, err)
 	}
-	return cfg.Client.Status().Patch(ctx, u, crclient.Apply, crclient.FieldOwner(dpuheartbeat.HeartbeatFieldManager), crclient.ForceOwnership)
+	if ptr.Deref(lease.Spec.HolderIdentity, "") != cfg.DPUUID {
+		return errStaleDPU
+	}
+	lease.Spec.RenewTime = ptr.To(metav1.NewMicroTime(time.Now()))
+	if err := cfg.Client.Update(ctx, lease); err != nil {
+		return fmt.Errorf("renew lease %s: %w", key.Name, err)
+	}
+	return nil
 }
 
-func (cfg Config) applyFailure(ctx context.Context, message string) {
-	msg := truncateProbeMessage(message)
-	// Merge-patch (not SSA Apply) so lastProbeTime is preserved: an apply omitting it would
-	// prune it, flipping Freshness to NeverAttested after a success->failure.
+// reportProbeMessage also removes the lastProbeTime that older agents wrote on every heartbeat.
+func (cfg Config) reportProbeMessage(ctx context.Context, message string) error {
+	var spiffe any
+	if message != "" {
+		spiffe = map[string]any{"lastProbeTime": nil, "lastProbeMessage": message}
+	} else {
+		dpu := &provisioningv1.DPU{}
+		if err := cfg.Client.Get(ctx, types.NamespacedName{Namespace: cfg.DPUNamespace, Name: cfg.DPUName}, dpu); err != nil {
+			return fmt.Errorf("get DPU: %w", err)
+		}
+		if string(dpu.UID) != cfg.DPUUID || dpu.Status.AgentStatus == nil || dpu.Status.AgentStatus.Spiffe == nil {
+			return nil
+		}
+	}
 	body, err := json.Marshal(map[string]any{
-		"status": map[string]any{
-			"agentStatus": map[string]any{
-				"spiffe": map[string]any{"lastProbeMessage": msg},
-			},
-		},
+		"status": map[string]any{"agentStatus": map[string]any{"spiffe": spiffe}},
 	})
 	if err != nil {
-		klog.ErrorS(err, "SPIFFE heartbeat: marshaling failure patch", "message", msg)
-		return
+		return fmt.Errorf("marshaling spiffe status patch: %w", err)
 	}
 	obj := &provisioningv1.DPU{ObjectMeta: metav1.ObjectMeta{Name: cfg.DPUName, Namespace: cfg.DPUNamespace}}
-	obj.SetGroupVersionKind(provisioningv1.GroupVersion.WithKind(provisioningv1.DPUKind))
-	if err := cfg.Client.Status().Patch(ctx, obj, crclient.RawPatch(types.MergePatchType, body)); err != nil {
-		if apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err) {
-			klog.V(2).ErrorS(err, "SPIFFE heartbeat failure status apply denied", "message", msg)
-			return
-		}
-		klog.ErrorS(err, "SPIFFE heartbeat failure status apply failed", "message", msg)
-	}
+	return cfg.Client.Status().Patch(ctx, obj, crclient.RawPatch(types.MergePatchType, body))
 }
 
 func truncateProbeMessage(message string) string {

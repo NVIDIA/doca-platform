@@ -27,12 +27,14 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -49,6 +51,7 @@ var _ = Describe("Heartbeat", func() {
 		ctx    context.Context
 		scheme *runtime.Scheme
 		dpu    *provisioningv1.DPU
+		lease  *coordinationv1.Lease
 	)
 
 	BeforeEach(func() {
@@ -57,211 +60,184 @@ var _ = Describe("Heartbeat", func() {
 		utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 		utilruntime.Must(provisioningv1.AddToScheme(scheme))
 		dpu = &provisioningv1.DPU{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      dpuName,
-				Namespace: dpuNamespace,
-				UID:       dpuUID,
-			},
+			ObjectMeta: metav1.ObjectMeta{Name: dpuName, Namespace: dpuNamespace, UID: dpuUID},
 			Status: provisioningv1.DPUStatus{
-				AgentStatus: &provisioningv1.AgentStatus{
-					Conditions: []metav1.Condition{},
-				},
+				AgentStatus: &provisioningv1.AgentStatus{Conditions: []metav1.Condition{}},
 			},
+		}
+		lease = &coordinationv1.Lease{
+			ObjectMeta: metav1.ObjectMeta{Name: dpuheartbeat.LeaseName(dpuName), Namespace: dpuNamespace},
+			Spec:       coordinationv1.LeaseSpec{HolderIdentity: ptr.To(dpuUID)},
 		}
 	})
 
 	cfgWithClient := func(c client.Client) Config {
-		return Config{
-			Client:       c,
-			DPUName:      dpuName,
-			DPUNamespace: dpuNamespace,
-			DPUUID:       string(dpuUID),
+		return Config{Client: c, DPUName: dpuName, DPUNamespace: dpuNamespace, DPUUID: dpuUID}
+	}
+	getDPU := func(c client.Client) *provisioningv1.DPU {
+		latest := &provisioningv1.DPU{}
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(dpu), latest)).To(Succeed())
+		return latest
+	}
+	getLease := func(c client.Client) *coordinationv1.Lease {
+		latest := &coordinationv1.Lease{}
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(lease), latest)).To(Succeed())
+		return latest
+	}
+	countStatusPatches := func(n *int) interceptor.Funcs {
+		return interceptor.Funcs{
+			SubResourcePatch: func(pctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+				*n++
+				return c.SubResource(sub).Patch(pctx, obj, patch, opts...)
+			},
 		}
 	}
 
-	It("SSA-patches LastProbeTime with HeartbeatFieldManager on success", func() {
-		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(dpu).WithStatusSubresource(dpu).Build()
-		cfg := cfgWithClient(fakeClient)
+	It("renews the lease without writing the DPU", func() {
+		var patches int
+		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(dpu, lease).WithStatusSubresource(dpu).
+			WithInterceptorFuncs(countStatusPatches(&patches)).Build()
+		cfg := cfgWithClient(c)
 
-		Eventually(func(g Gomega) {
-			cfgWithCancel, cancel := context.WithTimeout(ctx, time.Second)
-			defer cancel()
-			cfg.probeOnce(cfgWithCancel)
+		reported := cfg.probeOnce(ctx, nil)
+		first := getLease(c).Spec.RenewTime
+		Expect(first).NotTo(BeNil())
+		Expect(dpuheartbeat.Freshness(getLease(c), time.Now(), time.Minute)).To(Equal(dpuheartbeat.Fresh))
+		Expect(reported).To(HaveValue(BeEmpty()))
 
-			latest := &provisioningv1.DPU{}
-			g.Expect(fakeClient.Get(ctx, client.ObjectKeyFromObject(dpu), latest)).To(Succeed())
-			g.Expect(latest.Status.AgentStatus.Spiffe).NotTo(BeNil())
-			g.Expect(latest.Status.AgentStatus.Spiffe.LastProbeTime).NotTo(BeNil())
-			g.Expect(latest.Status.AgentStatus.Spiffe.LastProbeMessage).NotTo(BeNil())
-			g.Expect(*latest.Status.AgentStatus.Spiffe.LastProbeMessage).To(BeEmpty())
-		}).Should(Succeed())
+		time.Sleep(time.Millisecond)
+		cfg.probeOnce(ctx, reported)
+		Expect(getLease(c).Spec.RenewTime.After(first.Time)).To(BeTrue())
+		Expect(patches).To(BeZero(), "a DPU with no spiffe status needs no write")
 	})
 
-	It("does not touch status on UID mismatch so a replacement DPU's heartbeat is not overwritten", func() {
-		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(dpu).WithStatusSubresource(dpu).Build()
-		cfg := cfgWithClient(fakeClient)
+	It("clears the lastProbeTime an older agent left on the DPU, once", func() {
+		dpu.Status.AgentStatus.Spiffe = &provisioningv1.SpiffeStatus{
+			LastProbeTime: ptr.To(metav1.Now()), LastProbeMessage: ptr.To(""),
+		}
+		dpu.Status.AgentStatus.KubeletVersion = ptr.To("v1.32.0")
+		var patches int
+		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(dpu, lease).WithStatusSubresource(dpu).
+			WithInterceptorFuncs(countStatusPatches(&patches)).Build()
+		cfg := cfgWithClient(c)
+
+		reported := cfg.probeOnce(ctx, nil)
+		reported = cfg.probeOnce(ctx, reported)
+		cfg.probeOnce(ctx, reported)
+
+		latest := getDPU(c)
+		Expect(latest.Status.AgentStatus.Spiffe).To(BeNil())
+		Expect(latest.Status.AgentStatus.KubeletVersion).To(HaveValue(Equal("v1.32.0")))
+		Expect(patches).To(Equal(1))
+	})
+
+	It("leaves a lease held by another DPU alone", func() {
+		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(dpu, lease).WithStatusSubresource(dpu).Build()
+		cfg := cfgWithClient(c)
 		cfg.DPUUID = "other-uid"
 
-		cfg.probeOnce(ctx)
+		Expect(cfg.probeOnce(ctx, nil)).To(BeNil())
 
-		latest := &provisioningv1.DPU{}
-		Expect(fakeClient.Get(ctx, client.ObjectKeyFromObject(dpu), latest)).To(Succeed())
-		Expect(latest.Status.AgentStatus.Spiffe).To(BeNil())
+		Expect(getLease(c).Spec.RenewTime).To(BeNil())
+		Expect(getDPU(c).Status.AgentStatus.Spiffe).To(BeNil())
 	})
 
-	It("preserves unrelated AgentStatus fields written via MergeFrom", func() {
-		startup := metav1.Now()
-		dpu.Status.AgentStatus.LastStartupTime = &startup
-		dpu.Status.AgentStatus.KubeletVersion = ptrString("v1.32.0")
-		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(dpu).WithStatusSubresource(dpu).Build()
-		cfg := cfgWithClient(fakeClient)
+	It("reports a failure on the DPU once, and clears it after the next renewal", func() {
+		dpu.Status.AgentStatus.Spiffe = &provisioningv1.SpiffeStatus{LastProbeTime: ptr.To(metav1.Now())}
+		var patches int
+		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(dpu).WithStatusSubresource(dpu).
+			WithInterceptorFuncs(countStatusPatches(&patches)).Build()
+		cfg := cfgWithClient(c)
 
-		cfg.probeOnce(ctx)
+		reported := cfg.probeOnce(ctx, nil)
+		reported = cfg.probeOnce(ctx, reported)
+		spiffe := getDPU(c).Status.AgentStatus.Spiffe
+		Expect(spiffe.LastProbeMessage).To(HaveValue(ContainSubstring("get lease")))
+		Expect(spiffe.LastProbeTime).To(BeNil())
+		Expect(patches).To(Equal(1), "an unchanged failure is not written again")
 
-		latest := &provisioningv1.DPU{}
-		Expect(fakeClient.Get(ctx, client.ObjectKeyFromObject(dpu), latest)).To(Succeed())
-		Expect(latest.Status.AgentStatus.LastStartupTime).NotTo(BeNil())
-		Expect(*latest.Status.AgentStatus.KubeletVersion).To(Equal("v1.32.0"))
-		Expect(latest.Status.AgentStatus.Spiffe.LastProbeTime).NotTo(BeNil())
-	})
-
-	It("uses the agreed heartbeat field manager name", func() {
-		Expect(dpuheartbeat.HeartbeatFieldManager).To(Equal("dpuagent-heartbeat"))
+		Expect(c.Create(ctx, lease)).To(Succeed())
+		cfg.probeOnce(ctx, reported)
+		Expect(getDPU(c).Status.AgentStatus.Spiffe).To(BeNil())
+		Expect(getLease(c).Spec.RenewTime).NotTo(BeNil())
 	})
 
 	It("truncates long probe messages to 256 chars", func() {
-		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(dpu).WithStatusSubresource(dpu).Build()
-		cfg := cfgWithClient(fakeClient)
-		cfg.DPUUID = "wrong"
-
-		longMsg := strings.Repeat("x", 300)
-		cfg.applyFailure(ctx, longMsg)
-
-		latest := &provisioningv1.DPU{}
-		Expect(fakeClient.Get(ctx, client.ObjectKeyFromObject(dpu), latest)).To(Succeed())
-		Expect(*latest.Status.AgentStatus.Spiffe.LastProbeMessage).To(HaveLen(256))
-	})
-
-	It("records a failure message when the DPU Get fails", func() {
-		// Fail the probe Get, then toggle off so the assertion can read back. The failure
-		// message is written through Status().Patch (SubResourcePatch), which is not
-		// intercepted here, so it lands deterministically.
-		failGet := true
-		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(dpu).WithStatusSubresource(dpu).
+		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(dpu).WithStatusSubresource(dpu).
 			WithInterceptorFuncs(interceptor.Funcs{
-				Get: func(gctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-					if failGet {
-						return apierrors.NewServiceUnavailable("boom")
+				Get: func(gctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if _, ok := obj.(*coordinationv1.Lease); ok {
+						return apierrors.NewServiceUnavailable(strings.Repeat("x", 300))
 					}
-					return c.Get(gctx, key, obj, opts...)
+					return cl.Get(gctx, key, obj, opts...)
 				},
 			}).Build()
-		cfg := cfgWithClient(fakeClient)
 
-		cfg.probeOnce(ctx)
+		cfgWithClient(c).probeOnce(ctx, nil)
 
-		failGet = false
-		latest := &provisioningv1.DPU{}
-		Expect(fakeClient.Get(ctx, client.ObjectKeyFromObject(dpu), latest)).To(Succeed())
-		Expect(latest.Status.AgentStatus.Spiffe).NotTo(BeNil())
-		Expect(latest.Status.AgentStatus.Spiffe.LastProbeMessage).NotTo(BeNil())
-		Expect(*latest.Status.AgentStatus.Spiffe.LastProbeMessage).To(ContainSubstring("get DPU"))
+		Expect(getDPU(c).Status.AgentStatus.Spiffe.LastProbeMessage).To(HaveValue(HaveLen(256)))
 	})
 
-	It("retries after a transient heartbeat authorization failure", func() {
-		denyPatch := true
-		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(dpu).WithStatusSubresource(dpu).
+	It("retries the renewal after a transient authorization failure", func() {
+		deny := true
+		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(dpu, lease).WithStatusSubresource(dpu).
 			WithInterceptorFuncs(interceptor.Funcs{
-				SubResourcePatch: func(patchCtx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
-					if denyPatch {
-						return apierrors.NewForbidden(
-							schema.GroupResource{Group: provisioningv1.GroupVersion.Group, Resource: "dpus"},
-							dpuName,
-							errors.New("token authorization has not propagated"),
-						)
+				Update: func(uctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+					if deny {
+						return apierrors.NewForbidden(schema.GroupResource{Group: coordinationv1.GroupName, Resource: "leases"},
+							lease.Name, errors.New("token authorization has not propagated"))
 					}
-					return c.SubResource(subResource).Patch(patchCtx, obj, patch, opts...)
+					return cl.Update(uctx, obj, opts...)
 				},
 			}).Build()
-		cfg := cfgWithClient(fakeClient)
+		cfg := cfgWithClient(c)
 
-		cfg.probeOnce(ctx)
-		latest := &provisioningv1.DPU{}
-		Expect(fakeClient.Get(ctx, client.ObjectKeyFromObject(dpu), latest)).To(Succeed())
-		Expect(latest.Status.AgentStatus.Spiffe).To(BeNil())
+		reported := cfg.probeOnce(ctx, nil)
+		Expect(getLease(c).Spec.RenewTime).To(BeNil())
+		Expect(reported).To(HaveValue(ContainSubstring("renew lease")))
 
-		denyPatch = false
-		cfg.probeOnce(ctx)
-		Expect(fakeClient.Get(ctx, client.ObjectKeyFromObject(dpu), latest)).To(Succeed())
-		Expect(latest.Status.AgentStatus.Spiffe.LastProbeTime).NotTo(BeNil())
+		deny = false
+		cfg.probeOnce(ctx, reported)
+		Expect(getLease(c).Spec.RenewTime).NotTo(BeNil())
+		Expect(getDPU(c).Status.AgentStatus.Spiffe).To(BeNil())
 	})
 
-	DescribeTable("swallows expected auth errors when the failure patch is denied",
+	DescribeTable("retries a denied status patch on the next probe",
 		func(patchErr error) {
-			fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(dpu).WithStatusSubresource(dpu).
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(dpu).WithStatusSubresource(dpu).
 				WithInterceptorFuncs(interceptor.Funcs{
 					SubResourcePatch: func(_ context.Context, _ client.Client, _ string, _ client.Object, _ client.Patch, _ ...client.SubResourcePatchOption) error {
 						return patchErr
 					},
 				}).Build()
-			cfg := cfgWithClient(fakeClient)
 
-			// Must not panic; the rejected patch leaves no Spiffe status persisted.
-			Expect(func() { cfg.applyFailure(ctx, "denied") }).NotTo(Panic())
-
-			latest := &provisioningv1.DPU{}
-			Expect(fakeClient.Get(ctx, client.ObjectKeyFromObject(dpu), latest)).To(Succeed())
-			Expect(latest.Status.AgentStatus.Spiffe).To(BeNil())
+			Expect(cfgWithClient(c).probeOnce(ctx, nil)).To(BeNil())
+			Expect(getDPU(c).Status.AgentStatus.Spiffe).To(BeNil())
 		},
 		Entry("Forbidden", apierrors.NewForbidden(
 			schema.GroupResource{Group: "provisioning.dpu.nvidia.com", Resource: "dpus"}, dpuName, errors.New("denied"))),
 		Entry("Unauthorized", apierrors.NewUnauthorized("no token")),
 	)
 
-	It("preserves LastProbeTime on failure so a failing agent ages to Stale (value-level)", func() {
-		// Value-level guard: after a success then a failure, LastProbeTime must survive (the
-		// failure path is a merge patch that only touches lastProbeMessage). The managedFields
-		// fidelity that actually reproduces the SSA-pruning bug is covered by the envtest case
-		// in heartbeat_envtest_test.go (the fake client does not model field-ownership pruning).
-		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(dpu).WithStatusSubresource(dpu).Build()
-		cfg := cfgWithClient(fakeClient)
-
-		Expect(cfg.applySuccess(ctx)).To(Succeed())
-		cfg.applyFailure(ctx, "probe failed")
-
-		latest := &provisioningv1.DPU{}
-		Expect(fakeClient.Get(ctx, client.ObjectKeyFromObject(dpu), latest)).To(Succeed())
-		Expect(latest.Status.AgentStatus.Spiffe).NotTo(BeNil())
-		Expect(latest.Status.AgentStatus.Spiffe.LastProbeTime).NotTo(BeNil(), "LastProbeTime must be preserved across a failure")
-		Expect(latest.Status.AgentStatus.Spiffe.LastProbeMessage).NotTo(BeNil())
-		Expect(*latest.Status.AgentStatus.Spiffe.LastProbeMessage).To(Equal("probe failed"))
-	})
-
-	It("writes no failure status when the context is already canceled (shutdown)", func() {
-		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(dpu).WithStatusSubresource(dpu).Build()
-		cfg := cfgWithClient(fakeClient)
-
+	It("writes nothing when the context is already canceled (shutdown)", func() {
+		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(dpu).WithStatusSubresource(dpu).Build()
 		canceledCtx, cancel := context.WithCancel(ctx)
 		cancel()
 
-		Expect(func() { cfg.probeOnce(canceledCtx) }).NotTo(Panic())
+		Expect(cfgWithClient(c).probeOnce(canceledCtx, nil)).To(BeNil())
 
-		latest := &provisioningv1.DPU{}
-		Expect(fakeClient.Get(ctx, client.ObjectKeyFromObject(dpu), latest)).To(Succeed())
-		Expect(latest.Status.AgentStatus.Spiffe).To(BeNil(), "a canceled probe must not stamp a failure status")
+		Expect(getDPU(c).Status.AgentStatus.Spiffe).To(BeNil(), "a canceled probe must not stamp a failure status")
 	})
 
 	It("returns when the context is canceled", func() {
-		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(dpu).WithStatusSubresource(dpu).Build()
-		cfg := cfgWithClient(fakeClient)
-
+		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(dpu, lease).WithStatusSubresource(dpu).Build()
 		canceledCtx, cancel := context.WithCancel(ctx)
 		cancel()
 
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			Run(canceledCtx, cfg)
+			Run(canceledCtx, cfgWithClient(c))
 		}()
 
 		Eventually(done, time.Second).Should(BeClosed())
@@ -269,9 +245,6 @@ var _ = Describe("Heartbeat", func() {
 
 	It("returns short probe messages unchanged and trims surrounding space", func() {
 		Expect(truncateProbeMessage("short")).To(Equal("short"))
-		// The helper trims before the length check (heartbeat.go), so surrounding space is removed.
 		Expect(truncateProbeMessage("  x  ")).To(Equal("x"))
 	})
 })
-
-func ptrString(s string) *string { return &s }
