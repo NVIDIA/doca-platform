@@ -69,9 +69,10 @@ func UniqueNSIEntries(nsis []dpuservicev1.NodeServiceInterfaces) iter.Seq2[*dpus
 	return func(yield func(*dpuservicev1.NodeServiceInterfaces, dpuservicev1.InterfaceEntry) bool) {
 		byType := map[string][]*dpuservicev1.NodeServiceInterfaces{}
 		for i := range nsis {
-			if nsis[i].DeletionTimestamp.IsZero() {
-				byType[nsis[i].Spec.Type] = append(byType[nsis[i].Spec.Type], &nsis[i])
+			if !nsis[i].DeletionTimestamp.IsZero() {
+				continue
 			}
+			byType[nsis[i].Spec.Type] = append(byType[nsis[i].Spec.Type], &nsis[i])
 		}
 		for _, nsiType := range slices.Sorted(maps.Keys(byType)) {
 			ordered := byType[nsiType]
@@ -79,7 +80,13 @@ func UniqueNSIEntries(nsis []dpuservicev1.NodeServiceInterfaces) iter.Seq2[*dpus
 			kept := KeptNSIEntryCopies(ordered)
 			for _, nsi := range ordered {
 				for _, entry := range nsi.Spec.Interfaces {
-					if kept[entry.Name] == nsi && !yield(nsi, entry) {
+					// Another slice holds the copy that counts.
+					if kept[entry.Name] != nsi {
+						continue
+					}
+					// yield runs the caller's loop body with this entry. It returns false once the caller breaks or
+					// returns, then the iteration must stop.
+					if !yield(nsi, entry) {
 						return
 					}
 				}

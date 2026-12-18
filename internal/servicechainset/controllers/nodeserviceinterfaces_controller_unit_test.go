@@ -162,7 +162,7 @@ func TestSlicesToSync(t *testing.T) {
 		}
 		return out
 	}
-	desired := map[string]map[string]dpuservicev1.InterfaceEntry{dpuservicev1.NSITypeSFC: {}}
+	desired := map[string]nsiEntrySet{dpuservicev1.NSITypeSFC: {}}
 
 	t.Run("a desired type without a slice gets none", func(t *testing.T) {
 		NewWithT(t).Expect(names(slicesToSync(desired, nil))).To(Equal(map[string][]string{dpuservicev1.NSITypeSFC: {}}))

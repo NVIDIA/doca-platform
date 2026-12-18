@@ -86,6 +86,10 @@ type NodeServiceInterfacesReconciler struct {
 	tracker nsiTracker
 }
 
+// nsiEntrySet holds the entries of one node and type by entry name, like the EndpointSet of the EndpointSlice
+// controller.
+type nsiEntrySet map[string]dpuservicev1.InterfaceEntry
+
 // nsiPlan holds the writes planNSISlices computed for the slices of one node and type.
 type nsiPlan struct {
 	// updated are copies of existing slices with their new entries.
@@ -153,15 +157,15 @@ func (r *NodeServiceInterfacesReconciler) Reconcile(ctx context.Context, req ctr
 
 // reconcile writes the slices of every type of node with the entries of all sets that select it.
 func (r *NodeServiceInterfacesReconciler) reconcile(ctx context.Context, node *corev1.Node, nsis []dpuservicev1.NodeServiceInterfaces) error {
-	desiredByType, setsByEntryName, err := r.desiredEntries(ctx, node)
+	desiredEntriesByType, setsByEntryName, err := r.desiredEntries(ctx, node)
 	if err != nil {
 		return err
 	}
 
-	currentByType := slicesToSync(desiredByType, nsis)
+	existingSlicesByType := slicesToSync(desiredEntriesByType, nsis)
 	var errs []error
-	for _, nsiType := range slices.Sorted(maps.Keys(currentByType)) {
-		if err := r.syncType(ctx, node.Name, nsiType, currentByType[nsiType], desiredByType[nsiType], setsByEntryName); err != nil {
+	for _, nsiType := range slices.Sorted(maps.Keys(existingSlicesByType)) {
+		if err := r.syncType(ctx, node.Name, nsiType, existingSlicesByType[nsiType], desiredEntriesByType[nsiType], setsByEntryName); err != nil {
 			errs = append(errs, fmt.Errorf("sync %s NodeServiceInterfaces of node %s: %w", nsiType, node.Name, err))
 		}
 	}
@@ -200,13 +204,13 @@ func (r *NodeServiceInterfacesReconciler) reconcileDelete(ctx context.Context, n
 // desiredEntries returns the entries of all sets in NSI mode that select node, by NSI type and entry name.
 // A set gets entries once it has its finalizer, so its deletion can wait for them, and none while it is deleted.
 // It also returns every set by its entry name, to trace a write back to the set that caused it.
-func (r *NodeServiceInterfacesReconciler) desiredEntries(ctx context.Context, node *corev1.Node) (map[string]map[string]dpuservicev1.InterfaceEntry, map[string]*dpuservicev1.ServiceInterfaceSet, error) {
+func (r *NodeServiceInterfacesReconciler) desiredEntries(ctx context.Context, node *corev1.Node) (map[string]nsiEntrySet, map[string]*dpuservicev1.ServiceInterfaceSet, error) {
 	setList := &dpuservicev1.ServiceInterfaceSetList{}
 	if err := r.List(ctx, setList); err != nil {
 		return nil, nil, fmt.Errorf("list ServiceInterfaceSets: %w", err)
 	}
 
-	desiredByType := map[string]map[string]dpuservicev1.InterfaceEntry{}
+	desiredEntriesByType := map[string]nsiEntrySet{}
 	setsByEntryName := make(map[string]*dpuservicev1.ServiceInterfaceSet, len(setList.Items))
 	for i := range setList.Items {
 		set := &setList.Items[i]
@@ -226,16 +230,16 @@ func (r *NodeServiceInterfacesReconciler) desiredEntries(ctx context.Context, no
 			continue
 		}
 		nsiType := nsiTypeForSet(set)
-		if desiredByType[nsiType] == nil {
-			desiredByType[nsiType] = map[string]dpuservicev1.InterfaceEntry{}
+		if desiredEntriesByType[nsiType] == nil {
+			desiredEntriesByType[nsiType] = nsiEntrySet{}
 		}
-		desiredByType[nsiType][name] = buildInterfaceEntry(set, name, node.Name)
+		desiredEntriesByType[nsiType][name] = buildInterfaceEntry(set, name, node.Name)
 	}
-	return desiredByType, setsByEntryName, nil
+	return desiredEntriesByType, setsByEntryName, nil
 }
 
 // syncType writes the slices of one node and type. current are its slices that are not being deleted.
-func (r *NodeServiceInterfacesReconciler) syncType(ctx context.Context, nodeName, nsiType string, current []dpuservicev1.NodeServiceInterfaces, desired map[string]dpuservicev1.InterfaceEntry, setsByEntryName map[string]*dpuservicev1.ServiceInterfaceSet) error {
+func (r *NodeServiceInterfacesReconciler) syncType(ctx context.Context, nodeName, nsiType string, current []dpuservicev1.NodeServiceInterfaces, desired nsiEntrySet, setsByEntryName map[string]*dpuservicev1.ServiceInterfaceSet) error {
 	plan := planNSISlices(current, desired)
 	old := make(map[string][]dpuservicev1.InterfaceEntry, len(current))
 	for i := range current {
@@ -380,7 +384,7 @@ func (r *NodeServiceInterfacesReconciler) serviceInterfaceSetToNodes(ctx context
 // being deleted, desired the entries by name. Entries stay in their slice and are updated in place. An entry that
 // is not desired anymore is marked Terminating and removed once its node released it. A second copy of an entry is
 // removed. New entries fill the slices with fewer than nsiMaxEntries entries, the rest go into new slices.
-func planNSISlices(current []dpuservicev1.NodeServiceInterfaces, desired map[string]dpuservicev1.InterfaceEntry) nsiPlan {
+func planNSISlices(current []dpuservicev1.NodeServiceInterfaces, desired nsiEntrySet) nsiPlan {
 	drafts := draftNSISlices(current, desired)
 	leftover := fillNSISlices(drafts, unplacedEntries(drafts, desired))
 	return planFromDrafts(drafts, leftover)
@@ -388,7 +392,7 @@ func planNSISlices(current []dpuservicev1.NodeServiceInterfaces, desired map[str
 
 // draftNSISlices returns the slices oldest first with the entries they keep. A desired entry is updated in place, one
 // not desired anymore is drained, and a second copy of an entry is dropped.
-func draftNSISlices(current []dpuservicev1.NodeServiceInterfaces, desired map[string]dpuservicev1.InterfaceEntry) []nsiSliceDraft {
+func draftNSISlices(current []dpuservicev1.NodeServiceInterfaces, desired nsiEntrySet) []nsiSliceDraft {
 	ordered := make([]*dpuservicev1.NodeServiceInterfaces, 0, len(current))
 	for i := range current {
 		ordered = append(ordered, &current[i])
@@ -429,7 +433,7 @@ func drainEntry(nsi *dpuservicev1.NodeServiceInterfaces, entry dpuservicev1.Inte
 }
 
 // unplacedEntries returns the desired entries no slice holds yet, sorted by name.
-func unplacedEntries(drafts []nsiSliceDraft, desired map[string]dpuservicev1.InterfaceEntry) []dpuservicev1.InterfaceEntry {
+func unplacedEntries(drafts []nsiSliceDraft, desired nsiEntrySet) []dpuservicev1.InterfaceEntry {
 	placed := make(map[string]bool, len(desired))
 	for _, draft := range drafts {
 		for _, entry := range draft.entries {
@@ -457,12 +461,13 @@ func fillNSISlices(drafts []nsiSliceDraft, entries []dpuservicev1.InterfaceEntry
 		}
 	}
 	for _, draft := range slices.Concat(changed, unchanged) {
-		room := min(nsiMaxEntries-len(draft.entries), len(entries))
-		if room <= 0 {
+		// The free space of the slice, but no more than the entries left.
+		take := min(nsiMaxEntries-len(draft.entries), len(entries))
+		if take <= 0 {
 			continue
 		}
-		draft.entries = append(draft.entries, entries[:room]...)
-		entries = entries[room:]
+		draft.entries = append(draft.entries, entries[:take]...)
+		entries = entries[take:]
 	}
 	return entries
 }
@@ -488,25 +493,26 @@ func planFromDrafts(drafts []nsiSliceDraft, leftover []dpuservicev1.InterfaceEnt
 // out, their entries are gone from the node's view. A slice deleted by others can still hold entries the
 // sfc-controller cleans up by name. Its type waits until they are released, so a new slice with the same names does
 // not lose its ports to that cleanup.
-func slicesToSync(desiredByType map[string]map[string]dpuservicev1.InterfaceEntry, nsis []dpuservicev1.NodeServiceInterfaces) map[string][]dpuservicev1.NodeServiceInterfaces {
-	byType := make(map[string][]dpuservicev1.NodeServiceInterfaces, len(desiredByType))
-	for nsiType := range desiredByType {
-		byType[nsiType] = nil
+func slicesToSync(desiredEntriesByType map[string]nsiEntrySet, nsis []dpuservicev1.NodeServiceInterfaces) map[string][]dpuservicev1.NodeServiceInterfaces {
+	existingSlicesByType := make(map[string][]dpuservicev1.NodeServiceInterfaces, len(desiredEntriesByType))
+	for nsiType := range desiredEntriesByType {
+		existingSlicesByType[nsiType] = nil
 	}
-	waiting := map[string]bool{}
+	typesWaitingForRelease := map[string]bool{}
 	for i := range nsis {
 		nsi := &nsis[i]
 		switch {
 		case nsi.DeletionTimestamp.IsZero():
-			byType[nsi.Spec.Type] = append(byType[nsi.Spec.Type], *nsi)
+			existingSlicesByType[nsi.Spec.Type] = append(existingSlicesByType[nsi.Spec.Type], *nsi)
 		case !allEntriesReleased(nsi):
-			waiting[nsi.Spec.Type] = true
+			// Any slice of the type, also a new one, can get the names of these entries.
+			typesWaitingForRelease[nsi.Spec.Type] = true
 		}
 	}
-	for nsiType := range waiting {
-		delete(byType, nsiType)
+	for nsiType := range typesWaitingForRelease {
+		delete(existingSlicesByType, nsiType)
 	}
-	return byType
+	return existingSlicesByType
 }
 
 // allEntriesReleased reports whether every entry of nsi is released for its current spec, true for a slice without
