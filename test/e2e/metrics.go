@@ -73,6 +73,16 @@ func ValidateGeneralDPFMetrics(ctx context.Context, input *systemTestInput) {
 		expectedMetricsNames["dpf_bfb"] = []string{"created", "info", "status_phase", "version_bsp", "version_doca", "version_uefi", "version_atf", "file_name"}
 	}
 
+	var requiredBlueFieldSoftwareMetrics []string
+	if input.blueFieldSoftware != nil {
+		expectedMetricsNames["dpf_bluefieldsoftware"] = []string{"created", "info", "psid_info", "status_phase"}
+		requiredBlueFieldSoftwareMetrics = []string{"created", "info", "status_phase"}
+		// psid_info only exists when the CR has per-PSID PLDM bundles.
+		if len(input.blueFieldSoftware.Spec.PldmFwBundle) > 0 {
+			requiredBlueFieldSoftwareMetrics = append(requiredBlueFieldSoftwareMetrics, "psid_info")
+		}
+	}
+
 	if input.hasDpuNodes() {
 		By("Checking that DPUs are created")
 		Eventually(func(g Gomega) {
@@ -93,6 +103,11 @@ func ValidateGeneralDPFMetrics(ctx context.Context, input *systemTestInput) {
 		actualMetricsNames := metrics.GetKSMMetrics(g, ctx, hostClusterRESTClient, metricsURI)
 		g.Expect(actualMetricsNames).NotTo(BeEmpty(), "Actual metrics are empty")
 		g.Expect(metrics.VerifyMetrics(expectedMetricsNames, actualMetricsNames)).To(BeEmpty())
+		// VerifyMetrics only flags unexpected names, so check presence separately.
+		for _, name := range requiredBlueFieldSoftwareMetrics {
+			g.Expect(actualMetricsNames["dpf_bluefieldsoftware"]).To(ContainElement(name),
+				"dpf_bluefieldsoftware_%s is missing from kube-state-metrics", name)
+		}
 	}).WithTimeout(5 * time.Second).Should(Succeed())
 }
 

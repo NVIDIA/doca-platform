@@ -429,7 +429,9 @@
               "uid": true
             },
             "renameByName": {
+              "bfb": "BFB",
               "bfb_version": "BFB Version",
+              "bluefield_software": "BlueFieldSoftware",
               "dpf_version": "DPF Version",
               "dpu_mode": "Mode",
               "dpu_type": "Type",
@@ -439,6 +441,133 @@
               "firmware_nic": "FW NIC",
               "firmware_uefi": "FW UEFI",
               "pci_device": "PCI Device"
+            }
+          }
+        }
+      ],
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Versions from the BlueFieldSoftware CR (BlueField-4, one row per PSID) or the BFB CR (BlueField-3) this DPU uses.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "filterable": false,
+            "inspect": false
+          },
+          "mappings": [],
+          "noValue": "-",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": 0
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 24,
+        "x": 0,
+        "y": 5
+      },
+      "id": 19,
+      "options": {
+        "cellHeight": "sm",
+        "frameIndex": 0,
+        "showHeader": true,
+        "sortBy": []
+      },
+      "pluginVersion": "12.3.0",
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "exemplar": false,
+          "expr": "((dpf_bluefieldsoftware_psid_info * on(name, namespace) group_left(version_doca, version_os_iso, version_ew_nic_fw) dpf_bluefieldsoftware_info or (dpf_bluefieldsoftware_info unless on(name, namespace) dpf_bluefieldsoftware_psid_info)) and on(name, namespace) label_replace(dpf_dpu_info{name=\"$dpu\",namespace=\"$namespace\",bluefield_software!=\"\"}, \"name\", \"$1\", \"bluefield_software\", \"(.+)\")) or (dpf_bfb_info and on(name, namespace) label_replace(dpf_dpu_info{name=\"$dpu\",namespace=\"$namespace\",bfb!=\"\"}, \"name\", \"$1\", \"bfb\", \"(.+)\"))",
+          "format": "table",
+          "instant": true,
+          "range": false,
+          "refId": "A"
+        }
+      ],
+      "title": "BFB / BlueField Software",
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "Value": true,
+              "__name__": true,
+              "app_kubernetes_io_component": true,
+              "app_kubernetes_io_instance": true,
+              "app_kubernetes_io_managed_by": true,
+              "app_kubernetes_io_name": true,
+              "app_kubernetes_io_part_of": true,
+              "app_kubernetes_io_version": true,
+              "container": true,
+              "customresource_group": true,
+              "customresource_kind": true,
+              "customresource_version": true,
+              "endpoint": true,
+              "exported_namespace": true,
+              "helm_sh_chart": true,
+              "instance": true,
+              "job": true,
+              "namespace": true,
+              "node": true,
+              "pod": true,
+              "service": true,
+              "uid": true
+            },
+            "indexByName": {
+              "name": 0,
+              "psid": 1,
+              "version_doca": 2,
+              "version_os_iso": 3,
+              "version_ew_nic_fw": 4,
+              "version_bf_nic_fw": 5,
+              "version_bmc": 6,
+              "version_bmc_erot": 7,
+              "version_sbios": 8,
+              "version_bsp": 9,
+              "version_uefi": 10,
+              "version_atf": 11,
+              "file_name": 12
+            },
+            "renameByName": {
+              "file_name": "File",
+              "name": "BFB / BlueFieldSoftware",
+              "version_atf": "ATF",
+              "version_bsp": "BSP",
+              "version_uefi": "UEFI",
+              "psid": "PSID",
+              "version_bf_nic_fw": "FW BF NIC (PLDM)",
+              "version_bmc": "FW BMC (PLDM)",
+              "version_bmc_erot": "FW BMC ERoT (PLDM)",
+              "version_doca": "DOCA",
+              "version_ew_nic_fw": "FW E/W NIC",
+              "version_os_iso": "OS ISO",
+              "version_sbios": "FW SBIOS (PLDM)"
             }
           }
         }
@@ -568,7 +697,7 @@
         "h": 10,
         "w": 24,
         "x": 0,
-        "y": 5
+        "y": 10
       },
       "id": 18,
       "options": {
@@ -650,7 +779,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 15
+        "y": 20
       },
       "id": 6,
       "panels": [],
@@ -715,7 +844,7 @@
         "h": 9,
         "w": 8,
         "x": 0,
-        "y": 16
+        "y": 21
       },
       "id": 7,
       "options": {
@@ -818,7 +947,7 @@
         "h": 9,
         "w": 8,
         "x": 8,
-        "y": 16
+        "y": 21
       },
       "id": 9,
       "options": {
@@ -921,7 +1050,7 @@
         "h": 9,
         "w": 8,
         "x": 16,
-        "y": 16
+        "y": 21
       },
       "id": 15,
       "options": {
@@ -986,7 +1115,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 25
+        "y": 30
       },
       "id": 10,
       "panels": [],
@@ -1058,7 +1187,7 @@
         "h": 9,
         "w": 24,
         "x": 0,
-        "y": 26
+        "y": 31
       },
       "id": 11,
       "options": {
@@ -1159,7 +1288,7 @@
         "h": 7,
         "w": 24,
         "x": 0,
-        "y": 35
+        "y": 40
       },
       "id": 13,
       "options": {
@@ -1260,7 +1389,7 @@
         "h": 7,
         "w": 24,
         "x": 0,
-        "y": 42
+        "y": 47
       },
       "id": 16,
       "options": {
@@ -1315,7 +1444,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 49
+        "y": 54
       },
       "id": 14,
       "panels": [
@@ -1377,7 +1506,7 @@
             "h": 12,
             "w": 8,
             "x": 0,
-            "y": 50
+            "y": 55
           },
           "id": 8,
           "options": {
@@ -1487,7 +1616,7 @@
             "h": 12,
             "w": 16,
             "x": 8,
-            "y": 50
+            "y": 55
           },
           "id": 12,
           "options": {

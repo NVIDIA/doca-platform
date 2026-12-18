@@ -40,6 +40,12 @@
             bfb_version:
               - status
               - bfbVersion
+            bfb:
+              - spec
+              - bfb
+            bluefield_software:
+              - spec
+              - blueFieldSoftware
             pci_device:
               - status
               - pciDevice

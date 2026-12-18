@@ -1,0 +1,77 @@
+- groupVersionKind:
+    group: provisioning.dpu.nvidia.com
+    kind: BlueFieldSoftware
+    version: v1alpha1
+  labelsFromPath:
+    name:
+      - metadata
+      - name
+    namespace:
+      - metadata
+      - namespace
+    uid:
+      - metadata
+      - uid
+  metricNamePrefix: dpf_bluefieldsoftware
+  metrics:
+    - name: created
+      help: Unix creation timestamp.
+      each:
+        gauge:
+          path:
+            - metadata
+            - creationTimestamp
+        type: Gauge
+    - name: info
+      help: Information about a BlueFieldSoftware.
+      each:
+        type: Info
+        info:
+          labelsFromPath:
+            version_doca:
+              - status
+              - versions
+              - doca
+            version_os_iso:
+              - status
+              - versions
+              - osISOVersion
+            version_ew_nic_fw:
+              - status
+              - versions
+              - ewNicFwVersion
+    - name: psid_info
+      help: Firmware versions of a BlueFieldSoftware per PSID.
+      each:
+        type: Info
+        info:
+          path:
+            - status
+            - versions
+            - bluefieldSoftwareVersions
+          labelFromKey: psid
+          labelsFromPath:
+            version_bmc:
+              - bmcVersion
+            version_bmc_erot:
+              - bmcErotVersion
+            version_sbios:
+              - sbiosVersion
+            version_bf_nic_fw:
+              - bfNicFwVersion
+    - name: status_phase
+      help: The BlueFieldSoftwares current phase.
+      each:
+        stateSet:
+          labelName: phase
+          list:
+            - Initializing
+            - Downloading
+            - Extracting
+            - Ready
+            - Deleting
+            - Error
+          path:
+            - status
+            - phase
+        type: StateSet
