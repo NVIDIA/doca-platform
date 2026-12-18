@@ -292,6 +292,8 @@ var _ = Describe("ZT Bootstrap", func() {
 			Expect(EnsureDPUAgentLease(ctx, fakeClient, scheme, dpu)).To(Succeed())
 			Expect(fakeClient.Get(ctx, key, lease)).To(Succeed())
 			Expect(lease.Spec.HolderIdentity).To(HaveValue(Equal("recreated-uid")))
+			Expect(lease.Spec.RenewTime).To(BeNil(), "the previous agent's renewal does not count for the new DPU")
+			Expect(lease.OwnerReferences).To(ConsistOf(HaveField("UID", dpu.UID)))
 		})
 	})
 

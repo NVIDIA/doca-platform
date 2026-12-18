@@ -187,7 +187,11 @@ func EnsureDPUAgentRole(ctx context.Context, client crclient.Client, dpu *provis
 func EnsureDPUAgentLease(ctx context.Context, client crclient.Client, scheme *runtime.Scheme, dpu *provisioningv1.DPU) error {
 	lease := &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Name: dpuheartbeat.LeaseName(dpu.Name), Namespace: dpu.Namespace}}
 	if _, err := controllerutil.CreateOrUpdate(ctx, client, lease, func() error {
-		lease.Spec.HolderIdentity = new(string(dpu.UID))
+		if ptr.Deref(lease.Spec.HolderIdentity, "") != string(dpu.UID) {
+			// The renewal belongs to the previous holder, not this DPU's agent.
+			lease.Spec.RenewTime = nil
+			lease.Spec.HolderIdentity = new(string(dpu.UID))
+		}
 		return controllerutil.SetOwnerReference(dpu, lease, scheme)
 	}); err != nil {
 		return fmt.Errorf("reconciling heartbeat lease %s: %w", lease.Name, err)

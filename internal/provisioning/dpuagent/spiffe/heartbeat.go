@@ -120,17 +120,18 @@ func (cfg Config) renewLease(ctx context.Context) error {
 
 // reportProbeMessage also removes the lastProbeTime that older agents wrote on every heartbeat.
 func (cfg Config) reportProbeMessage(ctx context.Context, message string) error {
+	dpu := &provisioningv1.DPU{}
+	if err := cfg.Client.Get(ctx, types.NamespacedName{Namespace: cfg.DPUNamespace, Name: cfg.DPUName}, dpu); err != nil {
+		return fmt.Errorf("get DPU: %w", err)
+	}
+	if string(dpu.UID) != cfg.DPUUID {
+		return nil
+	}
 	var spiffe any
 	if message != "" {
 		spiffe = map[string]any{"lastProbeTime": nil, "lastProbeMessage": message}
-	} else {
-		dpu := &provisioningv1.DPU{}
-		if err := cfg.Client.Get(ctx, types.NamespacedName{Namespace: cfg.DPUNamespace, Name: cfg.DPUName}, dpu); err != nil {
-			return fmt.Errorf("get DPU: %w", err)
-		}
-		if string(dpu.UID) != cfg.DPUUID || dpu.Status.AgentStatus == nil || dpu.Status.AgentStatus.Spiffe == nil {
-			return nil
-		}
+	} else if dpu.Status.AgentStatus == nil || dpu.Status.AgentStatus.Spiffe == nil {
+		return nil
 	}
 	body, err := json.Marshal(map[string]any{
 		"status": map[string]any{"agentStatus": map[string]any{"spiffe": spiffe}},

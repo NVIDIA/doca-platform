@@ -162,6 +162,16 @@ var _ = Describe("Heartbeat", func() {
 		Expect(getLease(c).Spec.RenewTime).NotTo(BeNil())
 	})
 
+	It("does not report its failure on a DPU recreated with the same name", func() {
+		dpu.UID = "recreated-uid"
+		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(dpu).WithStatusSubresource(dpu).Build()
+		cfg := cfgWithClient(c)
+
+		cfg.probeOnce(ctx, nil)
+
+		Expect(getDPU(c).Status.AgentStatus.Spiffe).To(BeNil())
+	})
+
 	It("truncates long probe messages to 256 chars", func() {
 		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(dpu).WithStatusSubresource(dpu).
 			WithInterceptorFuncs(interceptor.Funcs{
