@@ -1075,6 +1075,13 @@ spec:
 ```
 </details>
 
+> [!NOTE]
+> The HBN startup configuration below uses the NVUE configuration model of DOCA HBN 4.0.0, so its header
+> declares `version: HBN 4.0.0`. HBN 4.0.0 renamed several NVUE keys. For example, `enable: on` is now
+> `state: enabled`, other `on`/`off` values are now `enabled`/`disabled`, and interface addresses moved from
+> `ip` to `ipv4` and `ipv6`. Update startup configurations written for earlier HBN versions to the new keys
+> before using them with this release.
+
 <details markdown="1"><summary><b>HBN DPUServiceConfiguration and DPUServiceTemplate to deploy HBN workloads to the DPUs</b></summary>
 
 [embedmd]:#(manifests/05-dpudeployment-installation/dpuserviceconfiguration_hbn.yaml)
@@ -1113,13 +1120,13 @@ spec:
                 model: BLUEFIELD
                 nvue-api-version: nvue_v1
                 rev-id: 1.0
-                version: HBN 2.4.0
+                version: HBN 4.0.0
             - set:
                 evpn:
-                  enable: on
+                  state: enabled
                 nve:
                  vxlan:
-                  enable: on
+                  state: enabled
                   source:
                     address: {{ ipaddresses.ip_lo.ip }}
                 bridge:
@@ -1131,7 +1138,7 @@ spec:
                             '10': {}
                 interface:
                   lo:
-                    ip:
+                    ipv4:
                       address:
                         {{ ipaddresses.ip_lo.ip }}/32: {}
                     type: loopback
@@ -1140,7 +1147,7 @@ spec:
                     link:
                       mtu: 9000
                   pf2dpu2_if:
-                    ip:
+                    ipv4:
                       address:
                         {{ ipaddresses.ip_pf2dpu2.cidr }}: {}
                     type: swp
@@ -1157,7 +1164,7 @@ spec:
                 router:
                   bgp:
                     autonomous-system: {{ config.bgp_autonomous_system }}
-                    enable: on
+                    state: enabled
                     graceful-restart:
                      mode: full
                     router-id: {{ ipaddresses.ip_lo.ip }}
@@ -1167,18 +1174,18 @@ spec:
                       bgp:
                         address-family:
                           ipv4-unicast:
-                            enable: on
+                            state: enabled
                             redistribute:
                               connected:
-                                enable: on
+                                state: enabled
                           ipv6-unicast:
-                            enable: on
+                            state: enabled
                             redistribute:
                               connected:
-                                enable: on
+                                state: enabled
                           l2vpn-evpn:
-                            enable: on
-                        enable: on
+                            state: enabled
+                        state: enabled
                         neighbor:
                           p0_if:
                             peer-group: {{ config.bgp_peer_group }}
@@ -1188,16 +1195,16 @@ spec:
                             type: unnumbered
                         path-selection:
                           multipath:
-                            aspath-ignore: on
+                            aspath-ignore: enabled
                         peer-group:
                           {{ config.bgp_peer_group }}:
                             address-family:
                               ipv4-unicast:
-                                enable: on
+                                state: enabled
                               ipv6-unicast:
-                                enable: on
+                                state: enabled
                               l2vpn-evpn:
-                                enable: on
+                                state: enabled
                             remote-as: external
   interfaces:
     ## NOTE: Interfaces inside the HBN pod must have the `_if` suffix due to a naming convention in HBN.
@@ -1229,7 +1236,7 @@ spec:
     values:
       image:
         repository: $HBN_NGC_IMAGE_URL
-        tag: 3.6.1-doca3.6.1
+        tag: 4.0.0-doca4.0.0
       resources:
         memory: 6Gi
         nvidia.com/bf_sf: 4
