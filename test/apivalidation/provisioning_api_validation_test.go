@@ -409,27 +409,25 @@ var _ = Describe("Provisioning API Validation", func() {
 
 			// ❌ Invalid Configurations
 			Context("Invalid Configurations", func() {
-				DescribeTable("should reject invalid device enum values",
-					func(name string, nvconfig []provisioningv1.NVConfig) {
+				DescribeTable("should reject invalid device values",
+					func(name string, nvconfig []provisioningv1.NVConfig, expectedErr string) {
 						obj := getMinimalDPUFlavor(testNs.Name)
 						obj.Name = name
 						obj.Spec.NVConfig = nvconfig
 						err := testClient.Create(ctx, obj)
 						Expect(err).To(HaveOccurred())
-						Expect(err.Error()).To(Or(
-							ContainSubstring("Unsupported value"),
-							ContainSubstring("enum"),
-						))
+						Expect(err.Error()).To(ContainSubstring(expectedErr))
 					},
+					// nvconfig.device is a pattern (*, p0/p1, or B<n>p0/B<n>p1) capped at 16 characters.
 					Entry("invalid PCI address (no longer supported)", "cel-invalid-pci", []provisioningv1.NVConfig{
 						{Device: ptr.To("0000:b1:00.0"), Parameters: []string{"KEY=VAL"}},
-					}),
+					}, "should match"),
 					Entry("invalid MST path (no longer supported)", "cel-invalid-mst", []provisioningv1.NVConfig{
 						{Device: ptr.To("/dev/mst/mt4129_pciconf0"), Parameters: []string{"KEY=VAL"}},
-					}),
+					}, "may not be more than 16 bytes"),
 					Entry("invalid port identifier (p2)", "cel-invalid-port", []provisioningv1.NVConfig{
 						{Device: ptr.To("p2"), Parameters: []string{"KEY=VAL"}},
-					}),
+					}, "should match"),
 				)
 
 				It("should allow adding force to an existing flavor", func() {
@@ -501,8 +499,9 @@ var _ = Describe("Provisioning API Validation", func() {
 					}),
 				)
 
-				// Note: MaxItems=3 constraint matches the maximum possible unique enum values
-				// (*, p0, p1). With uniqueness validation, this is the theoretical maximum.
+				// Note: nvconfig MaxItems=8 bounds the list. Uniqueness is enforced per device
+				// (case-insensitive), so the number of entries is capped by the number of distinct
+				// device selectors (*, p0/p1, and B<n>p0/B<n>p1 on CMX).
 			})
 
 			DescribeTable("validates the maximum number of parameters",

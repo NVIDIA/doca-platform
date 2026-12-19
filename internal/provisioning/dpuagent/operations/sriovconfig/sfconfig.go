@@ -114,7 +114,9 @@ func (s *ReconcileSF) plan(optCtx *operations.Context) (*sfPlan, error) {
 		return nil, err
 	}
 
-	plan, err := resolveSFPlan(&optCtx.DPUFlavor, ports, dpuagentutil.IsBlueField4(optCtx.LatestDPU), s.dmaSFTargetDevice)
+	isCMX := optCtx.LatestDPU != nil && dpuagentutil.IsCMX(string(optCtx.LatestDPU.Status.DPUType))
+	allNSPorts := dpuagentutil.IsBlueField4(optCtx.LatestDPU) || isCMX
+	plan, err := resolveSFPlan(&optCtx.DPUFlavor, ports, allNSPorts, s.dmaSFTargetDevice)
 	if err != nil {
 		return nil, err
 	}

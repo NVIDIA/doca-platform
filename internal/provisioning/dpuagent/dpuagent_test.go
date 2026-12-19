@@ -30,6 +30,7 @@ import (
 	"github.com/nvidia/doca-platform/cmd/dpuagent/opts"
 	"github.com/nvidia/doca-platform/internal/provisioning/dpuagent/operations"
 	"github.com/nvidia/doca-platform/internal/provisioning/dpuagent/operations/ovsscript"
+	"github.com/nvidia/doca-platform/internal/provisioning/dpuagent/operations/runtimeworkers"
 	"github.com/nvidia/doca-platform/internal/provisioning/dpuagent/statestore"
 	"github.com/nvidia/doca-platform/internal/provisioning/dpuagent/statusmanager"
 	dpuutil "github.com/nvidia/doca-platform/internal/provisioning/dpuagent/util"
@@ -629,6 +630,40 @@ var _ = Describe("DPUAgent", func() {
 			Expect(seen).To(Equal([]string{"original", "original"}))
 		})
 
+		It("drops NIC provisioning and Ensure DPU Mode from the BlueField4CMX pipeline only", func() {
+			for dpuType, isCMX := range map[string]bool{
+				string(provisioningv1.DPUTypeBlueField4):    false,
+				string(provisioningv1.DPUTypeBlueField4CMX): true,
+			} {
+				optCtx := &operations.Context{}
+				optCtx.Options.DPUType = dpuType
+				agent := NewDPUAgent(optCtx)
+				names := make([]string, 0, len(agent.operations))
+				for _, op := range agent.operations {
+					names = append(names, op.Name())
+				}
+				if isCMX {
+					Expect(names).NotTo(ContainElement("NIC provisioning"), "dpu type %s", dpuType)
+					Expect(names).NotTo(ContainElement("Ensure DPU Mode"), "dpu type %s", dpuType)
+					Expect(names).To(ContainElement("NVConfig"), "dpu type %s", dpuType)
+					Expect(names).To(ContainElement("Handle Reboot"), "dpu type %s", dpuType)
+					var rw *runtimeworkers.StartRuntimeWorkers
+					for _, op := range agent.operations {
+						if candidate, ok := op.(*runtimeworkers.StartRuntimeWorkers); ok {
+							rw = candidate
+							break
+						}
+					}
+					Expect(rw).NotTo(BeNil(), "dpu type %s", dpuType)
+					Expect(rw.StartNIC).NotTo(BeNil(), "dpu type %s", dpuType)
+					Expect(rw.StartSPIRE).NotTo(BeNil(), "dpu type %s", dpuType)
+				} else {
+					Expect(names).To(ContainElement("NIC provisioning"), "dpu type %s", dpuType)
+					Expect(names).To(ContainElement("Ensure DPU Mode"), "dpu type %s", dpuType)
+				}
+			}
+		})
+
 		It("should include package installation after static file verification", func() {
 			agent := NewDPUAgent(&operations.Context{})
 			names := make([]string, 0, len(agent.operations))
@@ -752,6 +787,32 @@ var _ = Describe("DPUAgent", func() {
 				writeDoneMarkerFunc: noopMarker,
 				rebootMethodDiscoveryFunc: func(context.Context) bool {
 					Fail("MFT version discovery should not run for BlueField4")
+					return false
+				},
+				optCtx: optCtx,
+				operations: []operations.Operation{
+					&mockOperation{name: "op1", conditionType: "Op1Condition", executeFunc: func(_ context.Context, optCtx *operations.Context) error {
+						discovery = optCtx.RebootMethodDiscovery
+						return nil
+					}},
+				},
+			}
+			Expect(agent.Run(ctx)).To(Succeed())
+			Expect(discovery).To(BeTrue())
+		})
+
+		It("sets RebootMethodDiscovery true for BlueField4CMX without probing MFT versions", func() {
+			dpu := newTestDPU()
+			fakeClient := fake.NewClientBuilder().WithScheme(newTestScheme()).WithObjects(dpu).WithStatusSubresource(dpu).Build()
+
+			var discovery bool
+			optCtx := newTestOptCtx(fakeClient)
+			optCtx.Options.DPUType = string(provisioningv1.DPUTypeBlueField4CMX)
+			agent := &DPUAgent{
+				retryInterval:       testRetryInterval,
+				writeDoneMarkerFunc: noopMarker,
+				rebootMethodDiscoveryFunc: func(context.Context) bool {
+					Fail("MFT version discovery should not run for BlueField4CMX")
 					return false
 				},
 				optCtx: optCtx,

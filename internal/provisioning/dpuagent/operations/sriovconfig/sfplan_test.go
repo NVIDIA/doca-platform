@@ -180,6 +180,18 @@ var _ = Describe("resolveSFPlan", func() {
 			}))
 		})
 
+		It("covers every CMX uplink, whose names are B<n>p<m> rather than p0/p1", func() {
+			cmxPorts := []pciutil.NICPort{
+				{Netdev: "B11p0", PCIAddress: "0001:01:00.0"},
+				{Netdev: "B31p0", PCIAddress: "0003:01:00.0"},
+			}
+			plan, err := resolveSFPlan(compatFlavor("2", ""), cmxPorts, true, "")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(sfSummary(plan)).To(Equal([]string{
+				"B11p0/0[bf_sf]", "B11p0/1[bf_sf]", "B31p0/0[bf_sf]", "B31p0/1[bf_sf]",
+			}))
+		})
+
 		It("stays on p0 for pre-BlueField-4 generations", func() {
 			plan, err := resolveSFPlan(compatFlavor("1", ""), twoPorts, false, "")
 			Expect(err).NotTo(HaveOccurred())

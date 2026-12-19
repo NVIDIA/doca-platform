@@ -38,7 +38,7 @@ const legacyTrustedSFNumStart = 101
 // plannedSF is one SF to create.
 type plannedSF struct {
 	device        string // ECPF PCI address
-	netdev        string // ECPF netdev, e.g. p0; device-plugin pfNames
+	netdev        string // ECPF netdev, e.g. p0 or B11p0; device-plugin pfNames
 	sfNum         int
 	poolName      string // empty: hardware only
 	trusted       bool
@@ -70,9 +70,11 @@ type sfGroup struct {
 	provisioningv1.ScalableFunction
 }
 
-// resolveSFPlan expands flavor groups into per-device SFs. dmaTargetDevice is only
-// used by the compatibility path, to leave a PF_TOTAL_SF slot for the DMA SF.
-func resolveSFPlan(flavor *provisioningv1.DPUFlavor, ports []pciutil.NICPort, isBF4 bool, dmaTargetDevice string) (*sfPlan, error) {
+// resolveSFPlan expands flavor groups into per-device SFs. allNSPorts selects whether the
+// compatibility path covers every discovered N/S port (BF4 and CMX) or only p0 (earlier
+// generations). dmaTargetDevice is only used by the compatibility path, to leave a
+// PF_TOTAL_SF slot for the DMA SF.
+func resolveSFPlan(flavor *provisioningv1.DPUFlavor, ports []pciutil.NICPort, allNSPorts bool, dmaTargetDevice string) (*sfPlan, error) {
 	if len(ports) == 0 {
 		return nil, fmt.Errorf("target physical port not found")
 	}
@@ -82,7 +84,7 @@ func resolveSFPlan(flavor *provisioningv1.DPUFlavor, ports []pciutil.NICPort, is
 		groups = append(groups, sfGroup{ScalableFunction: sf})
 	}
 	if len(flavor.Spec.ScalableFunctions) == 0 && len(flavor.Spec.VirtualFunctions) == 0 {
-		compat, err := compatibilityGroups(flavor, ports, isBF4, dmaTargetDevice)
+		compat, err := compatibilityGroups(flavor, ports, allNSPorts, dmaTargetDevice)
 		if err != nil {
 			return nil, err
 		}
@@ -181,11 +183,11 @@ func newPlannedSF(g sfGroup, port pciutil.NICPort, sfNum int) (plannedSF, error)
 }
 
 // compatibilityGroups synthesizes the pre-API groups: PF_TOTAL_SF workload SFs minus
-// trusted and DMA, plus trusted SFs from the annotation, on every port (BF4) or p0
-// (earlier). This is the only place counts are derived from PF_TOTAL_SF.
+// trusted and DMA, plus trusted SFs from the annotation, on every port (BF4 and CMX,
+// allNSPorts true) or p0 (earlier). This is the only place counts are derived from PF_TOTAL_SF.
 //
 //nolint:staticcheck // SA1019: TrustedSFCount remains supported for compatibility.
-func compatibilityGroups(flavor *provisioningv1.DPUFlavor, ports []pciutil.NICPort, isBF4 bool, dmaTargetDevice string) ([]sfGroup, error) {
+func compatibilityGroups(flavor *provisioningv1.DPUFlavor, ports []pciutil.NICPort, allNSPorts bool, dmaTargetDevice string) ([]sfGroup, error) {
 	pfTotalSF := pfTotalSFFromFlavor(flavor)
 	if pfTotalSF <= 0 {
 		return nil, nil
@@ -205,14 +207,14 @@ func compatibilityGroups(flavor *provisioningv1.DPUFlavor, ports []pciutil.NICPo
 	}
 
 	devices := []*string{ptr.To("*")}
-	if !isBF4 {
+	if !allNSPorts {
 		devices = []*string{ptr.To("p0")}
 	}
 	if dmaTargetDevice != "" {
 		// DMA occupies one slot on its ECPF only; express that as per-port groups.
 		devices = nil
 		for _, port := range ports {
-			if isBF4 || port.Netdev == "p0" {
+			if allNSPorts || port.Netdev == "p0" {
 				devices = append(devices, ptr.To(port.PCIAddress))
 			}
 		}

@@ -38,3 +38,8 @@ func TruncateConditionMessage(msg string) string {
 func IsBlueField4(dpu *provisioningv1.DPU) bool {
 	return dpu != nil && dpu.Status.DPUType == provisioningv1.DPUTypeBlueField4
 }
+
+// IsCMX reports whether dpuType is BlueField4CMX.
+func IsCMX(dpuType string) bool {
+	return provisioningv1.DPUType(dpuType) == provisioningv1.DPUTypeBlueField4CMX
+}

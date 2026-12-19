@@ -146,7 +146,7 @@ func (n *ConfigureNVConfig) Execute(execCtx context.Context, optCtx *operations.
 	}
 	pciToParams := resolved.PCIToParams
 	if len(pciToParams) == 0 {
-		return fmt.Errorf("no physical ports from devlink (p0/p1)")
+		return fmt.Errorf("no physical ports found from devlink")
 	}
 	klog.Infof("NVConfig desired params by PCI: %v", pciToParams)
 
@@ -253,12 +253,12 @@ func (n *ConfigureNVConfig) applyDeviceQuery(optCtx *operations.Context, ordered
 // Possible nvconfigs input (per DPUFlavor CRD validation):
 //   - Empty: [] — no config; every PCI gets "" (reset-only).
 //   - Single wildcard: [{ Device: "*", Parameters: [...] }] or [{ Parameters: [...] }] — same params for all devices.
-//   - Single port: [{ Device: "p0", ... }] or [{ Device: "p1", ... }] — only that port gets params; others get "".
-//   - Both ports: [{ Device: "p0", ... }, { Device: "p1", ... }] — each gets its own params (max 2 entries).
+//   - Single port: [{ Device: "p0", ... }] or [{ Device: "B11p0", ... }] — only that port gets params; others get "".
+//   - Per-port entries: [{ Device: "p0", ... }, { Device: "p1", ... }] (or B<n>p0/B<n>p1 on CMX) — each gets its own params.
 //
 // Note:
 // 1. Wildcard and per-device cannot be mixed.
-// 2. Device values are unique and case-insensitive (e.g. p0, P0, p1).
+// 2. Device values are unique and case-insensitive (e.g. p0, P0, p1, B11p0).
 // See DPUFlavor CRD validation for more details.
 func pciToNVConfig(nvconfigs []provisioningv1.NVConfig, pciToNetdev map[string]string) map[string]operations.NVConfigParams {
 	out := make(map[string]operations.NVConfigParams, len(pciToNetdev))

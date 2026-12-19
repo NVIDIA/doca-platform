@@ -50,3 +50,12 @@ var _ = Describe("IsBlueField4", func() {
 		})).To(BeTrue())
 	})
 })
+
+var _ = Describe("IsCMX", func() {
+	It("returns true only for BlueField4CMX DPU type", func() {
+		Expect(IsCMX("")).To(BeFalse())
+		Expect(IsCMX(string(provisioningv1.DPUTypeBlueField3))).To(BeFalse())
+		Expect(IsCMX(string(provisioningv1.DPUTypeBlueField4))).To(BeFalse())
+		Expect(IsCMX(string(provisioningv1.DPUTypeBlueField4CMX))).To(BeTrue())
+	})
+})

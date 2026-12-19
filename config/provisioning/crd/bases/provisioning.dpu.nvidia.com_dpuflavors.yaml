@@ -446,14 +446,11 @@ spec:
                           description: |-
                             Device is the device to which the configuration applies. If not
                             specified, the configuration applies to all. Supported values: "*"
-                            (wildcard for all devices), "p0"/"P0" (port 0), "p1"/"P1" (port 1).
+                            (wildcard for all devices), or a port name such as "p0"/"p1"
+                            (BlueField-2/3/4) or `B<n>p0`/`B<n>p1` (BlueField-4 CMX).
                             Case-insensitive.
-                          enum:
-                          - '*'
-                          - p0
-                          - p1
-                          - P0
-                          - P1
+                          maxLength: 16
+                          pattern: ^(\*|([bB][0-9]+)?[pP][01])$
                           type: string
                         force:
                           description: |-
@@ -662,27 +659,25 @@ spec:
               nvconfig:
                 description: |-
                   NVConfig contains the device-specific configuration (firmware settings,
-                  device parameters). Each entry specifies a device (wildcard '*', or port
-                  identifiers 'p0'/'P0'/'p1'/'P1') and its parameters. If device is '*' or
-                  unspecified (defaults to '*'), it applies to all devices and must be the
-                  only entry. Each device (including unspecified as '*') must be unique
-                  across all nvconfig entries (case-insensitive). Validation enforces:
-                  device enum values, parameter format (KEY=VALUE), case-insensitive
-                  uniqueness, and size limits.
+                  device parameters). Each entry specifies a device: wildcard '*', or a
+                  port name such as 'p0'/'p1' or `B<n>p0`/`B<n>p1` on CMX. Its parameters
+                  are set on that device. If device is '*' or unspecified (defaults to
+                  '*'), it applies to all devices and must be the only entry. Each device
+                  (including unspecified as '*') must be unique across all nvconfig
+                  entries (case-insensitive). Validation enforces: device pattern,
+                  parameter format (KEY=VALUE), case-insensitive uniqueness, and size
+                  limits.
                 items:
                   properties:
                     device:
                       description: |-
                         Device is the device to which the configuration applies. If not
                         specified, the configuration applies to all. Supported values: "*"
-                        (wildcard for all devices), "p0"/"P0" (port 0), "p1"/"P1" (port 1).
+                        (wildcard for all devices), or a port name such as "p0"/"p1"
+                        (BlueField-2/3/4) or `B<n>p0`/`B<n>p1` (BlueField-4 CMX).
                         Case-insensitive.
-                      enum:
-                      - '*'
-                      - p0
-                      - p1
-                      - P0
-                      - P1
+                      maxLength: 16
+                      pattern: ^(\*|([bB][0-9]+)?[pP][01])$
                       type: string
                     force:
                       description: |-
@@ -710,7 +705,7 @@ spec:
                       type: array
                       x-kubernetes-list-type: atomic
                   type: object
-                maxItems: 3
+                maxItems: 8
                 type: array
                 x-kubernetes-list-type: atomic
                 x-kubernetes-validations:
@@ -804,9 +799,9 @@ spec:
                       type: integer
                     device:
                       description: |-
-                        Device is the target port: "*", a name such as p0, or a PCI address.
-                        Defaults to "*".
-                      pattern: ^(\*|[pP][0-9]+|[0-9a-fA-F]{4}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-7])$
+                        Device is the target port: "*", a port name such as p0 or B11p0, or a
+                        PCI address. Defaults to "*".
+                      pattern: ^(\*|([bB][0-9]+)?[pP][0-9]+|[0-9a-fA-F]{4}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-7])$
                       type: string
                     hostDevice:
                       description: |-
@@ -961,9 +956,9 @@ spec:
                       type: integer
                     device:
                       description: |-
-                        Device is the target port: "*", a name such as p0, or a PCI address.
-                        Defaults to "*".
-                      pattern: ^(\*|[pP][0-9]+|[0-9a-fA-F]{4}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-7])$
+                        Device is the target port: "*", a port name such as p0 or B11p0, or a
+                        PCI address. Defaults to "*".
+                      pattern: ^(\*|([bB][0-9]+)?[pP][0-9]+|[0-9a-fA-F]{4}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-7])$
                       type: string
                     options:
                       description: Options are creation settings for this group.

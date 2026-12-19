@@ -29,6 +29,23 @@ validations:
     enforcement: Error
     configuration:
       additionPolicy: Allow
+      # Breaking changes since 30.0
+      # The enum on nvconfig.device was replaced by a pattern. crdify reports that
+      # as "allowed enum values removed", but nothing was actually removed: the
+      # pattern accepts every value the enum accepted (*, p0, p1, P0, P1) and also
+      # BlueField-4 CMX port names (B<n>p0, B<n>p1). Existing objects stay valid.
+      # The error text below is crdify's own wording and must match it exactly.
+      allowList:
+        # Covers the global nvconfig field. Accepts the same values as the enum, plus CMX names.
+        - apiVersion: "provisioning.dpu.nvidia.com/v1alpha1"
+          kind: "DPUFlavor"
+          field: ".spec.nvconfig[*].device"
+          error: 'allowed enum values removed : ["*" "P0" "P1" "p0" "p1"]'
+        # Covers the per-interface nvconfig field. Same reasoning as the entry above.
+        - apiVersion: "provisioning.dpu.nvidia.com/v1alpha1"
+          kind: "DPUFlavor"
+          field: ".spec.hostNetworkInterfaceConfigs[*].nvconfig.device"
+          error: 'allowed enum values removed : ["*" "P0" "P1" "p0" "p1"]'
   - name: type
     enforcement: Error
     configuration:
@@ -86,3 +103,15 @@ validations:
           kind: "DPFOperatorConfig"
           field: ".spec.provisioningController.registry.loadBalancerAddress"
           error: "maximum constraint added when there was none previously : 2048"
+        # Breaking changes since 30.0
+        # nvconfig.device is at most 16 characters. The bound keeps the cost of the
+        # nvconfig uniqueness CEL rule within budget now that maxItems allows up to
+        # 8 entries. Port names are at most 6 characters, so valid values are unaffected.
+        - apiVersion: "provisioning.dpu.nvidia.com/v1alpha1"
+          kind: "DPUFlavor"
+          field: ".spec.nvconfig[*].device"
+          error: "maximum constraint added when there was none previously : 16"
+        - apiVersion: "provisioning.dpu.nvidia.com/v1alpha1"
+          kind: "DPUFlavor"
+          field: ".spec.hostNetworkInterfaceConfigs[*].nvconfig.device"
+          error: "maximum constraint added when there was none previously : 16"

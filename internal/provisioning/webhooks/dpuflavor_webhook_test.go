@@ -1549,5 +1549,39 @@ spec:
 			_, err = webhook.ValidateUpdate(ctx, withBP, changed)
 			Expect(err).To(MatchError(ContainSubstring("dmsBlueprint is immutable once set")))
 		})
+
+		It("validates VF limits on CMX port name selectors without misclassifying them as PCI addresses", func() {
+			Expect(isPortNameSelector("p0")).To(BeTrue())
+			Expect(isPortNameSelector("b11p0")).To(BeTrue())
+			Expect(isPCIAddressSelector("b11p0")).To(BeFalse())
+			Expect(isPortNameSelector("b11")).To(BeFalse())
+			Expect(isPortNameSelector("bp0")).To(BeFalse())
+			Expect(isPortNameSelector("b11p")).To(BeFalse())
+			Expect(isPCIAddressSelector("0000:03:00.0")).To(BeTrue())
+
+			webhook := &DPUFlavor{}
+			validCMX := &provisioningv1.DPUFlavor{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "cmx-vf-limit-valid",
+					Namespace: "default",
+				},
+				Spec: provisioningv1.DPUFlavorSpec{
+					NVConfig: []provisioningv1.NVConfig{
+						{Device: ptr.To("B11p0"), Parameters: []string{"SRIOV_EN=1", "NUM_OF_VFS=8"}},
+					},
+					VirtualFunctions: []provisioningv1.VirtualFunction{
+						{Count: ptr.To(int32(4)), Device: ptr.To("B11p0"), PoolName: ptr.To("bf_vf")},
+					},
+				},
+			}
+			_, err := webhook.ValidateCreate(ctx, validCMX)
+			Expect(err).ToNot(HaveOccurred())
+
+			exceedingCMX := validCMX.DeepCopy()
+			exceedingCMX.Name = "cmx-vf-limit-exceeded"
+			exceedingCMX.Spec.VirtualFunctions[0].Count = ptr.To(int32(9))
+			_, err = webhook.ValidateCreate(ctx, exceedingCMX)
+			Expect(err).To(MatchError(ContainSubstring("exceeds firmware VF limit")))
+		})
 	})
 })

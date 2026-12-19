@@ -54,14 +54,15 @@ type DPUFlavorSpec struct {
 	// +optional
 	Sysctl DPUFLavorSysctl `json:"sysctl,omitempty"`
 	// NVConfig contains the device-specific configuration (firmware settings,
-	// device parameters). Each entry specifies a device (wildcard '*', or port
-	// identifiers 'p0'/'P0'/'p1'/'P1') and its parameters. If device is '*' or
-	// unspecified (defaults to '*'), it applies to all devices and must be the
-	// only entry. Each device (including unspecified as '*') must be unique
-	// across all nvconfig entries (case-insensitive). Validation enforces:
-	// device enum values, parameter format (KEY=VALUE), case-insensitive
-	// uniqueness, and size limits.
-	// +kubebuilder:validation:MaxItems=3
+	// device parameters). Each entry specifies a device: wildcard '*', or a
+	// port name such as 'p0'/'p1' or `B<n>p0`/`B<n>p1` on CMX. Its parameters
+	// are set on that device. If device is '*' or unspecified (defaults to
+	// '*'), it applies to all devices and must be the only entry. Each device
+	// (including unspecified as '*') must be unique across all nvconfig
+	// entries (case-insensitive). Validation enforces: device pattern,
+	// parameter format (KEY=VALUE), case-insensitive uniqueness, and size
+	// limits.
+	// +kubebuilder:validation:MaxItems=8
 	// +kubebuilder:validation:XValidation:rule="size(self) == 0 || !self.exists(x, has(x.device) && x.device == '*') || size(self) == 1",message="when device is '*', it must be the only nvconfig entry"
 	// +kubebuilder:validation:XValidation:rule="size(self) == 0 || !self.exists(x, !has(x.device)) || size(self) == 1",message="when device is unspecified (defaults to '*'), it must be the only nvconfig entry"
 	// +kubebuilder:validation:XValidation:rule="self.all(p1, self.exists_one(p2, (has(p1.device) ? p1.device.lowerAscii() : '*') == (has(p2.device) ? p2.device.lowerAscii() : '*')))",message="each nvconfig.device (including unspecified as '*') must be unique (case-insensitive)"
@@ -189,9 +190,9 @@ type ScalableFunction struct {
 	// +required
 	Count *int32 `json:"count,omitempty"`
 
-	// Device is the target port: "*", a name such as p0, or a PCI address.
-	// Defaults to "*".
-	// +kubebuilder:validation:Pattern=`^(\*|[pP][0-9]+|[0-9a-fA-F]{4}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-7])$`
+	// Device is the target port: "*", a port name such as p0 or B11p0, or a
+	// PCI address. Defaults to "*".
+	// +kubebuilder:validation:Pattern=`^(\*|([bB][0-9]+)?[pP][0-9]+|[0-9a-fA-F]{4}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-7])$`
 	// +optional
 	Device *string `json:"device,omitempty"`
 
@@ -264,9 +265,9 @@ type VirtualFunction struct {
 	// +required
 	Count *int32 `json:"count,omitempty"`
 
-	// Device is the target port: "*", a name such as p0, or a PCI address.
-	// Defaults to "*".
-	// +kubebuilder:validation:Pattern=`^(\*|[pP][0-9]+|[0-9a-fA-F]{4}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-7])$`
+	// Device is the target port: "*", a port name such as p0 or B11p0, or a
+	// PCI address. Defaults to "*".
+	// +kubebuilder:validation:Pattern=`^(\*|([bB][0-9]+)?[pP][0-9]+|[0-9a-fA-F]{4}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-7])$`
 	// +optional
 	Device *string `json:"device,omitempty"`
 
@@ -560,9 +561,11 @@ type DPUFLavorSysctl struct {
 type NVConfig struct {
 	// Device is the device to which the configuration applies. If not
 	// specified, the configuration applies to all. Supported values: "*"
-	// (wildcard for all devices), "p0"/"P0" (port 0), "p1"/"P1" (port 1).
+	// (wildcard for all devices), or a port name such as "p0"/"p1"
+	// (BlueField-2/3/4) or `B<n>p0`/`B<n>p1` (BlueField-4 CMX).
 	// Case-insensitive.
-	// +kubebuilder:validation:Enum={"*","p0","p1","P0","P1"}
+	// +kubebuilder:validation:MaxLength=16
+	// +kubebuilder:validation:Pattern=`^(\*|([bB][0-9]+)?[pP][01])$`
 	// +optional
 	Device *string `json:"device,omitempty"`
 	// Parameters are the parameters to be set for the device.

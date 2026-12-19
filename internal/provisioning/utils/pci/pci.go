@@ -331,7 +331,7 @@ func fwctlDevice(pciAddress string) (string, error) {
 
 // NICPort describes a single physical NIC port discovered on the DPU.
 type NICPort struct {
-	// Netdev is the physical port network interface name, e.g. "p0", "p1".
+	// Netdev is the physical port network interface name, e.g. "p0", "p1", or "B11p0" on CMX.
 	Netdev string
 	// PCIAddress is the full ECPF PCI BDF, e.g. "0002:01:00.0".
 	PCIAddress string

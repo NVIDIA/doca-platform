@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -508,17 +509,14 @@ func dpuVirtualFunctionLimitViolations(flavor *provisioningv1.DPUFlavor) []vfLim
 	return violations
 }
 
-// isPortNameSelector reports whether a normalized device selector is a port name such as "p0" or "p1".
+// portNameSelectorRe matches the port-name branch of the DPUFlavor CRD device pattern
+// (e.g. "p0", "P1", "B11p0", "b11p1"), excluding "*" and PCI addresses.
+var portNameSelectorRe = regexp.MustCompile(`^([bB][0-9]+)?[pP][0-9]+$`)
+
+// isPortNameSelector reports whether a normalized device selector is a port name
+// such as "p0"/"p1" (BlueField-2/3/4) or "b11p0"/"b11p1" (BlueField-4 CMX).
 func isPortNameSelector(dev string) bool {
-	if len(dev) < 2 || dev[0] != 'p' {
-		return false
-	}
-	for i := 1; i < len(dev); i++ {
-		if dev[i] < '0' || dev[i] > '9' {
-			return false
-		}
-	}
-	return true
+	return portNameSelectorRe.MatchString(dev)
 }
 
 // isPCIAddressSelector reports whether a normalized device selector is a PCI address (neither "*" nor a port name).

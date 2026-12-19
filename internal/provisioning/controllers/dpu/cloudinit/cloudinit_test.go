@@ -809,8 +809,8 @@ var _ = DescribeTable("ResolveParams NIC device count",
 	},
 	Entry("BlueField4 with no DPUDevice uses the generic default", provisioningv1.DPUTypeBlueField4, false, nil, constants.DefaultNICDeviceCount),
 	Entry("BlueField4 with an unset spec.nicDeviceCount uses the generic default", provisioningv1.DPUTypeBlueField4, true, nil, constants.DefaultNICDeviceCount),
-	Entry("BlueField4CMX with no DPUDevice uses its two NICs", provisioningv1.DPUTypeBlueField4CMX, false, nil, constants.CMXNICDeviceCount),
-	Entry("BlueField4CMX with an unset spec.nicDeviceCount uses its two NICs", provisioningv1.DPUTypeBlueField4CMX, true, nil, constants.CMXNICDeviceCount),
+	Entry("BlueField4CMX with no DPUDevice uses the generic default", provisioningv1.DPUTypeBlueField4CMX, false, nil, constants.DefaultNICDeviceCount),
+	Entry("BlueField4CMX with an unset spec.nicDeviceCount uses the generic default", provisioningv1.DPUTypeBlueField4CMX, true, nil, constants.DefaultNICDeviceCount),
 	Entry("BlueField4CMX keeps an explicit spec.nicDeviceCount", provisioningv1.DPUTypeBlueField4CMX, true, ptr.To(1), 1),
 )
 

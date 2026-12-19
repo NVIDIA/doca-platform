@@ -30,6 +30,7 @@ import (
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	"github.com/nvidia/doca-platform/cmd/dpuagent/opts"
 	dpuagentclient "github.com/nvidia/doca-platform/internal/provisioning/dpuagent/client"
+	"github.com/nvidia/doca-platform/internal/provisioning/dpuagent/cmx"
 	"github.com/nvidia/doca-platform/internal/provisioning/dpuagent/operations"
 	"github.com/nvidia/doca-platform/internal/provisioning/dpuagent/operations/checkbridge"
 	"github.com/nvidia/doca-platform/internal/provisioning/dpuagent/operations/containerd"
@@ -135,41 +136,45 @@ func NewDPUAgent(optCtx *operations.Context) *DPUAgent {
 		runDir: defaultRunDir,
 	}
 	// The DPU Agent executes operations sequentially in the order defined in the slice.
-	agent.operations = []operations.Operation{
-		&kernelmodule.LoadModule{},
-		&netplan.ConfigureNetwork{},
-		&netplan.CheckNetwork{},
-		&laststartuptime.ReportLastStartupTime{},
-		&getdpu.GetLatestDPU{},
-		&dns.ConfigureDNS{},
-		&staticfiles.VerifyStaticFiles{},
-		&packages.InstallPackages{},
-		&systemd.ManageServices{},
-		&kubelet.RemoveBuiltinKubelet{},
-		&sysctl.SetParams{},
-		&sysctl.CheckParams{},
-		&grub.ConfigureKernelCmdLine{},
-		&containerd.ConfigureContainerd{},
-		&dpumode.EnsureMode{},
-		&nicprovisioning.NICProvisioning{},
-		&nvconfig.ConfigureNVConfig{},
-		&reboot.HandleReboot{},
-		&grub.CheckKernelCmdLine{},
-		&sriovconfig.ReconcileSF{}, // ReconcileSF should run before ReconcileVF (to enable hostless switchdev).
-		&sriovconfig.ReconcileVF{},
-		&vfmac.SetVFMac{},
-		&ovsscript.RunOVSScript{},
-		&underlaymtu.SetNetplanUnderlayMTU{},
-		&checkbridge.CheckBridge{},
-		&kubelet.ConfigureKubelet{},
-		&devicepluginregistry.CleanPluginRegistry{},
-		&kubelet.StartKubelet{},
-		&nodelabels.ReportNodeLabels{},
-		&runtimeworkers.StartRuntimeWorkers{
-			StartNIC:   agent.StartNICRuntimeConfigLoop,
-			StartSPIRE: agent.StartSPIREAttestorLoop,
-		},
-		&hostosinit.ReleaseHostOSInit{},
+	if dpuutil.IsCMX(optCtx.Options.DPUType) {
+		agent.operations = cmx.Operations(agent.StartNICRuntimeConfigLoop, agent.StartSPIREAttestorLoop)
+	} else {
+		agent.operations = []operations.Operation{
+			&kernelmodule.LoadModule{},
+			&netplan.ConfigureNetwork{},
+			&netplan.CheckNetwork{},
+			&laststartuptime.ReportLastStartupTime{},
+			&getdpu.GetLatestDPU{},
+			&dns.ConfigureDNS{},
+			&staticfiles.VerifyStaticFiles{},
+			&packages.InstallPackages{},
+			&systemd.ManageServices{},
+			&kubelet.RemoveBuiltinKubelet{},
+			&sysctl.SetParams{},
+			&sysctl.CheckParams{},
+			&grub.ConfigureKernelCmdLine{},
+			&containerd.ConfigureContainerd{},
+			&dpumode.EnsureMode{},
+			&nicprovisioning.NICProvisioning{},
+			&nvconfig.ConfigureNVConfig{},
+			&reboot.HandleReboot{},
+			&grub.CheckKernelCmdLine{},
+			&sriovconfig.ReconcileSF{}, // ReconcileSF should run before ReconcileVF (to enable hostless switchdev).
+			&sriovconfig.ReconcileVF{},
+			&vfmac.SetVFMac{},
+			&ovsscript.RunOVSScript{},
+			&underlaymtu.SetNetplanUnderlayMTU{},
+			&checkbridge.CheckBridge{},
+			&kubelet.ConfigureKubelet{},
+			&devicepluginregistry.CleanPluginRegistry{},
+			&kubelet.StartKubelet{},
+			&nodelabels.ReportNodeLabels{},
+			&runtimeworkers.StartRuntimeWorkers{
+				StartNIC:   agent.StartNICRuntimeConfigLoop,
+				StartSPIRE: agent.StartSPIREAttestorLoop,
+			},
+			&hostosinit.ReleaseHostOSInit{},
+		}
 	}
 	return agent
 }
@@ -715,6 +720,10 @@ func (d *DPUAgent) resolveRebootMethodDiscovery(ctx context.Context) bool {
 	}
 	if d.optCtx.Options.DPUType == string(provisioningv1.DPUTypeBlueField4) {
 		klog.Info("RebootMethodDiscovery=true: BlueField4 supports device-query path")
+		return true
+	}
+	if dpuutil.IsCMX(d.optCtx.Options.DPUType) {
+		klog.Info("RebootMethodDiscovery=true: BlueField4CMX is hostless and uses the device-query path")
 		return true
 	}
 	if d.rebootMethodDiscoveryFunc != nil {
