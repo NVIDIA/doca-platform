@@ -41,18 +41,27 @@ import (
 
 var dpuServiceIPAMNamespace = dpfOperatorSystemNamespace
 
-func ValidateDPUServiceIPAMCreationInvalid(ctx context.Context, input *systemTestInput) {
+// IPAMInput supplies the target namespace and DPU cluster for the IPAM
+// validators. Admission rejection only requires ManagementClient and Namespace.
+// The caller is responsible for cleaning up the created IPAM objects.
+type IPAMInput struct {
+	ManagementClient client.Client
+	HostedClient     client.Client
+	Namespace        string
+	DPUClusterName   string
+}
+
+func ValidateDPUServiceIPAMCreationInvalid(ctx context.Context, input IPAMInput) {
 	By("Creating the invalid DPUServiceIPAM CR")
-	dpuServiceIPAMNamespace = dpfOperatorSystemNamespace
 	dpuServiceIPAM := &dpuservicev1.DPUServiceIPAM{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "some-name",
-			Namespace: dpuServiceIPAMNamespace,
+			Namespace: input.Namespace,
 		},
 	}
 	dpuServiceIPAM.SetGroupVersionKind(dpuservicev1.DPUServiceIPAMGroupVersionKind)
 	dpuServiceIPAM.SetLabels(CleanupScope.It)
-	err := input.client.Create(ctx, dpuServiceIPAM)
+	err := input.ManagementClient.Create(ctx, dpuServiceIPAM)
 	Expect(err).To(HaveOccurred())
 	fmt.Printf("Error creating the DPUServiceIPAM CR: %v\n", err)
 	// Two admission paths reject this object, and the OCP reuse suite runs against a
@@ -66,7 +75,7 @@ func ValidateDPUServiceIPAMCreationInvalid(ctx context.Context, input *systemTes
 	))
 }
 
-func ValidateDPUServiceIPAMCreationSubnetForIPv4AndIPv6(ctx context.Context, input *systemTestInput) {
+func ValidateDPUServiceIPAMCreationSubnetForIPv4AndIPv6(ctx context.Context, input IPAMInput) {
 	testCases := []struct {
 		name    string
 		subnet  string
@@ -76,27 +85,27 @@ func ValidateDPUServiceIPAMCreationSubnetForIPv4AndIPv6(ctx context.Context, inp
 		{name: "ipv6-subnet", subnet: "2001:db8:3::/120", gateway: "2001:db8:3::1"},
 	}
 	poolLabels := map[string]string{"svc.dpu.nvidia.com/pool": "ipv4-and-ipv6-subnet"}
-	clusterSelector := firstDPUClusterSelector(input)
+	clusterSelector := dpuClusterSelector(input.DPUClusterName)
 
 	By("Creating IPv4 and IPv6 subnet DPUServiceIPAMs")
 	for _, testCase := range testCases {
 		dpuServiceIPAM := newSubnetDPUServiceIPAM(
 			testCase.name,
-			dpuServiceIPAMNamespace,
+			input.Namespace,
 			poolLabels,
 			testCase.subnet,
 			testCase.gateway,
 			clusterSelector,
 		)
-		Expect(input.client.Create(ctx, dpuServiceIPAM)).To(Succeed())
+		Expect(input.ManagementClient.Create(ctx, dpuServiceIPAM)).To(Succeed())
 	}
 
 	By("Checking the rendered IPv4 and IPv6 IPPool specs")
 	Eventually(func(g Gomega) {
 		for _, testCase := range testCases {
 			pool := &nvipamv1.IPPool{}
-			g.Expect(dpuClusterClient[0].Get(ctx, client.ObjectKey{
-				Namespace: dpuServiceIPAMNamespace,
+			g.Expect(input.HostedClient.Get(ctx, client.ObjectKey{
+				Namespace: input.Namespace,
 				Name:      testCase.name,
 			}, pool)).To(Succeed())
 			g.Expect(pool.Spec.Subnet).To(Equal(testCase.subnet))
@@ -104,12 +113,12 @@ func ValidateDPUServiceIPAMCreationSubnetForIPv4AndIPv6(ctx context.Context, inp
 			g.Expect(pool.Spec.PerNodeBlockSize).To(Equal(8))
 			g.Expect(pool.Labels).To(HaveKeyWithValue("svc.dpu.nvidia.com/pool", "ipv4-and-ipv6-subnet"))
 			g.Expect(pool.Labels).To(HaveKeyWithValue("dpu.nvidia.com/dpuserviceipam-name", testCase.name))
-			g.Expect(pool.Labels).To(HaveKeyWithValue("dpu.nvidia.com/dpuserviceipam-namespace", dpuServiceIPAMNamespace))
+			g.Expect(pool.Labels).To(HaveKeyWithValue("dpu.nvidia.com/dpuserviceipam-namespace", input.Namespace))
 		}
 	}).WithTimeout(180 * time.Second).Should(Succeed())
 }
 
-func ValidateDPUServiceIPAMCreationNetworkForIPv4AndIPv6(ctx context.Context, input *systemTestInput) {
+func ValidateDPUServiceIPAMCreationNetworkForIPv4AndIPv6(ctx context.Context, input IPAMInput) {
 	testCases := []struct {
 		name       string
 		network    string
@@ -119,27 +128,27 @@ func ValidateDPUServiceIPAMCreationNetworkForIPv4AndIPv6(ctx context.Context, in
 		{name: "ipv6-network", network: "2001:db8:2::/120", prefixSize: 124},
 	}
 	poolLabels := map[string]string{"svc.dpu.nvidia.com/pool": "ipv4-and-ipv6-network"}
-	clusterSelector := firstDPUClusterSelector(input)
+	clusterSelector := dpuClusterSelector(input.DPUClusterName)
 
 	By("Creating IPv4 and IPv6 network DPUServiceIPAMs")
 	for _, testCase := range testCases {
 		dpuServiceIPAM := newNetworkDPUServiceIPAM(
 			testCase.name,
-			dpuServiceIPAMNamespace,
+			input.Namespace,
 			poolLabels,
 			testCase.network,
 			testCase.prefixSize,
 			clusterSelector,
 		)
-		Expect(input.client.Create(ctx, dpuServiceIPAM)).To(Succeed())
+		Expect(input.ManagementClient.Create(ctx, dpuServiceIPAM)).To(Succeed())
 	}
 
 	By("Checking the rendered IPv4 and IPv6 CIDRPool specs")
 	Eventually(func(g Gomega) {
 		for _, testCase := range testCases {
 			pool := &nvipamv1.CIDRPool{}
-			g.Expect(dpuClusterClient[0].Get(ctx, client.ObjectKey{
-				Namespace: dpuServiceIPAMNamespace,
+			g.Expect(input.HostedClient.Get(ctx, client.ObjectKey{
+				Namespace: input.Namespace,
 				Name:      testCase.name,
 			}, pool)).To(Succeed())
 			g.Expect(pool.Spec.CIDR).To(Equal(testCase.network))
@@ -147,7 +156,7 @@ func ValidateDPUServiceIPAMCreationNetworkForIPv4AndIPv6(ctx context.Context, in
 			g.Expect(pool.Spec.PerNodeNetworkPrefix).To(Equal(testCase.prefixSize))
 			g.Expect(pool.Labels).To(HaveKeyWithValue("svc.dpu.nvidia.com/pool", "ipv4-and-ipv6-network"))
 			g.Expect(pool.Labels).To(HaveKeyWithValue("dpu.nvidia.com/dpuserviceipam-name", testCase.name))
-			g.Expect(pool.Labels).To(HaveKeyWithValue("dpu.nvidia.com/dpuserviceipam-namespace", dpuServiceIPAMNamespace))
+			g.Expect(pool.Labels).To(HaveKeyWithValue("dpu.nvidia.com/dpuserviceipam-namespace", input.Namespace))
 		}
 	}).WithTimeout(180 * time.Second).Should(Succeed())
 }
@@ -497,9 +506,13 @@ func newNetworkDPUServiceIPAM(
 
 func firstDPUClusterSelector(input *systemTestInput) *metav1.LabelSelector {
 	Expect(input.dpuClusters).ToNot(BeEmpty())
+	return dpuClusterSelector(input.dpuClusters[0].Name)
+}
+
+func dpuClusterSelector(name string) *metav1.LabelSelector {
 	return &metav1.LabelSelector{
 		MatchLabels: map[string]string{
-			"svc.dpu.nvidia.com/cluster": input.dpuClusters[0].Name,
+			"svc.dpu.nvidia.com/cluster": name,
 		},
 	}
 }

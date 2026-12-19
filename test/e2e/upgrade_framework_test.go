@@ -157,28 +157,12 @@ type validationPhaseInput struct {
 // compound filters like "DPFUpgradeValidation && ZeroTrust".
 var validationPhaseLabelSets []Labels
 
-// installPhaseLabelSets collects the full label set of every registered install
-// phase as a side effect of installPhase. BeforeSuite consults it via
-// isUpgradeInstallPhase. Using the full set avoids substring false-positives
-// (e.g. "DPFBFBLTSUpgrade" is a prefix of "DPFBFBLTSUpgradeCurrent").
-var installPhaseLabelSets []Labels
-
 // isUpgradeValidationPhase reports whether the active Ginkgo label filter
 // matches any upgrade *validation* phase. Used by BeforeSuite to skip cleanup
 // between phases. Install phases are NOT covered here because Phase 1 needs
 // normal pre-test cleanup.
 func isUpgradeValidationPhase() bool {
 	return anyLabelSetMatchesFilter(validationPhaseLabelSets)
-}
-
-// isUpgradeInstallPhase reports whether the active Ginkgo label filter matches
-// any upgrade *install* phase. Used by BeforeSuite to skip the domain-specific
-// setup hooks (SDN, SNAP, VPC OVN, Weave): install phases drive all setup
-// from their own phase steps, so the upgrade configs may omit those domains'
-// config fields. Also used by system_setup.go to skip bfb-registry checks that
-// only apply to the current operator (install phases use a prior-release operator).
-func isUpgradeInstallPhase() bool {
-	return anyLabelSetMatchesFilter(installPhaseLabelSets)
 }
 
 // isUpgradePhase reports whether the active Ginkgo label filter matches any
@@ -189,20 +173,6 @@ func isUpgradeInstallPhase() bool {
 // suites is not supported.
 func isUpgradePhase() bool {
 	return isUpgradeInstallPhase() || isUpgradeValidationPhase()
-}
-
-// anyLabelSetMatchesFilter reports whether any of the given label sets matches
-// the active Ginkgo label filter. Uses Ginkgo's AST-based MatchesLabelFilter
-// so compound filters like "DPFUpgrade && ZeroTrust" are evaluated correctly
-// and prefix labels (e.g. "DPFBFBLTSUpgrade") do not false-match their
-// longer siblings ("DPFBFBLTSUpgradeCurrent").
-func anyLabelSetMatchesFilter(labelSets []Labels) bool {
-	for _, ls := range labelSets {
-		if ls.MatchesLabelFilter(GinkgoLabelFilter()) {
-			return true
-		}
-	}
-	return false
 }
 
 // installPhase emits the Ginkgo container for one install phase: provision DPU
