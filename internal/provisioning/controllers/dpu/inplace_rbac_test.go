@@ -24,6 +24,7 @@ import (
 	"github.com/nvidia/doca-platform/internal/provisioning/controllers/dpu/util"
 
 	. "github.com/onsi/gomega"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -42,6 +43,7 @@ func TestEnsureInPlaceAgentRole(t *testing.T) {
 	g.Expect(provisioningv1.AddToScheme(scheme)).To(Succeed())
 	g.Expect(corev1.AddToScheme(scheme)).To(Succeed())
 	g.Expect(rbacv1.AddToScheme(scheme)).To(Succeed())
+	g.Expect(coordinationv1.AddToScheme(scheme)).To(Succeed())
 
 	dpu := inPlaceRBACDPU()
 	flavor := &provisioningv1.DPUFlavor{
@@ -85,6 +87,7 @@ func TestEnsureInPlaceAgentRoleAddsAConfigMapFromTheUpdatedFlavor(t *testing.T) 
 	g.Expect(provisioningv1.AddToScheme(scheme)).To(Succeed())
 	g.Expect(corev1.AddToScheme(scheme)).To(Succeed())
 	g.Expect(rbacv1.AddToScheme(scheme)).To(Succeed())
+	g.Expect(coordinationv1.AddToScheme(scheme)).To(Succeed())
 
 	for _, tc := range []struct {
 		name          string

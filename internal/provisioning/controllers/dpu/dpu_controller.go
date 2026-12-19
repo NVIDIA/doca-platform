@@ -251,6 +251,7 @@ func (r *DPUReconciler) phaseHandlerFor(ctx context.Context, dpu *provisioningv1
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterrolebindings,verbs=get;create;update;patch;delete
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterroles,resourceNames=dpf-provisioning-dpu-agent-csr-creator,verbs=bind
 // +kubebuilder:rbac:groups=apps,resources=daemonsets,verbs=get;list;watch;delete
+// +kubebuilder:rbac:groups=coordination.k8s.io,resources=leases,verbs=get;create;update
 
 func (r *DPUReconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Result, reterr error) {
 	logger := log.FromContext(ctx)

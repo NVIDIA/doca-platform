@@ -301,6 +301,14 @@ rules:
   verbs:
   - approve
 - apiGroups:
+  - coordination.k8s.io
+  resources:
+  - leases
+  verbs:
+  - create
+  - get
+  - update
+- apiGroups:
   - kamaji.clastix.io
   resources:
   - datastores
