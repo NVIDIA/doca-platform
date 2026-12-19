@@ -285,6 +285,24 @@ an interrupted BFB flash can leave the BlueField in a state that requires manual
 > differs from `status.version` on the `DPFOperatorConfig`. Release it before the upgrade starts or after it
 > completes. External systems that manage `hold` node effects should check these fields before releasing a hold.
 
+> [!WARNING]
+> On a host with multiple DPUs, DPF does not reboot the host while any DPU on it is in `NodeEffect`, see
+> [Host reboot on a multi-DPU host](../../developer-guides/api/dpunode.md#host-reboot-on-a-multi-dpu-host). This
+> applies in both Trusted Host and Zero Trust mode. If a DPU waits in `Rebooting` while a DPU on the same host with a
+> `hold` node effect is held in `NodeEffect` for the upgrade, neither can progress: the upgrade waits for the DPU in
+> `Rebooting`, that DPU waits for the host reboot, and the held DPU waits for the upgrade. Releasing the hold does not
+> help, as releasing a hold during the upgrade is not supported and the held DPU may not have joined a
+> `DPUNodeMaintenance` yet.
+>
+> To avoid this, let the DPUs on multi-DPU hosts that use a `hold` node effect reach `Ready` before starting an
+> upgrade.
+>
+> To recover, first make the workloads on the host safe for a host reboot, as the external system that manages the
+> `hold` node effect would before releasing it. Only then delete the held DPU. Deleting it removes the `hold` that
+> protects those workloads: the DPU is recreated and held in `Pending` until the upgrade completes, which does not
+> hold the host reboot, so the host reboots right away, the DPU in `Rebooting` completes, and the upgrade proceeds. A
+> recreated DPU that was provisioned before is provisioned again.
+
 > [!NOTE]
 > The holds are enforced by the provisioning controller of the version you upgrade **from**. The hold in `Pending` was
 > introduced in v26.8.0, so it applies to every upgrade from v26.8.0 on. Upgrading to v26.8.0 does not hold

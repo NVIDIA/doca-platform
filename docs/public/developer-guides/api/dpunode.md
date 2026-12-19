@@ -109,6 +109,37 @@ What to expect:
   are listed in the [release notes](../../release-notes/README.md) under Known
   Issues and Limitations.
 
+#### Host reboot on a multi-DPU host
+
+A host reboot restarts every DPU on the host, so DPF coordinates it across the
+DPUs of the DPUNode. This applies to every node reboot method: `hostAgent` in
+Trusted Host mode, and `external` and `script` in Zero Trust mode. DPF does not
+reboot the host, and with `external` does not request the reboot, while another
+DPU on the host is in one of the following phases:
+
+* `NodeEffect`
+* `InitializeInterface`
+* `ConfigFWParameters`
+* `PrepareBFB`
+* `OSInstalling`
+* `DPUConfig`
+* `HostNetworkConfiguration`
+
+The DPUs that are in `Rebooting` wait until no DPU on the host is in these
+phases, then a single host reboot serves all of them. These phases only hold the
+start of a host reboot: a reboot that was already requested is recorded as
+completed even if another DPU entered one of them in the meantime.
+
+A DPU in `NodeEffect` holds the reboot because its node effect may not be
+applied yet: rebooting the host would disrupt the workloads that the node effect
+protects, for example before the node is drained or before an external system
+releases a `hold` node effect. There is no timeout. As long as a DPU stays in
+`NodeEffect`, the other DPUs on the host stay in `Rebooting`. If a DPU stays in
+`NodeEffect` for long, check why its node effect is not applied, for example a
+drain that cannot complete, or a `hold` node effect that was not released. A DPU
+with a `hold` node effect that is held during a DPF upgrade needs special
+handling, see [DPUs and the Upgrade](../../operational-readiness/upgrades/README.md#dpus-and-the-upgrade).
+
 ## Conditions
 
 The DPUNode resource uses several condition types to track its state:

@@ -1362,7 +1362,7 @@ spec:
 			if err != nil {
 				return ctrl.Result{}, err
 			}
-			return reconciler.rebootNode(ctx, dpuNode, inScope)
+			return reconciler.rebootNode(ctx, dpuNode, inScope, false)
 		}
 
 		completedJobStatus := func() *batchv1.JobStatus {
@@ -1499,7 +1499,7 @@ spec:
 			ExpectWithOffset(1, isJobComplete(job)).To(BeTrue(), "precondition: the job must look terminal")
 		}
 
-		It("clears a completed script cycle before requeueing for a DPU in a provisioning phase", func() {
+		It("clears a completed script cycle while a DPU is in a provisioning phase", func() {
 			dpuNode, _, _ := createTestSetup(completedJobStatus())
 			claimFixtureJob(dpuNode)
 			// dpu1 is rebooting and its script reboot has succeeded, so the cycle is complete.
@@ -1520,9 +1520,8 @@ spec:
 				string(provisioningv1.DPURebooting):                {},
 				string(provisioningv1.DPUHostNetworkConfiguration): {},
 			}
-			result, err := reconciler.HandleRebootSync(ctx, dpuNode, dpuPhases)
+			_, err := reconciler.HandleRebootSync(ctx, dpuNode, dpuPhases)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(result.RequeueAfter).To(Equal(cutil.RebootSyncInterval))
 			Expect(recordedRebootCycleID(dpuNode)).To(BeEmpty(),
 				"the completed cycle must be cleared, or dpu2's later reboot could adopt the finished Job")
 		})
@@ -3519,7 +3518,7 @@ spec:
 
 			inScope, err := reconciler.aggregateAndPublishRebootMethod(ctx, dpuNode)
 			Expect(err).NotTo(HaveOccurred())
-			result, err := reconciler.rebootNode(ctx, dpuNode, inScope)
+			result, err := reconciler.rebootNode(ctx, dpuNode, inScope, false)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(result.RequeueAfter).To(BeZero())
 
@@ -5108,6 +5107,137 @@ spec:
 				Expect(dpuNode.Annotations).NotTo(HaveKey(provisioningv1.DPUNodeExternalRebootRequiredAnnotation))
 				Expect(meta.FindStatusCondition(dpuNode.Status.Conditions,
 					provisioningv1.DPUNodeConditionRebootInProgress.String())).To(BeNil())
+			})
+		})
+
+		// A sibling still in Node Effect may not have its node effect applied yet, and if it shares
+		// the node effect it would miss the reboot and need another one for its own mode change.
+		Context("HandleRebootSync with a sibling DPU in Node Effect", func() {
+			const dpuNodeName = "dpu-node"
+
+			modeChangeRebootingDPU := func() *provisioningv1.DPU {
+				d := makeDPUWithRebootStatus(dpuNodeName, "a", rebootMethodPtr(provisioningv1.RebootMethodPowerCycle))
+				d.Status.PreviousPhase = provisioningv1.DPUInitializeInterface
+				d.Status.RebootStatus.Phase = provisioningv1.RebootStatusPending
+				d.Status.RebootStatus.Reason = "ModeUpdateRequiresPowerCycle"
+				d.Status.RebootStatus.Message = "host power cycle required to apply DPU mode transition"
+				return d
+			}
+
+			nodeEffectDPU := func() *provisioningv1.DPU {
+				return &provisioningv1.DPU{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      cutil.GenerateDPUName(dpuNodeName, "b"),
+						Namespace: "test-namespace",
+						Labels: map[string]string{
+							provisioningv1.DPUNodeNameLabel: dpuNodeName,
+						},
+					},
+					Status: provisioningv1.DPUStatus{
+						Phase: provisioningv1.DPUNodeEffect,
+					},
+				}
+			}
+
+			DescribeTable("requeues without starting the host reboot",
+				func(rebootMethod *provisioningv1.NodeRebootMethod) {
+					dpuNode := dpuNodeWith("dpu-node", "a", "b")
+					dpuNode.Spec.NodeRebootMethod = rebootMethod
+					rebooting := modeChangeRebootingDPU()
+					sibling := nodeEffectDPU()
+					rec, cl := newReconcilerWith(dpuNode, rebooting, sibling)
+
+					phases := map[string]struct{}{
+						string(provisioningv1.DPURebooting):  {},
+						string(provisioningv1.DPUNodeEffect): {},
+					}
+					result, err := rec.HandleRebootSync(ctx, dpuNode, phases)
+					Expect(err).NotTo(HaveOccurred())
+					Expect(result.RequeueAfter).To(Equal(cutil.RebootSyncInterval))
+					Expect(dpuNode.Annotations).NotTo(HaveKey(provisioningv1.DPUNodeExternalRebootRequiredAnnotation))
+					Expect(meta.FindStatusCondition(dpuNode.Status.Conditions,
+						provisioningv1.DPUNodeConditionRebootInProgress.String())).To(BeNil())
+
+					jobs := &batchv1.JobList{}
+					Expect(cl.List(ctx, jobs, client.InNamespace(dpuNode.Namespace))).To(Succeed())
+					Expect(jobs.Items).To(BeEmpty())
+				},
+				Entry("External", &provisioningv1.NodeRebootMethod{External: &provisioningv1.External{}}),
+				Entry("Script", &provisioningv1.NodeRebootMethod{Script: &provisioningv1.Script{Name: "irrelevant-cm"}}),
+			)
+
+			phases := map[string]struct{}{
+				string(provisioningv1.DPURebooting):  {},
+				string(provisioningv1.DPUNodeEffect): {},
+			}
+
+			// RebootInProgress is left unset: a failed status write can leave it unset while the
+			// reboot was already requested, so completion must not depend on it.
+			It("acknowledges a completed script reboot of the current cycle", func() {
+				dpuNode := dpuNodeWith("dpu-node", "a", "b")
+				dpuNode.Spec.NodeRebootMethod = &provisioningv1.NodeRebootMethod{Script: &provisioningv1.Script{Name: "irrelevant-cm"}}
+				dpuNode.Annotations = map[string]string{DPUNodeRebootCycleIDKey: "cycle-1"}
+				rebooting := modeChangeRebootingDPU()
+				rebooting.Status.RebootStatus.Reason = cutil.ReasonRebootScriptWaiting
+				job := &batchv1.Job{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      dpuNode.Name + scriptJobNameSuffix,
+						Namespace: dpuNode.Namespace,
+						Labels:    map[string]string{DPUNodeRebootCycleIDKey: "cycle-1"},
+					},
+					Status: batchv1.JobStatus{
+						Succeeded:  1,
+						Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}},
+					},
+				}
+				rec, cl := newReconcilerWith(dpuNode, rebooting, nodeEffectDPU(), job)
+
+				_, err := rec.HandleRebootSync(ctx, dpuNode, phases)
+				Expect(err).NotTo(HaveOccurred())
+				updated := &provisioningv1.DPU{}
+				Expect(cl.Get(ctx, client.ObjectKeyFromObject(rebooting), updated)).To(Succeed())
+				Expect(updated.Status.RebootStatus).NotTo(BeNil())
+				Expect(updated.Status.RebootStatus.Phase).To(Equal(provisioningv1.RebootStatusSucceeded))
+				Expect(meta.IsStatusConditionTrue(dpuNode.Status.Conditions,
+					provisioningv1.DPUNodeConditionRebootInProgress.String())).To(BeFalse())
+			})
+
+			It("acknowledges a completed external reboot of the current cycle", func() {
+				dpuNode := dpuNodeWith("dpu-node", "a", "b")
+				dpuNode.Spec.NodeRebootMethod = &provisioningv1.NodeRebootMethod{External: &provisioningv1.External{}}
+				rebooting := modeChangeRebootingDPU()
+				rebooting.Status.RebootStatus.Reason = reasonExternalRebootWaitManual
+				rec, cl := newReconcilerWith(dpuNode, rebooting, nodeEffectDPU())
+
+				_, err := rec.HandleRebootSync(ctx, dpuNode, phases)
+				Expect(err).NotTo(HaveOccurred())
+				updated := &provisioningv1.DPU{}
+				Expect(cl.Get(ctx, client.ObjectKeyFromObject(rebooting), updated)).To(Succeed())
+				Expect(updated.Status.RebootStatus).NotTo(BeNil())
+				Expect(updated.Status.RebootStatus.Phase).To(Equal(provisioningv1.RebootStatusSucceeded))
+				Expect(meta.IsStatusConditionTrue(dpuNode.Status.Conditions,
+					provisioningv1.DPUNodeConditionRebootInProgress.String())).To(BeFalse())
+			})
+
+			It("does not replace a missing script Job of the current cycle", func() {
+				dpuNode := dpuNodeWith("dpu-node", "a", "b")
+				dpuNode.Spec.NodeRebootMethod = &provisioningv1.NodeRebootMethod{Script: &provisioningv1.Script{Name: "irrelevant-cm"}}
+				dpuNode.Annotations = map[string]string{DPUNodeRebootCycleIDKey: "cycle-1"}
+				dpuNode.Status.Conditions = append(dpuNode.Status.Conditions, metav1.Condition{
+					Type:   provisioningv1.DPUNodeConditionRebootInProgress.String(),
+					Status: metav1.ConditionTrue,
+					Reason: "RebootStarted",
+				})
+				rebooting := modeChangeRebootingDPU()
+				rebooting.Status.RebootStatus.Reason = cutil.ReasonRebootScriptWaiting
+				rec, cl := newReconcilerWith(dpuNode, rebooting, nodeEffectDPU())
+
+				result, err := rec.HandleRebootSync(ctx, dpuNode, phases)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(result.RequeueAfter).To(Equal(cutil.RebootSyncInterval))
+				jobs := &batchv1.JobList{}
+				Expect(cl.List(ctx, jobs, client.InNamespace(dpuNode.Namespace))).To(Succeed())
+				Expect(jobs.Items).To(BeEmpty())
 			})
 		})
 

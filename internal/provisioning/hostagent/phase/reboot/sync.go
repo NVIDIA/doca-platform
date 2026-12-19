@@ -41,7 +41,20 @@ import (
 
 const (
 	failReason = "FailedToReboot"
+	waitReason = "WaitingForSiblingDPUs"
 )
+
+// waitingForDPUsError reports that the host reboot waits for other DPUs on the node. This is not a
+// failure: the DPUs that wait for the reboot stay Pending, so a PowerCycle request is still served
+// by a power cycle once the reboot runs.
+type waitingForDPUsError struct {
+	blockers []client.ObjectKey
+}
+
+// Error returns a message naming the DPUs that hold the host reboot.
+func (e *waitingForDPUsError) Error() string {
+	return fmt.Sprintf("waiting for the following DPUs to leave Node Effect or reach Rebooting phase: %v", e.blockers)
+}
 
 // run fetches DPUs on the node and reboots them. Failed reboots are persisted via updateDPURebootStatus when Client is set.
 func (r *Handler) run() []*provisioningv1.DPU {
@@ -72,6 +85,24 @@ func (r *Handler) run() []*provisioningv1.DPU {
 		return nil
 	}
 	failedDPUs, err := r.reboot(timeoutCtx, dpuNode, dpus)
+	var waitErr *waitingForDPUsError
+	if errors.As(err, &waitErr) {
+		klog.Info(err.Error())
+		if r.Client == nil {
+			return nil
+		}
+		for i := range failedDPUs {
+			dpu := &failedDPUs[i]
+			if rs := dpu.Status.RebootStatus; rs != nil && rs.Phase == provisioningv1.RebootStatusPending &&
+				rs.Reason == waitReason && rs.Message == err.Error() {
+				continue
+			}
+			if err2 := r.updateDPURebootStatus(timeoutCtx, dpu, provisioningv1.RebootStatusPending, waitReason, err.Error()); err2 != nil {
+				klog.Errorf("failed to update reboot status for DPU %s: %v", dpu.Name, err2)
+			}
+		}
+		return nil
+	}
 	if err != nil {
 		klog.Errorf("failed to reboot: %v", err)
 		for i := range failedDPUs {
@@ -110,7 +141,7 @@ func (r *Handler) reboot(ctx context.Context, dpuNode *provisioningv1.DPUNode, d
 		return nil, nil
 	}
 	if len(blockers) > 0 {
-		return rebootNow, fmt.Errorf("waiting for the following DPUs to reach Rebooting phase: %v", blockers)
+		return rebootNow, &waitingForDPUsError{blockers: blockers}
 	}
 
 	// run power cycle if any DPU requires it
@@ -120,10 +151,11 @@ func (r *Handler) reboot(ctx context.Context, dpuNode *provisioningv1.DPUNode, d
 			runPowerCycle = true
 			break
 		}
+		// A retry after a failed reboot still needs the power cycle that was requested.
 		rs := dpu.Status.RebootStatus
 		if rs != nil && rs.Method != nil &&
 			*rs.Method == provisioningv1.RebootMethodPowerCycle &&
-			rs.Phase == provisioningv1.RebootStatusPending {
+			(rs.Phase == provisioningv1.RebootStatusPending || rs.Phase == provisioningv1.RebootStatusFailed) {
 			runPowerCycle = true
 			break
 		}
@@ -354,9 +386,13 @@ func (r *Handler) needRebooting(ctx context.Context, dpu provisioningv1.DPU) (bo
 	return dpu.Status.Phase == provisioningv1.DPURebooting && dpu.DeletionTimestamp.IsZero() && !finished, nil
 }
 
+// shouldBlockRebooting reports whether a DPU on the node holds the host reboot. A DPU in Node Effect
+// holds it too: its node effect may not be applied yet, so rebooting the host could disrupt the
+// workloads it protects, and a sibling sharing the node effect would miss this reboot.
 func shouldBlockRebooting(dpu provisioningv1.DPU) bool {
 	switch dpu.Status.Phase {
-	case provisioningv1.DPUInitializeInterface,
+	case provisioningv1.DPUNodeEffect,
+		provisioningv1.DPUInitializeInterface,
 		provisioningv1.DPUConfigFWParameters,
 		provisioningv1.DPUPrepareBFB,
 		provisioningv1.DPUOSInstalling,

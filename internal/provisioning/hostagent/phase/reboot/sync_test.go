@@ -243,8 +243,199 @@ var _ = Describe("Reboot Sync", func() {
 			Expect(handler.Get(context.Background(), types.NamespacedName{Namespace: rbDPU.Namespace, Name: rbDPU.Name}, updated)).To(Succeed())
 			Expect(updated.Status.Phase).To(Equal(provisioningv1.DPURebooting))
 			Expect(updated.Status.RebootStatus).NotTo(BeNil())
-			Expect(updated.Status.RebootStatus.Phase).To(Equal(provisioningv1.RebootStatusFailed))
-			Expect(updated.Status.RebootStatus.Reason).To(Equal(failReason))
+			Expect(updated.Status.RebootStatus.Phase).To(Equal(provisioningv1.RebootStatusPending))
+			Expect(updated.Status.RebootStatus.Reason).To(Equal(waitReason))
+		})
+
+		It("should block if any DPU is in Node Effect and keep the PowerCycle request pending", func() {
+			dpuNode := dpuNodeWithHostAgentRebootMethod()
+			rbDPU := rebootingDPU("rebooting-dpu")
+			rbDPU.Status.RebootStatus = &provisioningv1.RebootStatus{
+				Phase:  provisioningv1.RebootStatusPending,
+				Method: ptr.To(provisioningv1.RebootMethodPowerCycle),
+				Reason: "ModeUpdateRequiresPowerCycle",
+			}
+			nodeEffectDPU := nonRebootingDPU(provisioningv1.DPUNodeEffect)
+			dpus := []provisioningv1.DPU{
+				rbDPU,
+				nodeEffectDPU,
+			}
+			store := map[types.NamespacedName]bool{}
+			powerCycleCalled := false
+			handler := &Handler{
+				Client:         fakeClientWithDPUs(dpus),
+				listDPUFunc:    mockListDPUFunc(dpus),
+				getDPUNodeFunc: mockGetDPUNodeFunc(dpuNode),
+				bootIDStore: &mockBootIDStore{
+					persistBootIDFunc: mockPersistDPUBootIDFunc(store),
+					isRebootFinishedFunc: func(dpu *provisioningv1.DPU) (bool, error) {
+						return false, nil
+					},
+				},
+				runPowerCycleCmdFunc: func(cmd string) (bytes.Buffer, bytes.Buffer, error) {
+					powerCycleCalled = true
+					return bytes.Buffer{}, bytes.Buffer{}, nil
+				},
+			}
+			handler.run()
+			Expect(powerCycleCalled).To(BeFalse())
+			Expect(store).To(BeEmpty())
+			updated := &provisioningv1.DPU{}
+			Expect(handler.Get(context.Background(), types.NamespacedName{Namespace: rbDPU.Namespace, Name: rbDPU.Name}, updated)).To(Succeed())
+			Expect(updated.Status.Phase).To(Equal(provisioningv1.DPURebooting))
+			Expect(updated.Status.RebootStatus).NotTo(BeNil())
+			Expect(updated.Status.RebootStatus.Phase).To(Equal(provisioningv1.RebootStatusPending))
+			Expect(updated.Status.RebootStatus.Reason).To(Equal(waitReason))
+			Expect(updated.Status.RebootStatus.Method).To(HaveValue(Equal(provisioningv1.RebootMethodPowerCycle)))
+			Expect(updated.Status.RebootStatus.Message).To(ContainSubstring(nodeEffectDPU.Name))
+		})
+
+		It("should run power cycle when retrying a failed PowerCycle request", func() {
+			dpuNode := dpuNodeWithHostAgentRebootMethod()
+			rbDPU := rebootingDPU("rebooting-dpu")
+			rbDPU.Status.RebootStatus = &provisioningv1.RebootStatus{
+				Phase:  provisioningv1.RebootStatusFailed,
+				Method: ptr.To(provisioningv1.RebootMethodPowerCycle),
+				Reason: failReason,
+			}
+			dpus := []provisioningv1.DPU{rbDPU}
+			store := map[types.NamespacedName]bool{}
+			powerCycleCnt := 0
+			SLRCount := 0
+			handler := &Handler{
+				Client:                      fakeClientWithDPUs(dpus),
+				getDeviceBySerialNumberFunc: mockGetDeviceBySerialNumberFunc(),
+				getRshimNameByPCIFunc:       mockGetRshimNameByPCIFunc(),
+				listDPUFunc:                 mockListDPUFunc(dpus),
+				getDPUNodeFunc:              mockGetDPUNodeFunc(dpuNode),
+				runPowerCycleCmdFunc: func(cmd string) (bytes.Buffer, bytes.Buffer, error) {
+					powerCycleCnt++
+					return bytes.Buffer{}, bytes.Buffer{}, nil
+				},
+				runShutdownARMFunc: func(cmd string) (bytes.Buffer, bytes.Buffer, error) {
+					SLRCount++
+					return bytes.Buffer{}, bytes.Buffer{}, nil
+				},
+				bootIDStore: &mockBootIDStore{
+					persistBootIDFunc: mockPersistDPUBootIDFunc(store),
+					isRebootFinishedFunc: func(dpu *provisioningv1.DPU) (bool, error) {
+						return false, nil
+					},
+				},
+			}
+			Expect(handler.run()).To(BeEmpty())
+			Expect(powerCycleCnt).To(Equal(1))
+			Expect(SLRCount).To(Equal(0))
+		})
+
+		It("should power cycle once a PowerCycle DPU that waited for a sibling is joined by a SystemLevelReset DPU", func() {
+			dpuNode := dpuNodeWithHostAgentRebootMethod()
+			pcDPU := rebootingDPU("power-cycle-dpu")
+			pcDPU.Status.RebootStatus = &provisioningv1.RebootStatus{
+				Phase:  provisioningv1.RebootStatusPending,
+				Method: ptr.To(provisioningv1.RebootMethodPowerCycle),
+				Reason: "RebootRequested",
+			}
+			slrDPU := rebootingDPU("slr-dpu")
+			slrDPU.Status.Phase = provisioningv1.DPUConfig
+			dpus := []provisioningv1.DPU{pcDPU, slrDPU}
+			store := map[types.NamespacedName]bool{}
+			powerCycleCnt := 0
+			SLRCount := 0
+			handler := &Handler{
+				Client:                      fakeClientWithDPUs(dpus),
+				getDeviceBySerialNumberFunc: mockGetDeviceBySerialNumberFunc(),
+				getRshimNameByPCIFunc:       mockGetRshimNameByPCIFunc(),
+				listDPUFunc: func(context.Context) ([]provisioningv1.DPU, error) {
+					return dpus, nil
+				},
+				getDPUNodeFunc: mockGetDPUNodeFunc(dpuNode),
+				runPowerCycleCmdFunc: func(cmd string) (bytes.Buffer, bytes.Buffer, error) {
+					powerCycleCnt++
+					return bytes.Buffer{}, bytes.Buffer{}, nil
+				},
+				runShutdownARMFunc: func(cmd string) (bytes.Buffer, bytes.Buffer, error) {
+					SLRCount++
+					return bytes.Buffer{}, bytes.Buffer{}, nil
+				},
+				bootIDStore: &mockBootIDStore{
+					persistBootIDFunc: mockPersistDPUBootIDFunc(store),
+					isRebootFinishedFunc: func(dpu *provisioningv1.DPU) (bool, error) {
+						return false, nil
+					},
+				},
+			}
+
+			Expect(handler.run()).To(BeEmpty())
+			Expect(powerCycleCnt).To(Equal(0))
+			Expect(SLRCount).To(Equal(0))
+			Expect(store).To(BeEmpty())
+			waiting := &provisioningv1.DPU{}
+			Expect(handler.Get(context.Background(), client.ObjectKeyFromObject(&pcDPU), waiting)).To(Succeed())
+			Expect(waiting.Status.RebootStatus).NotTo(BeNil())
+			Expect(waiting.Status.RebootStatus.Phase).To(Equal(provisioningv1.RebootStatusPending))
+			Expect(waiting.Status.RebootStatus.Reason).To(Equal(waitReason))
+			Expect(waiting.Status.RebootStatus.Method).To(HaveValue(Equal(provisioningv1.RebootMethodPowerCycle)))
+
+			slrDPU.Status.Phase = provisioningv1.DPURebooting
+			slrDPU.Status.RebootStatus = &provisioningv1.RebootStatus{
+				Phase:  provisioningv1.RebootStatusPending,
+				Method: ptr.To(provisioningv1.RebootMethodSystemLevelReset),
+				Reason: "RebootRequested",
+			}
+			dpus = []provisioningv1.DPU{*waiting, slrDPU}
+
+			Expect(handler.run()).To(BeEmpty())
+			Expect(powerCycleCnt).To(Equal(1))
+			Expect(SLRCount).To(Equal(0))
+			Expect(store).To(HaveKey(client.ObjectKeyFromObject(&pcDPU)))
+			Expect(store).To(HaveKey(client.ObjectKeyFromObject(&slrDPU)))
+		})
+
+		It("should power cycle when retrying failed PowerCycle and SystemLevelReset requests together", func() {
+			dpuNode := dpuNodeWithHostAgentRebootMethod()
+			pcDPU := rebootingDPU("power-cycle-dpu")
+			pcDPU.Status.RebootStatus = &provisioningv1.RebootStatus{
+				Phase:  provisioningv1.RebootStatusFailed,
+				Method: ptr.To(provisioningv1.RebootMethodPowerCycle),
+				Reason: failReason,
+			}
+			slrDPU := rebootingDPU("slr-dpu")
+			slrDPU.Status.RebootStatus = &provisioningv1.RebootStatus{
+				Phase:  provisioningv1.RebootStatusFailed,
+				Method: ptr.To(provisioningv1.RebootMethodSystemLevelReset),
+				Reason: failReason,
+			}
+			dpus := []provisioningv1.DPU{slrDPU, pcDPU}
+			store := map[types.NamespacedName]bool{}
+			powerCycleCnt := 0
+			SLRCount := 0
+			handler := &Handler{
+				Client:                      fakeClientWithDPUs(dpus),
+				getDeviceBySerialNumberFunc: mockGetDeviceBySerialNumberFunc(),
+				getRshimNameByPCIFunc:       mockGetRshimNameByPCIFunc(),
+				listDPUFunc:                 mockListDPUFunc(dpus),
+				getDPUNodeFunc:              mockGetDPUNodeFunc(dpuNode),
+				runPowerCycleCmdFunc: func(cmd string) (bytes.Buffer, bytes.Buffer, error) {
+					powerCycleCnt++
+					return bytes.Buffer{}, bytes.Buffer{}, nil
+				},
+				runShutdownARMFunc: func(cmd string) (bytes.Buffer, bytes.Buffer, error) {
+					SLRCount++
+					return bytes.Buffer{}, bytes.Buffer{}, nil
+				},
+				bootIDStore: &mockBootIDStore{
+					persistBootIDFunc: mockPersistDPUBootIDFunc(store),
+					isRebootFinishedFunc: func(dpu *provisioningv1.DPU) (bool, error) {
+						return false, nil
+					},
+				},
+			}
+			Expect(handler.run()).To(BeEmpty())
+			Expect(powerCycleCnt).To(Equal(1))
+			Expect(SLRCount).To(Equal(0))
+			Expect(store).To(HaveKey(client.ObjectKeyFromObject(&pcDPU)))
+			Expect(store).To(HaveKey(client.ObjectKeyFromObject(&slrDPU)))
 		})
 
 		It("should run power cycle if any DPU requires it", func() {

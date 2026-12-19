@@ -318,7 +318,11 @@ func (r *DPUNodeReconciler) HandleRebootSync(ctx context.Context, dpuNode *provi
 		return ctrl.Result{}, nil
 	}
 
-	provisioningPhases := map[string]struct{}{
+	// A DPU in Node Effect holds the host reboot too: its node effect may not be applied yet, so
+	// rebooting the host could disrupt the workloads it protects, and a sibling sharing the node
+	// effect would miss this reboot.
+	rebootBlockingPhases := map[string]struct{}{
+		string(provisioningv1.DPUNodeEffect):               {},
 		string(provisioningv1.DPUPrepareBFB):               {},
 		string(provisioningv1.DPUConfigFWParameters):       {},
 		string(provisioningv1.DPUInitializeInterface):      {},
@@ -337,11 +341,9 @@ func (r *DPUNodeReconciler) HandleRebootSync(ctx context.Context, dpuNode *provi
 			return ctrl.Result{}, err
 		}
 	}
-	if len(dpuNode.Spec.DPUs) > 1 && cutil.ContainsDPUPhases(provisioningPhases, dpuPhases) {
-		r.Recorder.Event(dpuNode, corev1.EventTypeNormal, "HostRebootCheck", "DPU in provisioning phase is found, wait 30 seconds and check again.")
-		log.Info("There are DPUs in provisioning phase, requeue the request and reboot host later.")
-		return ctrl.Result{RequeueAfter: cutil.RebootSyncInterval}, nil
-	}
+	// The blocking phases hold only the start of a host reboot. A reboot already requested must still
+	// be recorded as completed, or a sibling that reaches Rebooting later is credited with it.
+	startBlocked := len(dpuNode.Spec.DPUs) > 1 && cutil.ContainsDPUPhases(rebootBlockingPhases, dpuPhases)
 	// Guard against a brief disagreement between dpuPhases (label-list)
 	// and inScope (Spec.DPUs Get) under concurrent updates: without it
 	// External would stamp RebootInProgress=False without touching any
@@ -359,13 +361,21 @@ func (r *DPUNodeReconciler) HandleRebootSync(ctx context.Context, dpuNode *provi
 		log.Info("waiting for DPU Arm shutdown to complete before triggering host reboot")
 		return ctrl.Result{RequeueAfter: cutil.RebootSyncInterval}, nil
 	}
-	if result, err := r.rebootNode(ctx, dpuNode, inScope); err != nil || !result.IsZero() {
+	if result, err := r.rebootNode(ctx, dpuNode, inScope, startBlocked); err != nil || !result.IsZero() {
 		if err != nil {
 			r.Recorder.Event(dpuNode, corev1.EventTypeWarning, "HostRebootError", err.Error())
 		}
 		return result, err
 	}
 	return ctrl.Result{}, nil
+}
+
+// holdRebootStart requeues instead of starting a host reboot while a sibling DPU is in Node Effect or
+// a provisioning phase.
+func (r *DPUNodeReconciler) holdRebootStart(ctx context.Context, dpuNode *provisioningv1.DPUNode) (ctrl.Result, error) {
+	r.Recorder.Event(dpuNode, corev1.EventTypeNormal, "HostRebootCheck", "DPU in Node Effect or provisioning phase is found, wait 30 seconds and check again.")
+	log.FromContext(ctx).Info("There are DPUs in Node Effect or provisioning phase, requeue the request and reboot host later.")
+	return ctrl.Result{RequeueAfter: cutil.RebootSyncInterval}, nil
 }
 
 // noneDPUInNodeEffectOrRebooting decides whether the DPUNode is ready.
@@ -437,7 +447,9 @@ func (r *DPUNodeReconciler) updateDPURebootStatus(ctx context.Context, dpus []*p
 	return nil
 }
 
-func (r *DPUNodeReconciler) rebootNode(ctx context.Context, dpuNode *provisioningv1.DPUNode, dpus []*provisioningv1.DPU) (ctrl.Result, error) {
+// rebootNode drives the reboot of the DPUNode's host. startBlocked holds only the start of a new
+// reboot; a reboot already requested is still observed and completed.
+func (r *DPUNodeReconciler) rebootNode(ctx context.Context, dpuNode *provisioningv1.DPUNode, dpus []*provisioningv1.DPU, startBlocked bool) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
 	logger.Info("DPUNode conditions", "DPUNode", dpuNode.Status.Conditions)
 	dpuNames := make([]string, len(dpus))
@@ -447,6 +459,9 @@ func (r *DPUNodeReconciler) rebootNode(ctx context.Context, dpuNode *provisionin
 	logger.Info(fmt.Sprintf("DPUs in rebooting phase for DPUNode: %s: %v", dpuNode.Name, dpuNames))
 
 	if dpuNode.Spec.NodeRebootMethod.External != nil {
+		if startBlocked && !externalRebootRequested(dpuNode, dpus) {
+			return r.holdRebootStart(ctx, dpuNode)
+		}
 		logger.Info("waiting for manual power cycle or reboot")
 		if err := r.processExternalReboot(ctx, dpuNode, dpus); err != nil {
 			err = fmt.Errorf("failed to process external reboot: %w", err)
@@ -456,7 +471,7 @@ func (r *DPUNodeReconciler) rebootNode(ctx context.Context, dpuNode *provisionin
 			return ctrl.Result{}, err
 		}
 	} else if dpuNode.Spec.NodeRebootMethod.Script != nil {
-		return r.processScriptReboot(ctx, dpuNode, dpus)
+		return r.processScriptReboot(ctx, dpuNode, dpus, startBlocked)
 	} else {
 		err := fmt.Errorf("unsupported node reboot method for DPUNode %s", dpuNode.Name)
 		if updateErr := r.updateDPURebootStatus(ctx, dpus, provisioningv1.RebootStatusFailed, "UnsupportedNodeRebootMethod", err.Error()); updateErr != nil {
@@ -473,7 +488,7 @@ func (r *DPUNodeReconciler) rebootNode(ctx context.Context, dpuNode *provisionin
 // it returns without touching the Job: deleting or recreating it would re-reboot
 // the host and regress RebootStatus. Callers pass the non-empty inScope snapshot
 // from HandleRebootSync.
-func (r *DPUNodeReconciler) processScriptReboot(ctx context.Context, dpuNode *provisioningv1.DPUNode, dpus []*provisioningv1.DPU) (ctrl.Result, error) {
+func (r *DPUNodeReconciler) processScriptReboot(ctx context.Context, dpuNode *provisioningv1.DPUNode, dpus []*provisioningv1.DPU, startBlocked bool) (ctrl.Result, error) {
 	if allRebootingDPUsSucceeded(dpus) {
 		// Cleared here rather than at the credit, which would be worse: a reconcile
 		// whose DPU snapshot still reads Pending would find a terminal Job no record
@@ -485,7 +500,7 @@ func (r *DPUNodeReconciler) processScriptReboot(ctx context.Context, dpuNode *pr
 		}
 		return ctrl.Result{}, nil
 	}
-	return r.reconcileScriptJob(ctx, dpuNode, dpus)
+	return r.reconcileScriptJob(ctx, dpuNode, dpus, startBlocked)
 }
 
 // reportRebootNotStarted records that no reboot was started, which is otherwise
@@ -543,7 +558,7 @@ func (r *DPUNodeReconciler) createAndTrackScriptJob(ctx context.Context, dpuNode
 //
 // Precondition: only called when allRebootingDPUsSucceeded is false, else a
 // completed current-cycle Job would be misclassified as stale and deleted.
-func (r *DPUNodeReconciler) reconcileScriptJob(ctx context.Context, dpuNode *provisioningv1.DPUNode, dpus []*provisioningv1.DPU) (ctrl.Result, error) {
+func (r *DPUNodeReconciler) reconcileScriptJob(ctx context.Context, dpuNode *provisioningv1.DPUNode, dpus []*provisioningv1.DPU, startBlocked bool) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
 	jobName := r.generateJobName(dpuNode)
 
@@ -551,6 +566,10 @@ func (r *DPUNodeReconciler) reconcileScriptJob(ctx context.Context, dpuNode *pro
 	if err := r.Get(ctx, client.ObjectKey{Namespace: dpuNode.Namespace, Name: jobName}, job); err != nil {
 		if !apierrors.IsNotFound(err) {
 			return ctrl.Result{}, fmt.Errorf("failed to fetch Job %s: %w", jobName, err)
+		}
+		// Creating the Job runs the reboot script, also when it replaces a Job of the current cycle.
+		if startBlocked {
+			return r.holdRebootStart(ctx, dpuNode)
 		}
 		return r.handleJobNotFound(ctx, dpuNode, dpus)
 	}
@@ -891,23 +910,16 @@ func (r *DPUNodeReconciler) createScriptJob(ctx context.Context, dpuNode *provis
 // processExternalReboot drives the External reboot two-step state machine.
 // agg is threaded from Reconcile so the WaitForExternalReboot Message can
 // name the required reboot method and winner DPU without re-aggregating.
-func (r *DPUNodeReconciler) processExternalReboot(ctx context.Context, dpuNode *provisioningv1.DPUNode, dpus []*provisioningv1.DPU) error {
-	logger := log.FromContext(ctx)
-	agg := aggregateDPURebootMethods(dpus)
-
-	// Every rebooting DPU must show external reboot progress via RebootStatus only: succeeded,
-	// or explicit manual-wait pending (WaitingForManualPowerCycleOrReboot). Failed or unknown
-	// Pending reasons require Step 1/2 again.
-	// Step 1: record annotation only. Step 2: write RebootStatus Pending per DPU. Then wait for annotation removal / completion.
-	condExists := true
+// externalRebootProgressRecorded reports whether every rebooting DPU shows external reboot progress:
+// succeeded, or pending a manual power cycle or reboot.
+func externalRebootProgressRecorded(dpus []*provisioningv1.DPU) bool {
 	for _, dpu := range dpus {
 		if dpu.Status.Phase != provisioningv1.DPURebooting {
 			continue
 		}
 		rs := dpu.Status.RebootStatus
 		if rs == nil {
-			condExists = false
-			continue
+			return false
 		}
 		switch rs.Phase {
 		case provisioningv1.RebootStatusSucceeded:
@@ -917,8 +929,29 @@ func (r *DPUNodeReconciler) processExternalReboot(ctx context.Context, dpuNode *
 				continue
 			}
 		}
-		condExists = false
+		return false
 	}
+	return true
+}
+
+// externalRebootRequested reports whether processExternalReboot is past Step 1, which requests a
+// new host reboot; every later step only waits for that reboot or records its completion.
+func externalRebootRequested(dpuNode *provisioningv1.DPUNode, dpus []*provisioningv1.DPU) bool {
+	if _, ok := dpuNode.Annotations[provisioningv1.DPUNodeExternalRebootRequiredAnnotation]; ok {
+		return true
+	}
+	return externalRebootProgressRecorded(dpus)
+}
+
+func (r *DPUNodeReconciler) processExternalReboot(ctx context.Context, dpuNode *provisioningv1.DPUNode, dpus []*provisioningv1.DPU) error {
+	logger := log.FromContext(ctx)
+	agg := aggregateDPURebootMethods(dpus)
+
+	// Every rebooting DPU must show external reboot progress via RebootStatus only: succeeded,
+	// or explicit manual-wait pending (WaitingForManualPowerCycleOrReboot). Failed or unknown
+	// Pending reasons require Step 1/2 again.
+	// Step 1: record annotation only. Step 2: write RebootStatus Pending per DPU. Then wait for annotation removal / completion.
+	condExists := externalRebootProgressRecorded(dpus)
 	if condExists {
 		// Primary path for External Reboot Method to wait manual power cycle or reboot
 		// Check if the external reboot required annotation is present
