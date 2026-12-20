@@ -28,6 +28,36 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
+// installPhaseLabelSets collects the full label set of every registered install
+// phase as a side effect of installPhase. BeforeSuite consults it via
+// isUpgradeInstallPhase. Using the full set avoids substring false-positives
+// (e.g. "DPFBFBLTSUpgrade" is a prefix of "DPFBFBLTSUpgradeCurrent").
+var installPhaseLabelSets []Labels
+
+// isUpgradeInstallPhase reports whether the active Ginkgo label filter matches
+// any upgrade *install* phase. Used by BeforeSuite to skip the domain-specific
+// setup hooks (SDN, SNAP, VPC OVN, Weave): install phases drive all setup
+// from their own phase steps, so the upgrade configs may omit those domains'
+// config fields. Also used by system_setup.go to skip bfb-registry checks that
+// only apply to the current operator (install phases use a prior-release operator).
+func isUpgradeInstallPhase() bool {
+	return anyLabelSetMatchesFilter(installPhaseLabelSets)
+}
+
+// anyLabelSetMatchesFilter reports whether any of the given label sets matches
+// the active Ginkgo label filter. Uses Ginkgo's AST-based MatchesLabelFilter
+// so compound filters like "DPFUpgrade && ZeroTrust" are evaluated correctly
+// and prefix labels (e.g. "DPFBFBLTSUpgrade") do not false-match their
+// longer siblings ("DPFBFBLTSUpgradeCurrent").
+func anyLabelSetMatchesFilter(labelSets []Labels) bool {
+	for _, ls := range labelSets {
+		if ls.MatchesLabelFilter(GinkgoLabelFilter()) {
+			return true
+		}
+	}
+	return false
+}
+
 // createDPUServiceTemplate creates a DPUServiceTemplate from a config-loaded
 // manifest, with the dummy chart override that Phase 1 needs. No-op if the
 // manifest pointer is nil.
