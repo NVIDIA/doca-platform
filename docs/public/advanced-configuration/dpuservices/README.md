@@ -19,6 +19,7 @@ This section contains documentation for the DPU services that can be deployed an
 * **Kata Containers**: VM-based workload isolation on DPU nodes using QEMU
     * [Kata Containers Guide](kata-containers.md)
 * **Storage Services**: Storage-related services including SNAP and SPDK CSI for storage management and virtualization
+    * [CMX Initiator Guide](cmx/initiator.md)
 * **OVN VPC Service**: DOCA VPC OVN service provides accelerated Virtual Private Cloud (VPC) networking with network
   isolation and advanced SDN capabilities using [Open Virtual Network (OVN)](https://www.ovn.org/en/)
     * [OVN VPC Deployment Guide](../../user-guides/zero-trust/use-cases/vpc/README.md)

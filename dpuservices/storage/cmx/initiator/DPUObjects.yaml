@@ -1,0 +1,85 @@
+---
+apiVersion: svc.dpu.nvidia.com/v1alpha1
+kind: DPUServiceNAD
+metadata:
+  name: mybrsfc-storage
+  namespace: dpf-operator-system
+spec:
+  resourceType: sf
+  ipam: true
+  bridge: "br-sfc"
+---
+apiVersion: svc.dpu.nvidia.com/v1alpha1
+kind: DPUServiceIPAM
+metadata:
+  name: cmx-initiator-pool
+  namespace: dpf-operator-system
+spec:
+  metadata:
+    labels:
+      svc.dpu.nvidia.com/pool: cmx-initiator-pool
+  subnet:
+    subnet: "10.44.46.0/24"
+    gateway: "10.44.46.1"
+    perNodeIPCount: 4
+---
+apiVersion: svc.dpu.nvidia.com/v1alpha1
+kind: DPUServiceInterface
+metadata:
+  name: p0
+  namespace: dpf-operator-system
+spec:
+  template:
+    spec:
+      template:
+        metadata:
+          labels:
+            uplink: "p0"
+        spec:
+          interfaceType: physical
+          physical:
+            interfaceName: p0
+---
+apiVersion: svc.dpu.nvidia.com/v1alpha1
+kind: DPUServiceInterface
+metadata:
+  name: cmx-initiator-sf
+  namespace: dpf-operator-system
+spec:
+  template:
+    spec:
+      template:
+        metadata:
+          labels:
+            svc.dpu.nvidia.com/service: cmx-initiator
+            svc.dpu.nvidia.com/interface: app_sf
+        spec:
+          interfaceType: service
+          service:
+            serviceID: cmx-initiator
+            network: mybrsfc-storage
+            interfaceName: app_sf
+---
+apiVersion: svc.dpu.nvidia.com/v1alpha1
+kind: DPUServiceChain
+metadata:
+  name: cmx-initiator
+  namespace: dpf-operator-system
+spec:
+  template:
+    spec:
+      template:
+        spec:
+          switches:
+          - serviceMTU: 9000
+            ports:
+            - serviceInterface:
+                matchLabels:
+                  uplink: p0
+            - serviceInterface:
+                matchLabels:
+                  svc.dpu.nvidia.com/service: cmx-initiator
+                  svc.dpu.nvidia.com/interface: app_sf
+                ipam:
+                  matchLabels:
+                    svc.dpu.nvidia.com/pool: cmx-initiator-pool

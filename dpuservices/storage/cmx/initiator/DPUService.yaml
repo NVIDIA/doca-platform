@@ -1,0 +1,38 @@
+---
+apiVersion: svc.dpu.nvidia.com/v1alpha1
+kind: DPUService
+metadata:
+  name: cmx-initiator
+  namespace: dpf-operator-system
+spec:
+  serviceID: cmx-initiator
+  security:
+    privileged: true
+  # Declared in DPUObjects.yaml, which has to be applied alongside this CR.
+  interfaces:
+    - cmx-initiator-sf
+  helmChart:
+    source:
+      repoURL: $DPF_CHART_REPO
+      version: $DPF_CHART_VERSION
+      chart: dpf-storage
+    values:
+      imagePullSecrets: $DPF_IMAGE_PULL_SECRET
+      serviceDaemonSet:
+        updateStrategy:
+          type: RollingUpdate
+          rollingUpdate:
+            maxUnavailable: 1
+        resources:
+          memory: "4Gi"
+          hugepages-2Mi: "4Gi"
+          cpu: "8"
+          nvidia.com/bf_sf: 1
+      dpu:
+        cmxInitiator:
+          enabled: true
+          providerName: "cmx"
+          image:
+            repository: $CMX_INITIATOR_IMAGE_REGISTRY/doca_memos_dpu_service
+            tag: $CMX_INITIATOR_IMAGE_TAG
+          appArgs: "-m 0xff"
