@@ -137,6 +137,12 @@ cluster. Do them from top to bottom.
    The `scalableFunctions` field requires a DPF version that has it (v30.0.0 and
    later); on an older DPF version remove the block, and the SFs are sized from
    `PF_TOTAL_SF` instead.
+   The CMX agent binds drives to `vfio-pci` but does not load the module, so the
+   flavor loads it at boot through `/etc/modules-load.d/vfio-pci.conf`. The file is
+   written during provisioning, after `systemd-modules-load.service` has run, so
+   the module is loaded on the next boot. When provisioning finishes without a
+   reboot (for example the NV config already matches, and you switched to
+   `doca-hugepages`), reboot the DPU or run `modprobe vfio-pci` on it.
 * **Apply.** `DPUService.yaml` and `DPUObjects.yaml` together, in the
    `dpf-operator-system` namespace:
 

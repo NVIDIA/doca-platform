@@ -108,3 +108,9 @@ spec:
     operation: override
     raw: ""
     permissions: "0644"
+  # The CMX agent binds drives to vfio-pci but never loads the module.
+  - path: /etc/modules-load.d/vfio-pci.conf
+    operation: override
+    raw: |
+        vfio-pci
+    permissions: "0644"
