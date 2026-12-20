@@ -360,7 +360,8 @@ func (r *DPUNodeMaintenanceReconciler) countOtherNotReadyDPUNodes(ctx context.Co
 		if condition != nil && (condition.Status == metav1.ConditionTrue) {
 			dpuNodeInProgress = true
 		}
-		if !cutil.IsDPUNodeReady(dn) || dpuNodeInProgress {
+		// Ready counts only when it was evaluated at the current generation of the DPUNode.
+		if !conditions.IsTrue(dn, conditions.TypeReady) || dpuNodeInProgress {
 			logger.V(3).Info(fmt.Sprintf("dpunode %s is not ready", dn.Name))
 			nodeNotReadyCount++
 		}
@@ -374,15 +375,22 @@ func (r *DPUNodeMaintenanceReconciler) updateDPUNodeEffectInProgress(ctx context
 	if err := r.Client.Get(ctx, types.NamespacedName{Namespace: namespace, Name: dpuNodeName}, dpuNode); err != nil {
 		return err
 	}
-	changed := false
-	changed = meta.SetStatusCondition(&dpuNode.Status.Conditions, metav1.Condition{
+	// The DPUNode has other writers. The patcher sends only this condition and keeps what they wrote.
+	patcher := patch.NewSerialPatcher(dpuNode, r.Client)
+	changed := meta.SetStatusCondition(&dpuNode.Status.Conditions, metav1.Condition{
 		Type:    provisioningv1.DPUNodeConditionNodeEffectInProgress.String(),
 		Status:  status,
 		Reason:  reason,
 		Message: message,
+		// The patcher stores the condition with the generation of the DPUNode. Without it here, a
+		// condition that is already stored would compare as changed and be patched again.
+		ObservedGeneration: dpuNode.Generation,
 	})
 	if changed {
-		if err := r.Client.Status().Update(ctx, dpuNode); err != nil {
+		if err := patcher.Patch(ctx, dpuNode,
+			patch.WithFieldOwner(DPUNodeMaintenanceControllerName),
+			patch.WithOwnedConditions{Conditions: []string{provisioningv1.DPUNodeConditionNodeEffectInProgress.String()}},
+		); err != nil {
 			logger.Error(err, "Failed to update DPUNodeNodeEffectInProgress condition")
 			return err
 		}

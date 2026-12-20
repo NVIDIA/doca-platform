@@ -391,50 +391,6 @@ var _ = Describe("Util", func() {
 		})
 	})
 
-	Context("IsDPUNodeReady", func() {
-		It("should return false when no conditions", func() {
-			dpuNode := &provisioningv1.DPUNode{
-				Status: provisioningv1.DPUNodeStatus{
-					Conditions: nil,
-				},
-			}
-			Expect(IsDPUNodeReady(dpuNode)).To(BeFalse())
-		})
-
-		It("should return false when Ready condition not found", func() {
-			dpuNode := &provisioningv1.DPUNode{
-				Status: provisioningv1.DPUNodeStatus{
-					Conditions: []metav1.Condition{
-						{Type: "OtherCondition", Status: metav1.ConditionTrue},
-					},
-				},
-			}
-			Expect(IsDPUNodeReady(dpuNode)).To(BeFalse())
-		})
-
-		It("should return false when Ready condition is False", func() {
-			dpuNode := &provisioningv1.DPUNode{
-				Status: provisioningv1.DPUNodeStatus{
-					Conditions: []metav1.Condition{
-						{Type: provisioningv1.DPUNodeConditionReady.String(), Status: metav1.ConditionFalse},
-					},
-				},
-			}
-			Expect(IsDPUNodeReady(dpuNode)).To(BeFalse())
-		})
-
-		It("should return true when Ready condition is True", func() {
-			dpuNode := &provisioningv1.DPUNode{
-				Status: provisioningv1.DPUNodeStatus{
-					Conditions: []metav1.Condition{
-						{Type: provisioningv1.DPUNodeConditionReady.String(), Status: metav1.ConditionTrue},
-					},
-				},
-			}
-			Expect(IsDPUNodeReady(dpuNode)).To(BeTrue())
-		})
-	})
-
 	Context("RemoveDuplicates", func() {
 		It("should return empty slice for empty input", func() {
 			result := RemoveDuplicates([]string{})

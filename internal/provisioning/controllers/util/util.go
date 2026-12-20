@@ -977,13 +977,6 @@ func IsNodeEffectApplied(dpunodemaintenance *provisioningv1.DPUNodeMaintenance) 
 // A DPUNodeMaintenance in this state does not use a maxUnavailableDPUNodes slot.
 const ReasonWaitingForExternalNodeEffect = "WaitingForExternalNodeEffect"
 
-func IsDPUNodeReady(dpuNode *provisioningv1.DPUNode) bool {
-	if condition := meta.FindStatusCondition(dpuNode.Status.Conditions, provisioningv1.DPUNodeConditionReady.String()); condition != nil {
-		return condition.Status == metav1.ConditionTrue
-	}
-	return false
-}
-
 func GetDPUPhases(ctx context.Context, client crclient.Client, dpuNode *provisioningv1.DPUNode, dpuPhases map[string]struct{}) (err error) {
 	for _, dpuDevice := range dpuNode.Spec.DPUs {
 		dpu := &provisioningv1.DPU{}

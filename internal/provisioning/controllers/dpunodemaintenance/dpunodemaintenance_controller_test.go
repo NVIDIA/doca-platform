@@ -607,11 +607,11 @@ var _ = Describe("DPUNodeMaintenanceReconciler hold node effect", func() {
 			base, ok := k8sClient.(client.WithWatch)
 			Expect(ok).To(BeTrue())
 			reconciler.Client = interceptor.NewClient(base, interceptor.Funcs{
-				SubResourceUpdate: func(ctx context.Context, c client.Client, subResourceName string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+				SubResourcePatch: func(ctx context.Context, c client.Client, subResourceName string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
 					if _, isDPUNode := obj.(*provisioningv1.DPUNode); isDPUNode {
 						return errors.New("simulated conflict")
 					}
-					return c.SubResource(subResourceName).Update(ctx, obj, opts...)
+					return c.SubResource(subResourceName).Patch(ctx, obj, patch, opts...)
 				},
 			})
 
@@ -715,4 +715,88 @@ var _ = Describe("DPUNodeMaintenanceReconciler hold node effect", func() {
 		reconcileMaintenance(maintenanceName(maxUnavailable + 1))
 		Expect(inProgress(nodeName(maxUnavailable + 1))).To(BeFalse())
 	})
+})
+
+var _ = Describe("countOtherNotReadyDPUNodes", func() {
+	const (
+		namespace  = "dpf-operator-system"
+		ownNode    = "dpu-node-own"
+		otherNode  = "dpu-node-other"
+		generation = int64(3)
+	)
+
+	// readyCondition returns a Ready condition with the given status, observed at observedGeneration.
+	readyCondition := func(status metav1.ConditionStatus, observedGeneration int64) metav1.Condition {
+		return metav1.Condition{
+			Type:               provisioningv1.DPUNodeConditionReady.String(),
+			Status:             status,
+			Reason:             string(conditions.ReasonSuccess),
+			ObservedGeneration: observedGeneration,
+			LastTransitionTime: metav1.Now(),
+		}
+	}
+
+	// nodeEffectInProgress returns a NodeEffectInProgress condition that is True.
+	nodeEffectInProgress := func() metav1.Condition {
+		return metav1.Condition{
+			Type:               provisioningv1.DPUNodeConditionNodeEffectInProgress.String(),
+			Status:             metav1.ConditionTrue,
+			Reason:             "NodeEffectInProgress",
+			ObservedGeneration: generation,
+			LastTransitionTime: metav1.Now(),
+		}
+	}
+
+	// dpuNode returns a DPUNode at the test generation with the given conditions.
+	dpuNode := func(name string, nodeConditions ...metav1.Condition) *provisioningv1.DPUNode {
+		return &provisioningv1.DPUNode{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:       name,
+				Namespace:  namespace,
+				Generation: generation,
+			},
+			Status: provisioningv1.DPUNodeStatus{
+				Conditions: nodeConditions,
+			},
+		}
+	}
+
+	DescribeTable("counts the other DPUNodes that use a maxUnavailableDPUNodes slot",
+		func(otherConditions []metav1.Condition, expected int32) {
+			scheme := runtime.NewScheme()
+			Expect(provisioningv1.AddToScheme(scheme)).To(Succeed())
+			// The DPUNode of the DPUNodeMaintenance itself is not ready and must not be counted.
+			own := dpuNode(ownNode, readyCondition(metav1.ConditionFalse, generation))
+			other := dpuNode(otherNode, otherConditions...)
+			reconciler := &DPUNodeMaintenanceReconciler{
+				Client: fake.NewClientBuilder().
+					WithScheme(scheme).
+					WithObjects(own, other).
+					Build(),
+			}
+			maintenance := &provisioningv1.DPUNodeMaintenance{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      ownNode + "-hold",
+					Namespace: namespace,
+				},
+				Spec: provisioningv1.DPUNodeMaintenanceSpec{
+					DPUNodeName: ownNode,
+				},
+			}
+
+			count, err := reconciler.countOtherNotReadyDPUNodes(context.Background(), maintenance)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(count).To(Equal(expected))
+		},
+		Entry("Ready True at the current generation is not counted",
+			[]metav1.Condition{readyCondition(metav1.ConditionTrue, generation)}, int32(0)),
+		Entry("Ready True from an older generation is counted",
+			[]metav1.Condition{readyCondition(metav1.ConditionTrue, generation-1)}, int32(1)),
+		Entry("Ready False is counted",
+			[]metav1.Condition{readyCondition(metav1.ConditionFalse, generation)}, int32(1)),
+		Entry("no Ready condition is counted",
+			[]metav1.Condition{}, int32(1)),
+		Entry("Ready True with a node effect in progress is counted",
+			[]metav1.Condition{readyCondition(metav1.ConditionTrue, generation), nodeEffectInProgress()}, int32(1)),
+	)
 })

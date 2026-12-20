@@ -18,6 +18,7 @@ package v1alpha1
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/nvidia/doca-platform/pkg/conditions"
 
@@ -68,6 +69,20 @@ const (
 	// DPUNodeConditionNodeEffectInProgress means the node effect is
 	// processing on the node.
 	DPUNodeConditionNodeEffectInProgress DPUNodeConditionType = "DPUNodeNodeEffectInProgress"
+)
+
+var (
+	// DPUNodeConditions are seeded on every DPUNode by its controller.
+	DPUNodeConditions = []conditions.ConditionType{
+		conditions.ConditionType(DPUNodeConditionReady),
+	}
+
+	// DPUNodeOwnedConditions are all conditions the DPUNode controller is
+	// authoritative for. The other conditions have another writer: the
+	// DPUNodeMaintenance controller, the host agent or the user.
+	DPUNodeOwnedConditions = append(slices.Clone(DPUNodeConditions),
+		conditions.ConditionType(DPUNodeConditionRebootInProgress),
+	)
 )
 
 const (

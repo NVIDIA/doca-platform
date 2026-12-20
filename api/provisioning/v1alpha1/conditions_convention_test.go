@@ -79,6 +79,11 @@ func TestConditionCatalogs(t *testing.T) {
 			owned:  DPUDeviceOwnedConditions,
 		},
 		{
+			kind:   "DPUNode",
+			seeded: DPUNodeConditions,
+			owned:  DPUNodeOwnedConditions,
+		},
+		{
 			kind:   "DPUNodeMaintenance",
 			seeded: DPUNodeMaintenanceConditions,
 			owned:  DPUNodeMaintenanceConditions,

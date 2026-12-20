@@ -4431,7 +4431,8 @@ spec:
 			}
 			Expect(fakeClient.Create(ctx, dpu)).To(Succeed())
 
-			Expect(reconciler.noneDPUInNodeEffectOrRebooting(ctx, dpuNode, false, true)).To(Succeed())
+			// The DPU is still in DPURebooting, so the DPUNode is not ready.
+			Expect(reconciler.noneDPUInNodeEffectOrRebooting(ctx, dpuNode, false, true)).To(MatchError("reboot is in progress"))
 
 			Expect(dpuNode.Status.RebootMethod).NotTo(BeNil())
 			Expect(*dpuNode.Status.RebootMethod).To(Equal(provisioningv1.RebootMethodPowerCycle))

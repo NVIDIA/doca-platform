@@ -30,6 +30,7 @@ import (
 	cutil "github.com/nvidia/doca-platform/internal/provisioning/controllers/util"
 	"github.com/nvidia/doca-platform/internal/release"
 	"github.com/nvidia/doca-platform/internal/utils/tracing"
+	"github.com/nvidia/doca-platform/pkg/conditions"
 
 	"github.com/fluxcd/pkg/runtime/patch"
 	batchv1 "k8s.io/api/batch/v1"
@@ -143,6 +144,7 @@ func (r *DPUNodeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ 
 		err := patcher.Patch(ctx, dpuNode,
 			patch.WithFieldOwner(DPUNodeControllerName),
 			patch.WithStatusObservedGeneration{},
+			patch.WithOwnedConditions{Conditions: conditions.TypesAsStrings(provisioningv1.DPUNodeOwnedConditions)},
 		)
 		// Ignore NotFound errors (including nested in aggregates) as the object may have been deleted after finalizer removal
 		if err != nil && !containsNotFoundError(err) {
@@ -150,6 +152,14 @@ func (r *DPUNodeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ 
 			reterr = kerrors.NewAggregate([]error{reterr, err})
 		}
 	}()
+
+	conditions.EnsureConditions(dpuNode, provisioningv1.DPUNodeConditions)
+	ready := conditions.ConditionType(provisioningv1.DPUNodeConditionReady)
+	if !dpuNode.DeletionTimestamp.IsZero() {
+		// A DPUNode that is not Ready uses a maxUnavailableDPUNodes slot of the DPUNodeMaintenance
+		// controller, so a deleting DPUNode uses one until it is gone.
+		conditions.AddFalse(dpuNode, ready, conditions.ReasonAwaitingDeletion, "DPUNode is being deleted")
+	}
 
 	// Handle deletion and finalizer setup
 	if err := r.handleDeletionAndFinalizer(ctx, dpuNode); err != nil {
@@ -197,6 +207,21 @@ func (r *DPUNodeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ 
 		return ctrl.Result{}, err
 	}
 
+	result, err := r.reconcileSteps(ctx, dpuNode, dpuPhases, nodeRef != nil)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	// Ready is evaluated on every pass, also when a step waits and asks for a requeue. Otherwise it
+	// keeps the value of an earlier pass for as long as the wait lasts.
+	if err := r.reconcileReady(ctx, dpuNode, dpuPhases); err != nil {
+		return ctrl.Result{}, err
+	}
+	return result, nil
+}
+
+// reconcileSteps drives the reboot of the host, stores the install interface and waits for the
+// host agent upgrade. A non-zero result means that a step waits and wants a requeue.
+func (r *DPUNodeReconciler) reconcileSteps(ctx context.Context, dpuNode *provisioningv1.DPUNode, dpuPhases map[string]struct{}, isKubernetes bool) (ctrl.Result, error) {
 	// Drive External/Script reboot paths and publish Status.RebootMethod. Skipped
 	// for a deleting DPUNode: deleted DPUs keep Status.Phase and GetDPUPhases
 	// ignores DeletionTimestamp, so this would power cycle a decommissioned host.
@@ -216,15 +241,20 @@ func (r *DPUNodeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ 
 	}
 
 	// Handle host agent upgrade
-	if result := r.handleHostAgentUpgrade(ctx, dpuNode, nodeRef != nil); !result.IsZero() {
-		return result, nil
-	}
+	return r.handleHostAgentUpgrade(ctx, dpuNode, isKubernetes), nil
+}
+
+// reconcileReady sets the Ready condition of the DPUNode: it is ready when no node effect is in
+// progress on it and none of its DPUs is in the DPURebooting phase. A deleting DPUNode keeps the AwaitingDeletion that Reconcile set.
+func (r *DPUNodeReconciler) reconcileReady(ctx context.Context, dpuNode *provisioningv1.DPUNode, dpuPhases map[string]struct{}) error {
+	log := log.FromContext(ctx)
+	ready := conditions.ConditionType(provisioningv1.DPUNodeConditionReady)
 
 	// Delete the NodeEffectInProgress condition if there is no DPUNodeMaintenance for this DPUNode
 	dpunodemaintenanceList := &provisioningv1.DPUNodeMaintenanceList{}
 	dpunodemaintenanceExists := true
 	if err := r.List(ctx, dpunodemaintenanceList, client.MatchingLabels{provisioningv1.DPUNodeNameLabel: dpuNode.Name}); err != nil {
-		return ctrl.Result{}, err
+		return err
 	}
 	if len(dpunodemaintenanceList.Items) == 0 {
 		dpunodemaintenanceExists = false
@@ -234,16 +264,20 @@ func (r *DPUNodeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ 
 
 	// Update DPUNode ready condition
 	hasRebootingDPU := cutil.ContainsDPUPhase(dpuPhases, provisioningv1.DPURebooting)
-	if err := r.noneDPUInNodeEffectOrRebooting(ctx, dpuNode, dpunodemaintenanceExists, hasRebootingDPU); err == nil {
+	notReadyErr := r.noneDPUInNodeEffectOrRebooting(ctx, dpuNode, dpunodemaintenanceExists, hasRebootingDPU)
+	switch {
+	case !dpuNode.DeletionTimestamp.IsZero():
+		// A deleting DPUNode keeps the AwaitingDeletion reported above.
+	case notReadyErr == nil:
 		log.Info(fmt.Sprintf("DPUNode %s is ready because there is no DPU in NodeEffect or Rebooting phase", dpuNode.Name))
-		r.updateDPUNodeStatusConditions(dpuNode, provisioningv1.DPUNodeConditionReady, metav1.ConditionTrue, "", "")
-	} else {
-		log.Info(fmt.Sprintf("DPUNode %s is not ready because there is a DPU in NodeEffect or Rebooting phase: %v", dpuNode.Name, err))
-		r.updateDPUNodeStatusConditions(dpuNode, provisioningv1.DPUNodeConditionReady, metav1.ConditionFalse, "", err.Error())
+		conditions.AddTrue(dpuNode, ready)
+	default:
+		log.Info(fmt.Sprintf("DPUNode %s is not ready because there is a DPU in NodeEffect or Rebooting phase: %v", dpuNode.Name, notReadyErr))
+		conditions.AddFalse(dpuNode, ready, conditions.ReasonPending, conditions.ConditionMessage(notReadyErr.Error()))
 	}
 
 	// TODO: add health check for DMS pod
-	return ctrl.Result{}, nil
+	return nil
 }
 
 // handleDeletionAndFinalizer handles deletion timestamp and finalizer setup
@@ -378,7 +412,8 @@ func (r *DPUNodeReconciler) holdRebootStart(ctx context.Context, dpuNode *provis
 	return ctrl.Result{RequeueAfter: cutil.RebootSyncInterval}, nil
 }
 
-// noneDPUInNodeEffectOrRebooting decides whether the DPUNode is ready.
+// noneDPUInNodeEffectOrRebooting decides whether the DPUNode is ready: no node
+// effect is in progress on it and none of its DPUs is in the DPURebooting phase.
 // hasRebootingDPU is a Spec-derived boolean (true iff any child DPU is in
 // DPURebooting phase), computed by the caller from the dpuPhases snapshot.
 func (r *DPUNodeReconciler) noneDPUInNodeEffectOrRebooting(ctx context.Context, dpuNode *provisioningv1.DPUNode, dpunodemaintenanceExists bool, hasRebootingDPU bool) error {
@@ -408,8 +443,11 @@ func (r *DPUNodeReconciler) noneDPUInNodeEffectOrRebooting(ctx context.Context, 
 		return nil
 	}
 
-	// Active reboot with DPUs still in DPURebooting short-circuits readiness.
-	if rebootCondition != nil && rebootCondition.Status == metav1.ConditionTrue {
+	// A DPU in the DPURebooting phase waits for the reboot of the host or goes through it. This
+	// holds for every reboot method, also before the reboot is requested and on the host agent
+	// path, which never sets RebootInProgress. A RebootInProgress that is still True here has a
+	// DPU in DPURebooting, because the stale one was removed above.
+	if hasRebootingDPU {
 		return fmt.Errorf("reboot is in progress")
 	}
 
