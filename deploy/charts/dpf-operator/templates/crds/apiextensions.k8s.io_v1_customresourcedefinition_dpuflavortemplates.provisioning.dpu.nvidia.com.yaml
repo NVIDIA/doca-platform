@@ -88,5 +88,10 @@ spec:
             - template
             type: object
         type: object
+        x-kubernetes-validations:
+        - message: name length can't be bigger than 63 chars
+          optionalOldSelf: true
+          rule: self.metadata.name.size() <= 63 || (oldSelf.hasValue() && oldSelf.value().metadata.name
+            == self.metadata.name)
     served: true
     storage: true

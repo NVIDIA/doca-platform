@@ -19,6 +19,7 @@ package apivalidation_test
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -781,6 +782,75 @@ var _ = Describe("Provisioning API Validation", func() {
 	})
 
 	Context("When checking the DPUFlavorTemplate API validations", func() {
+		It("should accept a 63-character name", func() {
+			obj := getMinimalDPUFlavorTemplate(testNs.Name)
+			obj.GenerateName = ""
+			obj.Name = strings.Repeat("a", 63)
+			Expect(testClient.Create(ctx, obj)).To(Succeed())
+		})
+
+		DescribeTable("should reject names longer than 63 characters", func(name string) {
+			Expect(len(name)).To(BeNumerically(">", 63))
+			obj := getMinimalDPUFlavorTemplate(testNs.Name)
+			obj.GenerateName = ""
+			obj.Name = name
+			Expect(testClient.Create(ctx, obj)).To(MatchError(ContainSubstring("name length can't be bigger than 63 chars")))
+		},
+			Entry("at 64 characters", strings.Repeat("a", 64)),
+			Entry("with a version suffix", "bf4-blackstone-0111-hideport-servicereadiness-template-v30.0.0-684c268a-stable"),
+		)
+
+		It("allows label and finalizer patches on a pre-existing DPUFlavorTemplate with a long name", func() {
+			obj := getMinimalDPUFlavorTemplate(testNs.Name)
+			obj.GenerateName = ""
+			obj.Name = strings.Repeat("a", 64)
+
+			By("creating a template before the name length rule takes effect", func() {
+				scheme := runtime.NewScheme()
+				Expect(apiextensionsv1.AddToScheme(scheme)).To(Succeed())
+				crdClient, err := client.New(cfg, client.Options{Scheme: scheme})
+				Expect(err).NotTo(HaveOccurred())
+
+				crd := &apiextensionsv1.CustomResourceDefinition{}
+				key := client.ObjectKey{Name: "dpuflavortemplates.provisioning.dpu.nvidia.com"}
+				Expect(crdClient.Get(ctx, key, crd)).To(Succeed())
+				relaxed := crd.DeepCopy()
+				schema := relaxed.Spec.Versions[0].Schema.OpenAPIV3Schema
+				schema.XValidations = slices.DeleteFunc(schema.XValidations, func(rule apiextensionsv1.ValidationRule) bool {
+					return strings.Contains(rule.Rule, "self.metadata.name.size()")
+				})
+				restore := client.MergeFrom(relaxed.DeepCopy())
+				Expect(crdClient.Patch(ctx, relaxed, client.MergeFrom(crd))).To(Succeed())
+				defer func() {
+					Expect(crdClient.Patch(ctx, crd, restore)).To(Succeed())
+				}()
+
+				// The API server recompiles CEL rules asynchronously.
+				Eventually(func() error {
+					return testClient.Create(ctx, obj)
+				}).Should(Succeed())
+			})
+
+			By("waiting for the restored rule to reject new oversized names")
+			Eventually(func() error {
+				probe := getMinimalDPUFlavorTemplate(testNs.Name)
+				probe.GenerateName = ""
+				probe.Name = strings.Repeat("b", 64)
+				return testClient.Create(ctx, probe, client.DryRunAll)
+			}).Should(MatchError(ContainSubstring("name length can't be bigger than 63 chars")))
+
+			By("adding and removing the dependency label and finalizer")
+			base := obj.DeepCopy()
+			obj.Labels = map[string]string{"example.com/dependent": "true"}
+			obj.Finalizers = []string{"example.com/protect"}
+			Expect(testClient.Patch(ctx, obj, client.MergeFrom(base))).To(Succeed())
+
+			base = obj.DeepCopy()
+			obj.Labels = nil
+			obj.Finalizers = nil
+			Expect(testClient.Patch(ctx, obj, client.MergeFrom(base))).To(Succeed())
+		})
+
 		It("should accept a DPUFlavorTemplate with a non-empty template", func() {
 			Expect(testClient.Create(ctx, getMinimalDPUFlavorTemplate(testNs.Name))).To(Succeed())
 		})

@@ -65,6 +65,9 @@ type DPUFlavorTemplateSpec struct {
 // +kubebuilder:object:root=true
 // +kubebuilder:resource:scope=Namespaced
 // +kubebuilder:metadata:annotations=helm.sh/resource-policy=keep
+// The DPUSet controller uses the name as a label value. Allow existing names
+// so DPUDeployment can still remove dependency labels and finalizers.
+// +kubebuilder:validation:XValidation:rule="self.metadata.name.size() <= 63 || (oldSelf.hasValue() && oldSelf.value().metadata.name == self.metadata.name)",optionalOldSelf=true,message="name length can't be bigger than 63 chars"
 
 // DPUFlavorTemplate is the Schema for the dpuflavortemplates API
 type DPUFlavorTemplate struct {
