@@ -1485,6 +1485,94 @@ var _ = Describe("service chain controller", func() {
 			)))
 		}).WithPolling(500 * time.Millisecond).WithTimeout(5 * time.Second).Should(Succeed())
 	})
+
+	It("reconciles ServiceChain when a matching legacy ServiceInterface status changes", func() {
+		ofb.EXPECT().DeleteFlowsByCookie(hash(nn.String()), gomock.Any()).Return(nil).AnyTimes()
+		scMock.EXPECT().GenerateAndApplyOpenFlows(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+
+		matchLabels := map[string]string{"svc.dpu.nvidia.com/interface": "p0vf4"}
+		serviceInterface := getTestVFServiceInterface("test-service-interface-p0vf4", testNS.Name, testNode, 4, matchLabels, nil)
+		Expect(testClient.Create(testCtx, serviceInterface)).To(Succeed())
+		cleanupObjects = append(cleanupObjects, serviceInterface)
+
+		ofport := 14
+		iface := ovsmodel.Interface{
+			Name:        "test-iface-p0vf4",
+			Ofport:      &ofport,
+			ExternalIDs: map[string]string{ovsutils.DPFIDKey: serviceInterface.Namespace + "/" + serviceInterface.Name},
+		}
+		ovsMock.EXPECT().WhereAll(gomock.Any(), gomock.Any()).DoAndReturn(
+			func(model interface{}, conds ...interface{}) ovsclient.ConditionalAPI {
+				mockConditional := ovsutils.NewMockConditionalAPI(mockCtrl)
+				mockConditional.EXPECT().List(gomock.Any(), gomock.Any()).DoAndReturn(
+					func(ctx context.Context, result interface{}) error {
+						*(result.(*[]ovsmodel.Interface)) = []ovsmodel.Interface{iface}
+						return nil
+					},
+				)
+				return mockConditional
+			},
+		).AnyTimes()
+		ovsMock.EXPECT().IsPortInBr(gomock.Any(), SFCBridge, "test-iface-p0vf4").Return(true, nil).AnyTimes()
+
+		setServiceInterfaceReady := func(ready bool) {
+			Expect(testClient.Get(testCtx, client.ObjectKeyFromObject(serviceInterface), serviceInterface)).To(Succeed())
+			if ready {
+				conditions.AddTrue(serviceInterface, dpuservicev1.ServiceInterfaceReconciled)
+				conditions.AddTrue(serviceInterface, dpuservicev1.RepresentorPresent)
+			} else {
+				const missingRepresentorMessage = "Representor (controller 1, PF 0, VF 4) does not exist yet."
+				conditions.AddFalse(serviceInterface, dpuservicev1.ServiceInterfaceReconciled, conditions.ReasonError, missingRepresentorMessage)
+				conditions.AddFalse(serviceInterface, dpuservicev1.RepresentorPresent, conditions.ReasonPending, missingRepresentorMessage)
+			}
+			conditions.SetSummary(serviceInterface, conditions.ExcludeFromSummary(dpuservicev1.RepresentorPresent))
+			Expect(testClient.Status().Update(testCtx, serviceInterface)).To(Succeed())
+		}
+
+		setServiceInterfaceReady(true)
+
+		sc := &dpuservicev1.ServiceChain{
+			ObjectMeta: metav1.ObjectMeta{Name: nn.Name, Namespace: nn.Namespace},
+			Spec: dpuservicev1.ServiceChainSpec{
+				Node: &testNode,
+				Switches: []dpuservicev1.Switch{{
+					Ports: []dpuservicev1.Port{{
+						ServiceInterface: dpuservicev1.ServiceIfc{MatchLabels: matchLabels},
+					}},
+				}},
+			},
+		}
+		Expect(testClient.Create(testCtx, sc)).To(Succeed())
+		cleanupObjects = append(cleanupObjects, sc)
+
+		expectServiceChainConditions := func(readyStatus, representorsStatus metav1.ConditionStatus, representorsReason conditions.ConditionReason) {
+			GinkgoHelper()
+			Eventually(func(g Gomega) {
+				g.Expect(testClient.Get(testCtx, client.ObjectKeyFromObject(sc), sc)).To(Succeed())
+				g.Expect(sc.GetConditions()).To(ContainElements(
+					And(
+						HaveField("Type", string(conditions.TypeReady)),
+						HaveField("Status", readyStatus),
+					),
+					And(
+						HaveField("Type", string(dpuservicev1.ConditionRepresentorsPresent)),
+						HaveField("Status", representorsStatus),
+						HaveField("Reason", string(representorsReason)),
+					),
+				))
+			}).WithPolling(500 * time.Millisecond).WithTimeout(5 * time.Second).Should(Succeed())
+		}
+
+		expectServiceChainConditions(metav1.ConditionTrue, metav1.ConditionTrue, conditions.ReasonSuccess)
+
+		By("transitioning True -> False when the host VF representor disappears")
+		setServiceInterfaceReady(false)
+		expectServiceChainConditions(metav1.ConditionFalse, metav1.ConditionFalse, conditions.ReasonPending)
+
+		By("transitioning False -> True when the host VF representor reappears")
+		setServiceInterfaceReady(true)
+		expectServiceChainConditions(metav1.ConditionTrue, metav1.ConditionTrue, conditions.ReasonSuccess)
+	})
 })
 
 // onlyNotFound reports whether err is nil or only "not found" errors, unwrapping Reconcile's aggregate.
@@ -2282,6 +2370,29 @@ var _ = Describe("ServiceChainReconciler TriggerResync", func() {
 		}}
 		reqs := scr.serviceChainsForPod(ctx, pod)
 		Expect(reqs).To(ConsistOf(reconcile.Request{NamespacedName: client.ObjectKeyFromObject(mine)}))
+	})
+
+	It("maps a ServiceInterface only to chains on this node in its namespace using it", func() {
+		mine := newChain("chain-mine", testNode)
+		newChain("chain-other-node", otherNode)
+		Expect(fakeClient.Create(ctx, &dpuservicev1.ServiceChain{
+			ObjectMeta: metav1.ObjectMeta{Name: "chain-other-ns", Namespace: "other-ns"},
+			Spec:       mine.Spec,
+		})).To(Succeed())
+		Expect(fakeClient.Create(ctx, &dpuservicev1.ServiceChain{
+			ObjectMeta: metav1.ObjectMeta{Name: "chain-unrelated", Namespace: testNS},
+			Spec: dpuservicev1.ServiceChainSpec{
+				Node: &testNode,
+				Switches: []dpuservicev1.Switch{{Ports: []dpuservicev1.Port{{
+					ServiceInterface: dpuservicev1.ServiceIfc{MatchLabels: map[string]string{"other": "labels"}},
+				}}}},
+			},
+		})).To(Succeed())
+
+		serviceInterface := getTestVFServiceInterface("service-interface", testNS, testNode, 1, map[string]string{"k": "v", "extra": "label"}, nil)
+		Expect(scr.serviceChainsForServiceInterface(ctx, serviceInterface)).To(ConsistOf(
+			reconcile.Request{NamespacedName: client.ObjectKeyFromObject(mine)},
+		))
 	})
 
 	It("skips ServiceChains with no node set", func() {

@@ -258,12 +258,24 @@ func (r *ServiceChainReconciler) serviceChainsForPod(ctx context.Context, o clie
 		return nil
 	}
 
+	return r.serviceChainsForInterfaceLabels(ctx, pod.Namespace, interfaceLabels)
+}
+
+func (r *ServiceChainReconciler) serviceChainsForServiceInterface(ctx context.Context, o client.Object) []reconcile.Request {
+	si, ok := o.(*dpuservicev1.ServiceInterface)
+	if !ok {
+		return nil
+	}
+	return r.serviceChainsForInterfaceLabels(ctx, si.Namespace, []labels.Set{labels.Set(si.Labels)})
+}
+
+func (r *ServiceChainReconciler) serviceChainsForInterfaceLabels(ctx context.Context, namespace string, interfaceLabels []labels.Set) []reconcile.Request {
 	scList := &dpuservicev1.ServiceChainList{}
 	if err := r.List(ctx, scList,
-		client.InNamespace(pod.Namespace),
+		client.InNamespace(namespace),
 		client.MatchingFields{serviceChainNodeNameKey: r.NodeName},
 	); err != nil {
-		ctrllog.FromContext(ctx).Error(err, "failed to list ServiceChains for pod-triggered resync")
+		ctrllog.FromContext(ctx).Error(err, "failed to list ServiceChains", "namespace", namespace)
 		return nil
 	}
 
@@ -662,6 +674,11 @@ func (r *ServiceChainReconciler) SetupWithManager(ctx context.Context, mgr ctrl.
 		return ok
 	})
 
+	serviceInterfaceOnNodePredicate := predicate.NewPredicateFuncs(func(o client.Object) bool {
+		si := o.(*dpuservicev1.ServiceInterface)
+		return si.Spec.Node != nil && *si.Spec.Node == r.NodeName
+	})
+
 	// Only this node's "sfc"-typed NodeServiceInterfaces can affect ServiceChains here.
 	nsiPredicate := predicate.NewPredicateFuncs(func(o client.Object) bool {
 		return isSFCNodeShard(o.(*dpuservicev1.NodeServiceInterfaces), r.NodeName)
@@ -672,6 +689,7 @@ func (r *ServiceChainReconciler) SetupWithManager(ctx context.Context, mgr ctrl.
 	controllerBuilder := ctrl.NewControllerManagedBy(mgr).
 		For(&dpuservicev1.ServiceChain{}, builder.WithPredicates(p)).
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(r.serviceChainsForPod), builder.WithPredicates(podPredicate)).
+		Watches(&dpuservicev1.ServiceInterface{}, handler.EnqueueRequestsFromMapFunc(r.serviceChainsForServiceInterface), builder.WithPredicates(serviceInterfaceOnNodePredicate)).
 		WatchesRawSource(source.Channel(r.resyncCh, &handler.EnqueueRequestForObject{}))
 	if features.Gates.Enabled(features.NSIPathForSFC) {
 		controllerBuilder = controllerBuilder.Watches(
