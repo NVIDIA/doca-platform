@@ -257,7 +257,8 @@ func (r *DPUDeviceReconciler) privilegedClientForFactoryReset(ctx context.Contex
 // on, because resubmitting ResetToDefaults could wipe a device that has already reset. A BMC that
 // answers is tried with the factory default password. If that is rejected but the pre-reset Secret
 // password still works, later passes keep using the Secret password until the accepted reset
-// starts, and only then try the factory default once. A recorded rejection prevents the Secret
+// starts, and only then try the factory default once. A Secret password that works on a BMC whose
+// LastResetTime is after the request means DPF already hardened the reset BMC, so the reset is complete. A recorded rejection prevents the Secret
 // password from being sent again until that Secret changes or a retry is requested. A retry after
 // FactoryResetFailed sends the factory default again to detect an out-of-band reset.
 func (r *DPUDeviceReconciler) awaitBMCFactoryReset(ctx context.Context, dpuDevice *provisioningv1.DPUDevice) (bool, error) {
@@ -389,7 +390,13 @@ func (r *DPUDeviceReconciler) probeDelayedBMCFactoryReset(ctx context.Context, d
 	}
 	client, _, err := rfclient.VerifyBMCCredential(ctx, bmcAddress, cred.Password)
 	if err == nil {
+		resetDone := bmcRebootedSince(ctx, client, dpuDevice.Status.BMCFactoryResetRequestTime.Time)
 		client.CloseIdleConnections()
+		if resetDone {
+			// DPF hardened the BMC after the reset, but the completion never reached the API
+			// server, e.g. the controller restarted in between.
+			return r.completeBMCFactoryReset(ctx, dpuDevice, elapsed)
+		}
 		message := "ResetToDefaults was accepted but the credential Secret password still works; waiting for the reset to start"
 		setBMCFactoryResetCondition(dpuDevice, metav1.ConditionFalse, provisioningv1.ReasonFactoryResetAwaitingCompletion, message)
 		setInitializedPending(dpuDevice, message)
@@ -415,6 +422,23 @@ func (r *DPUDeviceReconciler) probeDelayedBMCFactoryReset(ctx context.Context, d
 	}
 
 	return r.awaitFactoryDefaultAfterRejectedSecret(ctx, dpuDevice, elapsed)
+}
+
+// bmcRebootedSince reports whether the BMC's Manager LastResetTime is later than requestTime. A
+// manager that cannot be read, or reports no parseable LastResetTime, counts as not rebooted.
+func bmcRebootedSince(ctx context.Context, bmcClient *rfclient.Client, requestTime time.Time) bool {
+	log := log.FromContext(ctx)
+	_, manager, err := bmcClient.GetBmcManager(ctx)
+	if err != nil {
+		log.Info("Failed to read the BMC manager while waiting for the factory reset", "error", err.Error())
+		return false
+	}
+	lastReset, err := time.Parse(time.RFC3339, manager.LastResetTime)
+	if err != nil {
+		log.Info("BMC manager reports no usable LastResetTime", "lastResetTime", manager.LastResetTime)
+		return false
+	}
+	return lastReset.After(requestTime)
 }
 
 // rejectedFactoryResetCredential reports whether cred is the Secret password the BMC already refused.
@@ -527,8 +551,16 @@ func (r *DPUDeviceReconciler) completeBMCFactoryReset(ctx context.Context, dpuDe
 		log.Error(err, "Failed to clear the rejected BMC password annotation")
 	}
 	log.Info("BMC came back from the factory reset", "elapsed", elapsed.Round(time.Second))
+	before := dpuDevice.DeepCopy()
 	setBMCFactoryResetCondition(dpuDevice, metav1.ConditionTrue, provisioningv1.ReasonFactoryResetCompleted,
 		"BMC was reset to factory defaults and is reachable again")
+
+	// Credential work follows immediately and moves the BMC off the factory default password. If
+	// the completion were left to the deferred patch and lost, the next pass would find the Secret
+	// password working and wait for a reset that already happened.
+	if err := r.Client.Status().Patch(ctx, dpuDevice.DeepCopy(), client.MergeFrom(before)); err != nil {
+		return true, fmt.Errorf("failed to record the BMC factory reset completion: %w", err)
+	}
 	return false, nil
 }
 

@@ -535,6 +535,94 @@ var _ = Describe("reconcileBMCFactoryReset", func() {
 			condition := resetCondition(dpuDevice)
 			Expect(condition.Status).To(Equal(metav1.ConditionTrue))
 			Expect(condition.Reason).To(Equal(provisioningv1.ReasonFactoryResetCompleted))
+
+			// Password hardening runs right after this step, so the completion cannot wait for
+			// the patch deferred to the end of the reconcile.
+			stored := &provisioningv1.DPUDevice{}
+			Expect(reconciler.Client.Get(ctx, client.ObjectKeyFromObject(dpuDevice), stored)).To(Succeed())
+			persisted := resetCondition(stored)
+			Expect(persisted).NotTo(BeNil())
+			Expect(persisted.Status).To(Equal(metav1.ConditionTrue))
+			Expect(persisted.Reason).To(Equal(provisioningv1.ReasonFactoryResetCompleted))
+		})
+
+		It("stops before password hardening when the completion cannot be recorded", func() {
+			failStatusWrite := false
+			mockServer, reconciler := setupFactoryResetTest(rfclient.BMCDefaultPassword, factoryResetTestPassword, interceptor.Funcs{
+				SubResourcePatch: func(ctx context.Context, c client.Client, subResourceName string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+					if _, ok := obj.(*provisioningv1.DPUDevice); ok && failStatusWrite {
+						return errors.New("status write failed")
+					}
+					return c.SubResource(subResourceName).Patch(ctx, obj, patch, opts...)
+				},
+			})
+			defer mockServer.Stop()
+			dpuDevice := newDevice(reconciler, mockServer, "reset-completion-write-failed")
+			failStatusWrite = true
+			dpuDevice.Status.BMCFactoryResetRequestTime = ptr.To(metav1.NewTime(time.Now().Add(-5 * time.Minute)))
+
+			stop, err := reconciler.reconcileBMCFactoryReset(ctx, dpuDevice)
+			Expect(err).To(MatchError(ContainSubstring("status write failed")))
+			Expect(stop).To(BeTrue())
+			Expect(mockServer.GetPassword()).To(Equal(rfclient.BMCDefaultPassword))
+		})
+
+		It("completes when the BMC rebooted after the request but already holds the Secret password", func() {
+			// The controller completed the reset and hardened the BMC, then restarted before the
+			// completion reached the API server. The BMC rejects the factory default and accepts
+			// the Secret password, exactly like a BMC that has not reset yet; only LastResetTime
+			// tells the two apart.
+			mockServer, reconciler := setupFactoryResetTest(factoryResetTestPassword, factoryResetTestPassword)
+			defer mockServer.Stop()
+			dpuDevice := newDevice(reconciler, mockServer, "reset-hardened-before-restart")
+			requestTime := time.Now().Add(-5 * time.Minute)
+			dpuDevice.Status.BMCFactoryResetRequestTime = ptr.To(metav1.NewTime(requestTime))
+			setBMCFactoryResetCondition(dpuDevice, metav1.ConditionFalse, provisioningv1.ReasonFactoryResetInProgress,
+				"ResetToDefaults accepted by the BMC; waiting for it to come back")
+			mockServer.SetBMCLastResetTime(requestTime.Add(2 * time.Minute).UTC().Format(time.RFC3339))
+
+			stop, err := reconciler.reconcileBMCFactoryReset(ctx, dpuDevice)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(stop).To(BeFalse())
+			Expect(resetCondition(dpuDevice).Reason).To(Equal(provisioningv1.ReasonFactoryResetCompleted))
+			Expect(mockServer.GetFactoryResetRequests()).To(BeZero())
+		})
+
+		It("recovers a device stuck awaiting completion once the BMC reports a reboot after the request", func() {
+			// A device that an older controller already parked in AwaitingCompletion recovers on
+			// the next pass, without a second ResetToDefaults.
+			mockServer, reconciler := setupFactoryResetTest(factoryResetTestPassword, factoryResetTestPassword)
+			defer mockServer.Stop()
+			dpuDevice := newDevice(reconciler, mockServer, "reset-stuck-awaiting")
+			requestTime := time.Now().Add(-5 * time.Minute)
+			dpuDevice.Status.BMCFactoryResetRequestTime = ptr.To(metav1.NewTime(requestTime))
+
+			stop, err := reconciler.reconcileBMCFactoryReset(ctx, dpuDevice)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(stop).To(BeTrue())
+			Expect(resetCondition(dpuDevice).Reason).To(Equal(provisioningv1.ReasonFactoryResetAwaitingCompletion))
+
+			By("not completing while LastResetTime equals the request time")
+			mockServer.SetBMCLastResetTime(requestTime.UTC().Format(time.RFC3339))
+			stop, err = reconciler.reconcileBMCFactoryReset(ctx, dpuDevice)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(stop).To(BeTrue())
+			Expect(resetCondition(dpuDevice).Reason).To(Equal(provisioningv1.ReasonFactoryResetAwaitingCompletion))
+
+			By("not completing when the manager reports no LastResetTime")
+			mockServer.SetBMCLastResetTime("")
+			stop, err = reconciler.reconcileBMCFactoryReset(ctx, dpuDevice)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(stop).To(BeTrue())
+			Expect(resetCondition(dpuDevice).Reason).To(Equal(provisioningv1.ReasonFactoryResetAwaitingCompletion))
+
+			By("completing once LastResetTime is after the request")
+			mockServer.SetBMCLastResetTime(requestTime.Add(time.Minute).UTC().Format(time.RFC3339))
+			stop, err = reconciler.reconcileBMCFactoryReset(ctx, dpuDevice)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(stop).To(BeFalse())
+			Expect(resetCondition(dpuDevice).Reason).To(Equal(provisioningv1.ReasonFactoryResetCompleted))
+			Expect(mockServer.GetFactoryResetRequests()).To(BeZero())
 		})
 
 		It("detects a delayed reset without retrying the rejected factory default", func() {

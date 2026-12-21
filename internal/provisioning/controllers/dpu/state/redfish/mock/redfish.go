@@ -203,7 +203,8 @@ func NewRedfishMockServer(bmcVersion, password string) *RedfishMockServer {
 		serviceAccountPassword:          defaultBMCPassword,         // Out of the box, like a real BMC
 		truststore:                      map[int]string{},           // Empty, like a BMC before bootstrap
 		nextTruststoreID:                1,                          // Member indexes start at 1
-		bmcLastResetTime:                time.Now().UTC().Format(time.RFC3339),
+		// Booted well before the test, so any recorded factory-reset request is after it
+		bmcLastResetTime: time.Now().Add(-time.Hour).UTC().Format(time.RFC3339),
 	}
 
 	mux := http.NewServeMux()
@@ -1283,8 +1284,8 @@ func (r *RedfishMockServer) handleReplaceCert(w http.ResponseWriter, req *http.R
 }
 
 // handleFactoryReset implements Manager.ResetToDefaults. It returns every managed account to the
-// factory default password and takes the BMC offline for the configured reboot window, which is how
-// DPF detects that the reset landed.
+// factory default password, moves LastResetTime to the reboot, and takes the BMC offline for the
+// configured reboot window, which is how DPF detects that the reset landed.
 func (r *RedfishMockServer) handleFactoryReset(w http.ResponseWriter, req *http.Request) {
 	if req.Method != http.MethodPost {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -1308,6 +1309,7 @@ func (r *RedfishMockServer) handleFactoryReset(w http.ResponseWriter, req *http.
 	r.serviceAccountPassword = defaultBMCPassword
 	r.passwordChangeRequired = true
 	r.uefiFactoryResetLocked()
+	r.bmcLastResetTime = time.Now().UTC().Format(time.RFC3339)
 	if r.factoryResetOffline > 0 {
 		r.offlineUntil = time.Now().Add(r.factoryResetOffline)
 	}
