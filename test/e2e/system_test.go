@@ -370,6 +370,10 @@ func SystemSetupBeforeSuite(skipSystemComponentValidation bool) {
 		// script-based reboot path (nodeRebootMethod.script) and optional
 		// DPUDevice.spec.values patching.
 		setupInfo := loadCISetupInfo(ciSetupInfoPath)
+		if serialLessDPUDevice {
+			By("Recreating one DPUDevice without a serial number")
+			RecreateDPUDeviceWithoutSerialNumber(ctx, input.client)
+		}
 		input.dpuNodeBMCs = GetDPUNodeToBMCIPs(
 			ctx, input.client, input.numberOfDPUNodes, setupInfo)
 

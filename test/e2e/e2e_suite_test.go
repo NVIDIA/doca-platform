@@ -190,6 +190,7 @@ func getEnvVariables() {
 	bmcUsername = os.Getenv("E2E_ZT_BMC_USERNAME")
 	bmcPassword = os.Getenv("E2E_ZT_BMC_PASSWORD")
 	ciSetupInfoPath = os.Getenv("E2E_CI_SETUP_INFO_PATH")
+	serialLessDPUDevice = os.Getenv("E2E_SERIALLESS_DPUDEVICE") == "true"
 
 	if name, found := os.LookupEnv("DPU_CLUSTER_NAME"); found {
 		dpuClusterName = name

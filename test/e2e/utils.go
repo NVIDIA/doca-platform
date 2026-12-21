@@ -200,6 +200,9 @@ var (
 	bmcPassword = ""
 	// ciSetupInfoPath is the filesystem path to the lab DPU-serial -> CI setup-info YAML.
 	ciSetupInfoPath = ""
+	// serialLessDPUDevice makes the ZeroTrust setup recreate one DPUDevice without spec.serialNumber,
+	// so that the suite provisions from a device whose serial number the controller read from the BMC.
+	serialLessDPUDevice = false
 	// fakeFSStorageVendorImage is the full image reference (registry and name, without the tag) of the fake
 	// (NFS-free) fs-storage vendor DPU plugin produced by the test-helper-images release target; used only
 	// by the SNAP suite.

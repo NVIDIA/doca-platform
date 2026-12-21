@@ -86,9 +86,9 @@ func loadCISetupInfo(path string) *ciSetupInfo {
 }
 
 // GetDPUDeviceValuesForDPUDevice looks up dpu-device-values by the device's
-// Spec.SerialNumber. The values live in setup-info, not on the DPUDevice object.
+// serial number. The values live in setup-info, not on the DPUDevice object.
 func (s *ciSetupInfo) GetDPUDeviceValuesForDPUDevice(dpuDevice *provisioningv1.DPUDevice) map[string]any {
-	serial := normalizeSetupInfoSerial(dpuDevice.Spec.SerialNumber)
+	serial := normalizeSetupInfoSerial(dpuDevice.ResolvedSerialNumber())
 	entry, ok := s.bySerial[serial]
 	Expect(ok).To(BeTrue(),
 		"DPUDevice %q serial %q has no entry in %s; add the DPU serial there",
@@ -97,7 +97,7 @@ func (s *ciSetupInfo) GetDPUDeviceValuesForDPUDevice(dpuDevice *provisioningv1.D
 }
 
 // GetHostBMCIPForDPUNode looks up the host BMC IP by resolving the first
-// DPUDevice in node.Spec.DPUs and using its Spec.SerialNumber. The IP lives
+// DPUDevice in node.Spec.DPUs and using its serial number. The IP lives
 // in setup-info, not on the DPUNode.
 func (s *ciSetupInfo) GetHostBMCIPForDPUNode(ctx context.Context, c client.Client, node *provisioningv1.DPUNode) string {
 	return s.entryForDPUNode(ctx, c, node).HostBMCIP
@@ -112,10 +112,8 @@ func (s *ciSetupInfo) GetHostOOBIPForDPUNode(ctx context.Context, c client.Clien
 }
 
 // entryForDPUNode loads the setup-info entry for the node's first DPUDevice serial.
-// Uses Spec.SerialNumber, which DPUDiscovery sets from its own chassis scan the moment
-// it creates the DPUDevice, rather than Status.SerialNumber, which the DPUDevice
-// controller only sets after a second, independent BMC round-trip — a live BMC call
-// this lookup has no reason to depend on.
+// DPUDiscovery sets Spec.SerialNumber the moment it creates the DPUDevice. The device that
+// RecreateDPUDeviceWithoutSerialNumber creates has its serial number in status by now.
 func (s *ciSetupInfo) entryForDPUNode(ctx context.Context, c client.Client, node *provisioningv1.DPUNode) setupInfoEntry {
 	Expect(node.Spec.DPUs).NotTo(BeEmpty(),
 		"DPUNode %q has no Spec.DPUs entries to resolve a DPUDevice", node.Name)
@@ -127,7 +125,7 @@ func (s *ciSetupInfo) entryForDPUNode(ctx context.Context, c client.Client, node
 			"getting DPUDevice %q for DPUNode %q", deviceName, node.Name)
 	}).WithTimeout(2 * time.Minute).WithPolling(1 * time.Second).Should(Succeed())
 
-	serial := normalizeSetupInfoSerial(device.Spec.SerialNumber)
+	serial := normalizeSetupInfoSerial(device.ResolvedSerialNumber())
 	entry, ok := s.bySerial[serial]
 	Expect(ok).To(BeTrue(),
 		"DPUNode %q (DPUDevice %q serial %q) has no entry in %s; add the DPU serial there",
