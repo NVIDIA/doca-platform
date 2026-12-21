@@ -31,7 +31,7 @@ var _ = Describe("DPF Upgrade", func() {
 		label:               Domain.DPFUpgrade,
 		artifactsKey:        "before",
 		expectedDPUServices: expectedDPUServicesCurrent,
-		// The previous GA (LAST_STABLE_DPF_VERSION, default v30.0.0-latest-stable) pins
+		// The previous GA (LAST_STABLE_DPF_VERSION) pins
 		// its own Kubernetes version, which differs from HEAD's util.KubernetesVersion.
 		expectedKubernetesVersion: "v1.36.5",
 	})
@@ -61,7 +61,7 @@ var _ = Describe("DPF Upgrade Using LTS BFB", func() {
 		label:               Domain.DPFUpgradeUsingLTSBFB,
 		artifactsKey:        "before",
 		expectedDPUServices: expectedDPUServicesCurrent,
-		// The previous GA (LAST_STABLE_DPF_VERSION, default v30.0.0-latest-stable) pins
+		// The previous GA (LAST_STABLE_DPF_VERSION) pins
 		// its own Kubernetes version, which differs from HEAD's util.KubernetesVersion.
 		expectedKubernetesVersion: "v1.36.5",
 	})
@@ -92,7 +92,7 @@ var _ = Describe("DPF Upgrade ZT", func() {
 		// (e.g. kata-containers, which requires PCI passthrough) can genuinely
 		// differ from host-trusted's. Skip the current-shape assertion here.
 		skipSystemComponentValidation: true,
-		// The previous GA (LAST_STABLE_DPF_VERSION, default v30.0.0-latest-stable) pins
+		// The previous GA (LAST_STABLE_DPF_VERSION) pins
 		// its own Kubernetes version, which differs from HEAD's util.KubernetesVersion.
 		expectedKubernetesVersion: "v1.36.5",
 		artifactsKey:              "before",
