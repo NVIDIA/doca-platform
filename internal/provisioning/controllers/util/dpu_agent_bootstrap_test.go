@@ -31,6 +31,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	authenticationv1 "k8s.io/api/authentication/v1"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -47,6 +48,7 @@ import (
 func newTestScheme() *runtime.Scheme {
 	s := runtime.NewScheme()
 	_ = corev1.AddToScheme(s)
+	_ = coordinationv1.AddToScheme(s)
 	_ = rbacv1.AddToScheme(s)
 	_ = provisioningv1.AddToScheme(s)
 	return s
@@ -130,7 +132,7 @@ var _ = Describe("ZT Bootstrap", func() {
 				Namespace: "dpf-operator-system",
 			}, role)).To(Succeed())
 
-			Expect(role.Rules).To(HaveLen(6))
+			Expect(role.Rules).To(HaveLen(7))
 			Expect(role.Rules[0].APIGroups).To(Equal([]string{"provisioning.dpu.nvidia.com"}))
 			Expect(role.Rules[0].Resources).To(Equal([]string{"dpus"}))
 			Expect(role.Rules[0].ResourceNames).To(Equal([]string{"dpu-01"}))
@@ -153,10 +155,14 @@ var _ = Describe("ZT Bootstrap", func() {
 			Expect(role.Rules[4].Resources).To(Equal([]string{"dpuflavors"}))
 			Expect(role.Rules[4].ResourceNames).To(Equal([]string{"dpf-provisioning-hbn"}))
 			Expect(role.Rules[4].Verbs).To(Equal([]string{"get"}))
-			Expect(role.Rules[5].APIGroups).To(Equal([]string{""}))
-			Expect(role.Rules[5].Resources).To(Equal([]string{"configmaps"}))
-			Expect(role.Rules[5].ResourceNames).To(Equal([]string{"doca-profile", "dpf-ca-trust-bundle"}))
-			Expect(role.Rules[5].Verbs).To(Equal([]string{"get"}))
+			Expect(role.Rules[5].APIGroups).To(Equal([]string{"coordination.k8s.io"}))
+			Expect(role.Rules[5].Resources).To(Equal([]string{"leases"}))
+			Expect(role.Rules[5].ResourceNames).To(Equal([]string{"dpu-agent-dpu-01"}))
+			Expect(role.Rules[5].Verbs).To(Equal([]string{"get", "update"}))
+			Expect(role.Rules[6].APIGroups).To(Equal([]string{""}))
+			Expect(role.Rules[6].Resources).To(Equal([]string{"configmaps"}))
+			Expect(role.Rules[6].ResourceNames).To(Equal([]string{"doca-profile", "dpf-ca-trust-bundle"}))
+			Expect(role.Rules[6].Verbs).To(Equal([]string{"get"}))
 
 			Expect(role.OwnerReferences).To(HaveLen(1))
 			Expect(role.OwnerReferences[0].Kind).To(Equal("DPU"))
@@ -195,14 +201,14 @@ var _ = Describe("ZT Bootstrap", func() {
 				Name:      "da-dpu-01",
 				Namespace: "dpf-operator-system",
 			}, role)).To(Succeed())
-			Expect(role.Rules).To(HaveLen(6))
+			Expect(role.Rules).To(HaveLen(7))
 			Expect(role.Rules[4].APIGroups).To(Equal([]string{"provisioning.dpu.nvidia.com"}))
 			Expect(role.Rules[4].Resources).To(Equal([]string{"dpuflavors"}))
 			Expect(role.Rules[4].ResourceNames).To(Equal([]string{"dpf-provisioning-hbn"}))
 			Expect(role.Rules[4].Verbs).To(Equal([]string{"get"}))
-			Expect(role.Rules[5].Resources).To(Equal([]string{"configmaps"}))
-			Expect(role.Rules[5].ResourceNames).To(Equal([]string{"dpf-ca-trust-bundle"}))
-			Expect(role.Rules[5].Verbs).To(Equal([]string{"get"}))
+			Expect(role.Rules[6].Resources).To(Equal([]string{"configmaps"}))
+			Expect(role.Rules[6].ResourceNames).To(Equal([]string{"dpf-ca-trust-bundle"}))
+			Expect(role.Rules[6].Verbs).To(Equal([]string{"get"}))
 		})
 
 		It("should grant a configured trust bundle alongside the default one", func() {
@@ -216,10 +222,10 @@ var _ = Describe("ZT Bootstrap", func() {
 				Name:      "da-dpu-01",
 				Namespace: "dpf-operator-system",
 			}, role)).To(Succeed())
-			Expect(role.Rules[5].Resources).To(Equal([]string{"configmaps"}))
+			Expect(role.Rules[6].Resources).To(Equal([]string{"configmaps"}))
 			// The default stays granted so an agent still reading it across a name change, or one
 			// provisioned before the name was configurable, is not denied the bundle.
-			Expect(role.Rules[5].ResourceNames).To(Equal([]string{"custom-ca-trust-bundle", "dpf-ca-trust-bundle"}))
+			Expect(role.Rules[6].ResourceNames).To(Equal([]string{"custom-ca-trust-bundle", "dpf-ca-trust-bundle"}))
 		})
 
 		It("should update existing role when configmap references change", func() {
@@ -257,11 +263,37 @@ var _ = Describe("ZT Bootstrap", func() {
 				Name:      "da-dpu-01",
 				Namespace: "dpf-operator-system",
 			}, role)).To(Succeed())
-			Expect(role.Rules).To(HaveLen(6))
+			Expect(role.Rules).To(HaveLen(7))
 			Expect(role.Rules[0].Verbs).To(Equal([]string{"get", "list", "watch"}))
 			Expect(role.Rules[1].Verbs).To(Equal([]string{"patch"}))
-			Expect(role.Rules[5].Resources).To(Equal([]string{"configmaps"}))
-			Expect(role.Rules[5].ResourceNames).To(Equal([]string{"cfg-a", "cfg-b", "dpf-ca-trust-bundle"}))
+			Expect(role.Rules[6].Resources).To(Equal([]string{"configmaps"}))
+			Expect(role.Rules[6].ResourceNames).To(Equal([]string{"cfg-a", "cfg-b", "dpf-ca-trust-bundle"}))
+		})
+	})
+
+	Describe("EnsureDPUAgentLease", func() {
+		It("creates the heartbeat lease held by the DPU's UID and hands it to a recreated DPU", func() {
+			fakeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+			Expect(EnsureDPUAgentLease(ctx, fakeClient, scheme, dpu)).To(Succeed())
+
+			lease := &coordinationv1.Lease{}
+			key := types.NamespacedName{Name: "dpu-agent-dpu-01", Namespace: "dpf-operator-system"}
+			Expect(fakeClient.Get(ctx, key, lease)).To(Succeed())
+			Expect(lease.Spec.HolderIdentity).To(HaveValue(Equal("test-uid-12345")))
+			Expect(lease.OwnerReferences).To(ConsistOf(HaveField("UID", dpu.UID)))
+
+			lease.Spec.RenewTime = ptr.To(metav1.NowMicro())
+			Expect(fakeClient.Update(ctx, lease)).To(Succeed())
+			Expect(EnsureDPUAgentLease(ctx, fakeClient, scheme, dpu)).To(Succeed())
+			Expect(fakeClient.Get(ctx, key, lease)).To(Succeed())
+			Expect(lease.Spec.RenewTime).NotTo(BeNil(), "ensuring the lease keeps the agent's renewal")
+
+			dpu.UID = "recreated-uid"
+			Expect(EnsureDPUAgentLease(ctx, fakeClient, scheme, dpu)).To(Succeed())
+			Expect(fakeClient.Get(ctx, key, lease)).To(Succeed())
+			Expect(lease.Spec.HolderIdentity).To(HaveValue(Equal("recreated-uid")))
+			Expect(lease.Spec.RenewTime).To(BeNil(), "the previous agent's renewal does not count for the new DPU")
+			Expect(lease.OwnerReferences).To(ConsistOf(HaveField("UID", dpu.UID)))
 		})
 
 		It("should grant access to dmsBlueprint.blueprintRef.name and deduplicate with configFiles", func() {

@@ -15,35 +15,29 @@ limitations under the License.
 */
 
 // Package dpuheartbeat provides the canonical freshness check for the DPU Agent's SPIFFE
-// heartbeat. Freshness reads the agent-written DPU.Status.AgentStatus.Spiffe.LastProbeTime
-// and compares it against the consumer's clock, with a small future-timestamp guard that
-// bounds -- but does not eliminate -- how a clock-ahead DPU can mask a stale heartbeat: a
-// timestamp more than skewGuard in the consumer's future is reported Stale. The
-// management/consumer clock is authoritative (NTP), and freshness is observability only (the
-// kube-apiserver remains the real policy enforcement point), so a bounded wrong answer grants
-// no access.
-//
-// The consumer-facing contract is the Freshness function alone. The underlying data source
-// (currently LastProbeTime) can be hardened later -- e.g. swapped for a managedFields-derived
-// timestamp or a monotonic counter delta -- without changing the signature or breaking consumers.
+// heartbeat. The agent renews a Lease (LeaseName) rather than writing the DPU, so the heartbeat
+// does not wake every watcher of DPUs. Freshness reads the Lease's renewTime and compares it
+// against the consumer's clock, with a small future-timestamp guard that bounds -- but does not
+// eliminate -- how a clock-ahead DPU can mask a stale heartbeat: a timestamp more than skewGuard
+// in the consumer's future is reported Stale. The management/consumer clock is authoritative
+// (NTP), and freshness is observability only (the kube-apiserver remains the real policy
+// enforcement point), so a bounded wrong answer grants no access.
 package dpuheartbeat
 
 import (
 	"time"
 
-	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
+	coordinationv1 "k8s.io/api/coordination/v1"
 )
 
-// HeartbeatFieldManager is the Server-Side-Apply field-manager name the DPU Agent uses when
-// patching its heartbeat status fields. It is deliberately distinct from the agent's other
-// status writers so heartbeat ownership stays isolated under SSA. Note: Freshness no longer
-// keys off this manager's managedFields timestamp -- it reads LastProbeTime directly -- but the
-// constant is retained as the agreed writer field-manager name for the heartbeat Apply.
-const HeartbeatFieldManager = "dpuagent-heartbeat"
+// LeaseName returns the name of the heartbeat Lease, in the DPU's namespace.
+func LeaseName(dpuName string) string {
+	return "dpu-agent-" + dpuName
+}
 
-// skewGuard is the consumer-side tolerance for a LastProbeTime that sits in the consumer's
+// skewGuard is the consumer-side tolerance for a renewTime that sits in the consumer's
 // future. Healthy NTP keeps DPU/management clock offset sub-millisecond; a few seconds absorbs
-// normal jitter. A LastProbeTime more than skewGuard ahead of now is treated as provable DPU
+// normal jitter. A renewTime more than skewGuard ahead of now is treated as provable DPU
 // clock skew and reported Stale so it can never mask a missing heartbeat.
 const skewGuard = 5 * time.Second
 
@@ -54,8 +48,8 @@ const skewGuard = 5 * time.Second
 type FreshnessState string
 
 const (
-	// NeverAttested means the agent has not yet recorded a heartbeat (nil DPU, missing
-	// AgentStatus/Spiffe, or an unset/zero LastProbeTime).
+	// NeverAttested means the agent has not yet recorded a heartbeat (nil Lease, or an unset/zero
+	// renewTime).
 	NeverAttested FreshnessState = "NeverAttested"
 	// Fresh means the last heartbeat timestamp is within ttl (inclusive boundary).
 	Fresh FreshnessState = "Fresh"
@@ -64,33 +58,29 @@ const (
 	Stale FreshnessState = "Stale"
 )
 
-// Freshness returns the DPU Agent's heartbeat liveness state from
-// dpu.Status.AgentStatus.Spiffe.LastProbeTime, relative to now and the freshness ttl.
+// Freshness returns the DPU Agent's heartbeat liveness state from the heartbeat Lease's
+// spec.renewTime, relative to now and the freshness ttl.
 //
 // Evaluation order (guards first, fail safe, never panics):
-//   - nil dpu / nil AgentStatus / nil Spiffe / nil or zero LastProbeTime -> NeverAttested
-//   - ttl <= 0                                                            -> Stale (a non-positive window can never be Fresh; checked before the elapsed comparison)
-//   - LastProbeTime later than now+skewGuard                              -> Stale (DPU clock ahead; never mask a stale heartbeat)
-//   - now - LastProbeTime <= ttl                                         -> Fresh (inclusive boundary; a small future skew within [now, now+skewGuard] is intentionally accepted as Fresh)
-//   - otherwise                                                          -> Stale
+//   - nil lease / nil or zero renewTime -> NeverAttested
+//   - ttl <= 0                          -> Stale (a non-positive window can never be Fresh; checked before the elapsed comparison)
+//   - renewTime later than now+skewGuard -> Stale (DPU clock ahead; never mask a stale heartbeat)
+//   - now - renewTime <= ttl            -> Fresh (inclusive boundary; a small future skew within [now, now+skewGuard] is intentionally accepted as Fresh)
+//   - otherwise                         -> Stale
 //
 // Masking is bounded, not eliminated: a frozen future timestamp from a clock-ahead DPU that has
 // stopped beating reads Fresh only while now is within ttl of that timestamp (a bounded window of
 // at most ttl+skewGuard), after which it returns to Stale. This is acceptable for an
 // observability-only signal; tightening it would require an observer-side timestamp.
 //
-// Consumers MUST call Freshness and never read LastProbeTime directly, so the data source can be
+// Consumers MUST call Freshness and never read renewTime directly, so the data source can be
 // hardened later without breaking them.
-func Freshness(dpu *provisioningv1.DPU, now time.Time, ttl time.Duration) FreshnessState {
-	if dpu == nil ||
-		dpu.Status.AgentStatus == nil ||
-		dpu.Status.AgentStatus.Spiffe == nil ||
-		dpu.Status.AgentStatus.Spiffe.LastProbeTime == nil ||
-		dpu.Status.AgentStatus.Spiffe.LastProbeTime.IsZero() {
+func Freshness(lease *coordinationv1.Lease, now time.Time, ttl time.Duration) FreshnessState {
+	if lease == nil || lease.Spec.RenewTime == nil || lease.Spec.RenewTime.IsZero() {
 		return NeverAttested
 	}
 
-	last := dpu.Status.AgentStatus.Spiffe.LastProbeTime.Time
+	last := lease.Spec.RenewTime.Time
 
 	if ttl <= 0 {
 		return Stale

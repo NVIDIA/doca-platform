@@ -20,59 +20,50 @@ import (
 	"testing"
 	"time"
 
-	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
-
+	coordinationv1 "k8s.io/api/coordination/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// dpuWithProbe builds a DPU whose Spiffe sub-status carries the given LastProbeTime.
-func dpuWithProbe(t *metav1.Time) *provisioningv1.DPU {
-	dpu := &provisioningv1.DPU{}
-	dpu.Status.AgentStatus = &provisioningv1.AgentStatus{
-		Spiffe: &provisioningv1.SpiffeStatus{
-			LastProbeTime: t,
-		},
+func leaseRenewedAt(t *metav1.MicroTime) *coordinationv1.Lease {
+	return &coordinationv1.Lease{Spec: coordinationv1.LeaseSpec{RenewTime: t}}
+}
+
+func TestLeaseName(t *testing.T) {
+	if got := LeaseName("dpu-1"); got != "dpu-agent-dpu-1" {
+		t.Fatalf("LeaseName() = %q", got)
 	}
-	return dpu
 }
 
 func TestFreshness(t *testing.T) {
 	now := time.Now()
 	ttl := 90 * time.Second
 
-	withinTTL := &metav1.Time{Time: now.Add(-30 * time.Second)}
-	atTTL := &metav1.Time{Time: now.Add(-ttl)}
-	overTTL := &metav1.Time{Time: now.Add(-120 * time.Second)}
-	futureWithinGuard := &metav1.Time{Time: now.Add(skewGuard - time.Second)}
-	futureBeyondGuard := &metav1.Time{Time: now.Add(skewGuard + time.Second)}
-
-	nilAgentStatus := &provisioningv1.DPU{}
-
-	nilSpiffe := &provisioningv1.DPU{}
-	nilSpiffe.Status.AgentStatus = &provisioningv1.AgentStatus{}
+	withinTTL := &metav1.MicroTime{Time: now.Add(-30 * time.Second)}
+	atTTL := &metav1.MicroTime{Time: now.Add(-ttl)}
+	overTTL := &metav1.MicroTime{Time: now.Add(-120 * time.Second)}
+	futureWithinGuard := &metav1.MicroTime{Time: now.Add(skewGuard - time.Second)}
+	futureBeyondGuard := &metav1.MicroTime{Time: now.Add(skewGuard + time.Second)}
 
 	tests := []struct {
-		name string
-		dpu  *provisioningv1.DPU
-		ttl  time.Duration
-		want FreshnessState
+		name  string
+		lease *coordinationv1.Lease
+		ttl   time.Duration
+		want  FreshnessState
 	}{
-		{name: "nil dpu", dpu: nil, ttl: ttl, want: NeverAttested},
-		{name: "nil AgentStatus", dpu: nilAgentStatus, ttl: ttl, want: NeverAttested},
-		{name: "nil Spiffe", dpu: nilSpiffe, ttl: ttl, want: NeverAttested},
-		{name: "nil LastProbeTime", dpu: dpuWithProbe(nil), ttl: ttl, want: NeverAttested},
-		{name: "zero LastProbeTime", dpu: dpuWithProbe(&metav1.Time{}), ttl: ttl, want: NeverAttested},
-		{name: "within ttl is Fresh", dpu: dpuWithProbe(withinTTL), ttl: ttl, want: Fresh},
-		{name: "exact ttl boundary is Fresh (inclusive)", dpu: dpuWithProbe(atTTL), ttl: ttl, want: Fresh},
-		{name: "older than ttl is Stale", dpu: dpuWithProbe(overTTL), ttl: ttl, want: Stale},
-		{name: "future within skewGuard is Fresh", dpu: dpuWithProbe(futureWithinGuard), ttl: ttl, want: Fresh},
-		{name: "future beyond skewGuard is Stale", dpu: dpuWithProbe(futureBeyondGuard), ttl: ttl, want: Stale},
-		{name: "ttl == 0 with present timestamp is Stale", dpu: dpuWithProbe(withinTTL), ttl: 0, want: Stale},
-		{name: "negative ttl with present timestamp is Stale", dpu: dpuWithProbe(withinTTL), ttl: -1 * time.Second, want: Stale},
+		{name: "nil lease", lease: nil, ttl: ttl, want: NeverAttested},
+		{name: "nil renewTime", lease: leaseRenewedAt(nil), ttl: ttl, want: NeverAttested},
+		{name: "zero renewTime", lease: leaseRenewedAt(&metav1.MicroTime{}), ttl: ttl, want: NeverAttested},
+		{name: "within ttl is Fresh", lease: leaseRenewedAt(withinTTL), ttl: ttl, want: Fresh},
+		{name: "exact ttl boundary is Fresh (inclusive)", lease: leaseRenewedAt(atTTL), ttl: ttl, want: Fresh},
+		{name: "older than ttl is Stale", lease: leaseRenewedAt(overTTL), ttl: ttl, want: Stale},
+		{name: "future within skewGuard is Fresh", lease: leaseRenewedAt(futureWithinGuard), ttl: ttl, want: Fresh},
+		{name: "future beyond skewGuard is Stale", lease: leaseRenewedAt(futureBeyondGuard), ttl: ttl, want: Stale},
+		{name: "ttl == 0 with present timestamp is Stale", lease: leaseRenewedAt(withinTTL), ttl: 0, want: Stale},
+		{name: "negative ttl with present timestamp is Stale", lease: leaseRenewedAt(withinTTL), ttl: -1 * time.Second, want: Stale},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := Freshness(tt.dpu, now, tt.ttl)
+			got := Freshness(tt.lease, now, tt.ttl)
 			if got != tt.want {
 				t.Fatalf("Freshness() = %q, want %q", got, tt.want)
 			}
