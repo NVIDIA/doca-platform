@@ -213,14 +213,15 @@ func dpuDeviceObj(name string) *provisioningv1.DPUDevice {
 	return dpuDevice
 }
 
-func dpuClusterObj(name string, dpuType string) *provisioningv1.DPUCluster {
+// staticDPUClusterObj uses envtest's external API instead of a Kamaji Service.
+func staticDPUClusterObj(name string) *provisioningv1.DPUCluster {
 	dpuCluster := &provisioningv1.DPUCluster{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name,
 			Namespace: testNS.Name,
 		},
 		Spec: provisioningv1.DPUClusterSpec{
-			Type:       dpuType,
+			Type:       string(provisioningv1.StaticCluster),
 			Kubeconfig: fmt.Sprintf("%v-admin-kubeconfig", name),
 		},
 	}

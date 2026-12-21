@@ -650,7 +650,7 @@ func (r *DPUServiceReconciler) reconcileDeleteImagePullSecrets(ctx context.Conte
 	// Delete the secrets in every DPUCluster.
 	var errs []error
 	for _, dpuClusterConfig := range dpuClusterConfigs {
-		dpuClusterClient, err := dpuClusterConfig.Client(ctx)
+		dpuClusterClient, err := dpuClusterConfig.Client(ctx, dpucluster.ClientOptionInClusterEndpoint{Enabled: true})
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -1350,7 +1350,7 @@ func (r *DPUServiceReconciler) reconcileConfigPorts(
 
 	var errs []error
 	for _, dpuClusterConfig := range dpuClusterConfigs {
-		dpuClusterClient, err := dpuClusterConfig.Client(ctx)
+		dpuClusterClient, err := dpuClusterConfig.Client(ctx, dpucluster.ClientOptionInClusterEndpoint{Enabled: true})
 		if err != nil {
 			errs = append(errs, fmt.Errorf("get client for cluster %q: %w", dpuClusterConfig.Cluster.Name, err))
 			continue
@@ -2354,7 +2354,7 @@ func (r *DPUServiceReconciler) getDPUClusterClient(ctx context.Context, dpuClust
 		if errors.Is(err, dpucluster.ErrDPUClusterNoConnectionAvailable) ||
 			errors.Is(err, dpucluster.ErrDPUClusterNotConnected) {
 			log.V(1).Info("Using direct DPU cluster client for prerequisites", "dpuCluster", clusterKey, "remoteCacheError", err.Error())
-			return dpucluster.NewConfig(r.Client, dpuCluster).Client(ctx)
+			return dpucluster.NewConfig(r.Client, dpuCluster).Client(ctx, dpucluster.ClientOptionInClusterEndpoint{Enabled: true})
 		}
 		return nil, err
 	}
@@ -2368,7 +2368,9 @@ func (r *DPUServiceReconciler) getDirectDPUClusterClient(ctx context.Context, dp
 	if r.directDPUClusterClient != nil {
 		return r.directDPUClusterClient(ctx, dpuCluster)
 	}
-	return dpucluster.NewConfig(r.Client, dpuCluster).Client(ctx, dpucluster.ClientOptionTimeout{Timeout: 10 * time.Second})
+	return dpucluster.NewConfig(r.Client, dpuCluster).Client(ctx,
+		dpucluster.ClientOptionInClusterEndpoint{Enabled: true},
+		dpucluster.ClientOptionTimeout{Timeout: 10 * time.Second})
 }
 
 // nodeEventHandler is a handler for node events

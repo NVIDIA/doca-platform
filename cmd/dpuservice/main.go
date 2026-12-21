@@ -262,6 +262,7 @@ func main() {
 
 	// new remote cache
 	rc, err := dpucluster.SetupRemoteCacheWithManager(ctx, mgr,
+		dpucluster.OptionInClusterEndpoint{Enabled: true},
 		dpucluster.OptionHostClient{Client: mgr.GetClient()},
 		dpucluster.OptionScheme{Scheme: mgr.GetScheme()},
 		dpucluster.OptionUserAgent{UserAgent: "dpuservice-controller"},

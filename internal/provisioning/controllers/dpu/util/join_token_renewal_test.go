@@ -47,7 +47,7 @@ func newRenewalFixture(t *testing.T, name string) *renewalFixture {
 	t.Helper()
 	g := NewWithT(t)
 
-	dc := utils.GetTestDPUCluster("default", name+"-cluster")
+	dc := utils.GetTestStaticDPUCluster("default", name+"-cluster")
 	kamajiSecret, err := utils.GetFakeKamajiClusterSecretFromEnvtest(dc, cfg)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(testClient.Create(ctx, &dc)).To(Succeed())

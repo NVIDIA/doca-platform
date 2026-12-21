@@ -157,7 +157,7 @@ var _ = Describe("Phase Initializing", func() {
 			Expect(k8sClient.Status().Patch(ctx, dpuNode, patch)).To(Succeed())
 
 			By("prepare DPUCluster CR")
-			dpuCluster := dpuClusterObj(defaultDPUClusterName, "static")
+			dpuCluster := staticDPUClusterObj(defaultDPUClusterName)
 			createObject(dpuCluster)
 
 			By("prepare DPU CR")
@@ -223,7 +223,7 @@ var _ = Describe("Phase Initializing", func() {
 			}
 			Expect(k8sClient.Status().Patch(ctx, dpuNode, patch)).To(Succeed())
 
-			dpuCluster := dpuClusterObj(defaultDPUClusterName, "static")
+			dpuCluster := staticDPUClusterObj(defaultDPUClusterName)
 			createObject(dpuCluster)
 
 			dpu := dpuObj(defaultDPUName)
@@ -293,7 +293,7 @@ var _ = Describe("Phase Initializing", func() {
 			}
 			Expect(k8sClient.Status().Patch(ctx, dpuNode, patch)).To(Succeed())
 
-			dpuCluster := dpuClusterObj(defaultDPUClusterName, "static")
+			dpuCluster := staticDPUClusterObj(defaultDPUClusterName)
 			createObject(dpuCluster)
 
 			dpu := dpuObj(defaultDPUName)
@@ -360,7 +360,7 @@ var _ = Describe("Phase Initializing", func() {
 			Expect(k8sClient.Status().Patch(ctx, dpuNode, patchNode)).To(Succeed())
 
 			By("prepare DPUCluster CR")
-			dpuCluster := dpuClusterObj(defaultDPUClusterName, "static")
+			dpuCluster := staticDPUClusterObj(defaultDPUClusterName)
 			createObject(dpuCluster)
 
 			By("prepare DPU CR")
@@ -398,7 +398,7 @@ var _ = Describe("Phase Initializing", func() {
 			dpuNode.Status.DPUInstallInterface = ptr.To(string(provisioningv1.InstallViaRedFish))
 			Expect(k8sClient.Status().Patch(ctx, dpuNode, patchNode)).To(Succeed())
 
-			dpuCluster := dpuClusterObj(defaultDPUClusterName, "static")
+			dpuCluster := staticDPUClusterObj(defaultDPUClusterName)
 			createObject(dpuCluster)
 
 			dpu := dpuObj(defaultDPUName)
@@ -439,7 +439,7 @@ var _ = Describe("Phase Initializing", func() {
 			dpuNode.Status.DPUInstallInterface = ptr.To(string(provisioningv1.InstallViaRedFish))
 			Expect(k8sClient.Status().Patch(ctx, dpuNode, patchNode)).To(Succeed())
 
-			dpuCluster := dpuClusterObj(defaultDPUClusterName, "static")
+			dpuCluster := staticDPUClusterObj(defaultDPUClusterName)
 			createObject(dpuCluster)
 
 			dpu := dpuObj(defaultDPUName)
@@ -503,7 +503,7 @@ var _ = Describe("Phase Initializing", func() {
 			}
 			Expect(k8sClient.Status().Patch(ctx, dpuNode, patchNode)).To(Succeed())
 
-			dpuCluster := dpuClusterObj(defaultDPUClusterName, "static")
+			dpuCluster := staticDPUClusterObj(defaultDPUClusterName)
 			createObject(dpuCluster)
 
 			dpu := dpuObj(defaultDPUName)
@@ -561,7 +561,7 @@ var _ = Describe("Phase Initializing", func() {
 			}
 			Expect(k8sClient.Status().Patch(ctx, dpuNode, patchNode)).To(Succeed())
 
-			dpuCluster := dpuClusterObj(defaultDPUClusterName, "static")
+			dpuCluster := staticDPUClusterObj(defaultDPUClusterName)
 			createObject(dpuCluster)
 
 			dpu := dpuObj(defaultDPUName)
@@ -983,7 +983,7 @@ var _ = Describe("Phase Initializing", func() {
 
 			By("prepare DPUCluster CR that is deleting")
 			const blockDeletionFinalizer = "state.test.dpu.nvidia.com/block-deletion"
-			dpuCluster := dpuClusterObj(defaultDPUClusterName, "static")
+			dpuCluster := staticDPUClusterObj(defaultDPUClusterName)
 			dpuCluster.Finalizers = []string{blockDeletionFinalizer}
 			Expect(k8sClient.Create(ctx, dpuCluster)).To(Succeed())
 
@@ -1064,7 +1064,7 @@ var _ = Describe("Phase Initializing", func() {
 			Expect(k8sClient.Status().Patch(ctx, dpuNode, patch)).To(Succeed())
 
 			By("prepare DPUCluster CR")
-			dpuCluster := dpuClusterObj(defaultDPUClusterName, "static")
+			dpuCluster := staticDPUClusterObj(defaultDPUClusterName)
 			createObject(dpuCluster)
 
 			By("prepare DPU CR")

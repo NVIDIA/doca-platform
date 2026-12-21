@@ -98,6 +98,9 @@ func initFlags(fs *pflag.FlagSet) {
 // +kubebuilder:rbac:groups=authentication.k8s.io,resources=tokenreviews,verbs=create
 // +kubebuilder:rbac:groups=authorization.k8s.io,resources=subjectaccessreviews,verbs=create
 
+// Resolve Kamaji API endpoints through the management client's Service cache.
+// +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch
+
 func main() {
 	initFlags(pflag.CommandLine)
 
@@ -212,6 +215,7 @@ func main() {
 
 	// new remote cache
 	rc, err := dpucluster.SetupRemoteCacheWithManager(ctx, mgr,
+		dpucluster.OptionInClusterEndpoint{Enabled: true},
 		dpucluster.OptionTimeout{Timeout: time.Second * 30},
 		dpucluster.OptionHostClient{Client: mgr.GetClient()},
 		dpucluster.OptionScheme{Scheme: mgr.GetScheme()},

@@ -107,7 +107,7 @@ var _ = Describe("DPUService Controller", func() {
 
 		It("should successfully reconcile the DPUService", func() {
 			clusters := []provisioningv1.DPUCluster{
-				testutils.GetTestDPUCluster(testDPU1NS.Name, "cluster-one"),
+				testutils.GetTestStaticDPUCluster(testDPU1NS.Name, "cluster-one"),
 			}
 			createDPUClusters(clusters)
 
@@ -373,8 +373,8 @@ var _ = Describe("DPUService Controller", func() {
 		It("should successfully reconcile a DPUService for all DPUClusters when dpuClusterSelector is not set", func() {
 			By("Creating multiple DPUClusters")
 			clusters := []provisioningv1.DPUCluster{
-				testutils.GetTestDPUCluster(testDPU1NS.Name, "cluster-one"),
-				testutils.GetTestDPUCluster(testDPU2NS.Name, "cluster-two"),
+				testutils.GetTestStaticDPUCluster(testDPU1NS.Name, "cluster-one"),
+				testutils.GetTestStaticDPUCluster(testDPU2NS.Name, "cluster-two"),
 			}
 			// Add labels to clusters
 			clusters[0].Labels = map[string]string{"dpucluster": "cluster1"}
@@ -475,8 +475,8 @@ var _ = Describe("DPUService Controller", func() {
 		It("should successfully reconcile a DPUService for all matching DPUClusters", func() {
 			By("Creating multiple DPUClusters with different labels")
 			clusters := []provisioningv1.DPUCluster{
-				testutils.GetTestDPUCluster(testDPU1NS.Name, "cluster-one"),
-				testutils.GetTestDPUCluster(testDPU2NS.Name, "cluster-two"),
+				testutils.GetTestStaticDPUCluster(testDPU1NS.Name, "cluster-one"),
+				testutils.GetTestStaticDPUCluster(testDPU2NS.Name, "cluster-two"),
 			}
 			clusters[0].Labels = map[string]string{"dpucluster": "cluster1"}
 			clusters[1].Labels = map[string]string{"dpucluster": "cluster2"}
@@ -575,8 +575,8 @@ var _ = Describe("DPUService Controller", func() {
 		It("should remove applications from non matching DPUClusters", func() {
 			By("Creating multiple DPUClusters with labels")
 			clusters := []provisioningv1.DPUCluster{
-				testutils.GetTestDPUCluster(testDPU1NS.Name, "cluster-one"),
-				testutils.GetTestDPUCluster(testDPU2NS.Name, "cluster-two"),
+				testutils.GetTestStaticDPUCluster(testDPU1NS.Name, "cluster-one"),
+				testutils.GetTestStaticDPUCluster(testDPU2NS.Name, "cluster-two"),
 			}
 			clusters[0].Labels = map[string]string{"dpucluster": "cluster1"}
 			clusters[1].Labels = map[string]string{"dpucluster": "cluster2"}
@@ -727,8 +727,8 @@ var _ = Describe("DPUService Controller", func() {
 		It("should delete orphaned applications when a DPUCluster is deleted", func() {
 			By("Creating two DPUClusters")
 			clusters := []provisioningv1.DPUCluster{
-				testutils.GetTestDPUCluster(testDPU1NS.Name, "cluster-one"),
-				testutils.GetTestDPUCluster(testDPU2NS.Name, "cluster-two"),
+				testutils.GetTestStaticDPUCluster(testDPU1NS.Name, "cluster-one"),
+				testutils.GetTestStaticDPUCluster(testDPU2NS.Name, "cluster-two"),
 			}
 			createDPUClusters(clusters)
 
@@ -781,9 +781,9 @@ var _ = Describe("DPUService Controller", func() {
 		})
 
 		It("should successfully reconcile a DPUService with maximum name length", func() {
-			By("Adding fake kamaji cluster")
+			By("Adding static test cluster")
 			// 63 is the max name length of a DPUCluster
-			dpuCluster := testutils.GetTestDPUCluster(testNS.Name, "a"+utilrand.String(62))
+			dpuCluster := testutils.GetTestStaticDPUCluster(testNS.Name, "a"+utilrand.String(62))
 			createDPUClusters([]provisioningv1.DPUCluster{dpuCluster})
 
 			By("creating the DPUService")
@@ -856,7 +856,7 @@ var _ = Describe("DPUService Controller", func() {
 
 		It("should successfully create the DPUService without serviceID and generate one automatically", func() {
 			clusters := []provisioningv1.DPUCluster{
-				testutils.GetTestDPUCluster(testDPU1NS.Name, "cluster-one"),
+				testutils.GetTestStaticDPUCluster(testDPU1NS.Name, "cluster-one"),
 			}
 			createDPUClusters(clusters)
 
@@ -909,7 +909,7 @@ var _ = Describe("DPUService Controller", func() {
 		// resources inside servicedaemonset
 		It("should successfully request trusted_sf from NAD annotation", func() {
 			clusters := []provisioningv1.DPUCluster{
-				testutils.GetTestDPUCluster(testDPU1NS.Name, "cluster-one"),
+				testutils.GetTestStaticDPUCluster(testDPU1NS.Name, "cluster-one"),
 			}
 			createDPUClusters(clusters)
 
@@ -975,7 +975,7 @@ var _ = Describe("DPUService Controller", func() {
 
 		It("should successfully inject the resources in ServiceDaemonSet based on resourceType from customNAD in DPUServiceInterface", func() {
 			clusters := []provisioningv1.DPUCluster{
-				testutils.GetTestDPUCluster(testDPU1NS.Name, "cluster-one"),
+				testutils.GetTestStaticDPUCluster(testDPU1NS.Name, "cluster-one"),
 			}
 			createDPUClusters(clusters)
 
@@ -1039,7 +1039,7 @@ var _ = Describe("DPUService Controller", func() {
 
 		It("should successfully update the resources in ServiceDaemonSet based on resourceType from customNAD in DPUServiceInterface", func() {
 			clusters := []provisioningv1.DPUCluster{
-				testutils.GetTestDPUCluster(testDPU1NS.Name, "cluster-one"),
+				testutils.GetTestStaticDPUCluster(testDPU1NS.Name, "cluster-one"),
 			}
 			createDPUClusters(clusters)
 
@@ -1125,7 +1125,7 @@ var _ = Describe("DPUService Controller", func() {
 
 		It("should only inject the resources in ServiceDaemonSet for sf/vf resourcetype in customNAD", func() {
 			clusters := []provisioningv1.DPUCluster{
-				testutils.GetTestDPUCluster(testDPU1NS.Name, "cluster-one"),
+				testutils.GetTestStaticDPUCluster(testDPU1NS.Name, "cluster-one"),
 			}
 			createDPUClusters(clusters)
 
@@ -1187,7 +1187,7 @@ var _ = Describe("DPUService Controller", func() {
 
 		It("should merge resources in servicedaemonset", func() {
 			clusters := []provisioningv1.DPUCluster{
-				testutils.GetTestDPUCluster(testDPU1NS.Name, "cluster-one"),
+				testutils.GetTestStaticDPUCluster(testDPU1NS.Name, "cluster-one"),
 			}
 			createDPUClusters(clusters)
 
@@ -1285,7 +1285,7 @@ var _ = Describe("DPUService Controller", func() {
 			})
 
 			clusters := []provisioningv1.DPUCluster{
-				testutils.GetTestDPUCluster(testDPU1NS.Name, "cluster-one"),
+				testutils.GetTestStaticDPUCluster(testDPU1NS.Name, "cluster-one"),
 			}
 			createDPUClusters(clusters)
 
@@ -1332,7 +1332,7 @@ var _ = Describe("DPUService Controller", func() {
 			)
 
 			clusters := []provisioningv1.DPUCluster{
-				testutils.GetTestDPUCluster(testDPU1NS.Name, clusterName),
+				testutils.GetTestStaticDPUCluster(testDPU1NS.Name, clusterName),
 			}
 			createDPUClusters(clusters)
 
@@ -2208,8 +2208,8 @@ var _ = Describe("test DPUService reconciler step-by-step", func() {
 		})
 
 		It("should reconcile image pull secrets created with the correct labels", func() {
-			// Create a fake Kamaji cluster using the envtest cluster
-			dpuCluster := testutils.GetTestDPUCluster(testNS.Name, "cluster-seven")
+			// Create a static test cluster using the envtest cluster
+			dpuCluster := testutils.GetTestStaticDPUCluster(testNS.Name, "cluster-seven")
 			secret, err := testutils.GetFakeKamajiClusterSecretFromEnvtest(dpuCluster, cfg)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(testClient.Create(ctx, secret)).To(Succeed())
@@ -3264,7 +3264,7 @@ var _ = Describe("DPUService summary selector", Serial, func() {
 		service.Name = "summary-test"
 		service.GenerateName = ""
 		for i := 0; i < clusterCount; i++ {
-			cluster := testutils.GetTestDPUCluster(namespace.Name, fmt.Sprintf("tenant-%d", i))
+			cluster := testutils.GetTestStaticDPUCluster(namespace.Name, fmt.Sprintf("tenant-%d", i))
 			cluster.Labels = map[string]string{"tenant": fmt.Sprint(i), "pool": "shared"}
 			Expect(testClient.Create(ctx, &cluster)).To(Succeed())
 			DeferCleanup(testutils.CleanupAndWait, ctx, testClient, &cluster)

@@ -78,6 +78,19 @@ To deploy DPF in zero trust mode:
 3. **Follow Guide**: Use the specific use case documentation for step-by-step deployment
 4. **Verify Deployment**: Validate the installation and perform basic functionality tests
 
+## Tenant API Access
+
+Argo CD and management operations use Kamaji's internal API Service, for example
+`https://tenant.management.svc:6443`. The server certificate must cover that name;
+TLS uses the tenant kubeconfig's CA and client credentials. DPU joins and cluster
+readiness checks keep the external kubeconfig endpoint. Static clusters keep
+their configured endpoint.
+
+Before upgrading an existing Kamaji cluster, check that its API server certificate
+includes `<cluster>.<namespace>.svc`. If missing, reissue it with this SAN while
+keeping its existing names. Management operations do not automatically fall back
+to the external endpoint.
+
 ## Support and Troubleshooting
 
 For assistance with zero trust deployments:

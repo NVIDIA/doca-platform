@@ -318,6 +318,7 @@ func (r *DPFOperatorConfigReconciler) deleteSystemComponentViaInventory(ctx cont
 }
 
 func (r *DPFOperatorConfigReconciler) deleteSystemComponent(ctx context.Context, component inventory.Component, vars inventory.Variables) error {
+	vars.ManagementClient = r.Client
 	objs, err := component.GenerateManifests(ctx, vars)
 	if err != nil {
 		return fmt.Errorf("%s error generating manifest while attempting deletion: %v", component.Name(), err)

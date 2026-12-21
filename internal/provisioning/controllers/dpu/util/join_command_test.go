@@ -17,6 +17,15 @@ limitations under the License.
 package util
 
 import (
+	"context"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,6 +36,7 @@ import (
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -35,7 +45,7 @@ func TestGenerateJoinCommand(t *testing.T) {
 
 	// Setup test resources
 	namespace := "default"
-	dpuCluster := utils.GetTestDPUCluster(namespace, "test-cluster")
+	dpuCluster := utils.GetTestStaticDPUCluster(namespace, "test-cluster")
 	secret, err := utils.GetFakeKamajiClusterSecretFromEnvtest(dpuCluster, cfg)
 	g.Expect(err).NotTo(HaveOccurred())
 
@@ -62,6 +72,7 @@ func TestGenerateJoinCommand(t *testing.T) {
 		cmd, err := generator.GenerateJoinCommand(ctx, &dpuCluster, dpu)
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(cmd).NotTo(BeEmpty())
+		g.Expect(cmd).To(HavePrefix("kubeadm join " + strings.TrimPrefix(cfg.Host, "https://") + " "))
 		// Verbose kubeadm output on join failure is published into status and
 		// logs; keep the generated command at default verbosity.
 		g.Expect(cmd).NotTo(ContainSubstring("--v=5"))
@@ -89,6 +100,87 @@ func TestGenerateJoinCommand(t *testing.T) {
 			},
 		)).To(Succeed())
 		g.Expect(secretList.Items).To(BeEmpty())
+	})
+
+	t.Run("requires the internal Service for Kamaji token creation", func(t *testing.T) {
+		g := NewWithT(t)
+		kamajiCluster := dpuCluster.DeepCopy()
+		kamajiCluster.Spec.Type = string(provisioningv1.KamajiCluster)
+		generator := &KubeadmBootstrapTokenGenerator{Client: testClient}
+		_, err := generator.GenerateJoinCommand(ctx, kamajiCluster, dpu)
+		g.Expect(err).To(MatchError(ContainSubstring("Kamaji API Service")))
+	})
+
+	t.Run("Kamaji token operations use the Service while joins use the external endpoint", func(t *testing.T) {
+		g := NewWithT(t)
+		cluster := utils.GetTestDPUCluster(namespace, "kamaji-endpoints")
+		internalEndpoint := fmt.Sprintf("%s.%s.svc:6443", cluster.Name, cluster.Namespace)
+		externalEndpoint := "192.0.2.10:30367"
+		api, err := url.Parse(cfg.Host)
+		g.Expect(err).NotTo(HaveOccurred())
+		var serviceConnections atomic.Int32
+		// Route the Service name to envtest without changing DNS or disabling TLS.
+		proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodConnect || r.Host != internalEndpoint {
+				http.Error(w, "unexpected endpoint", http.StatusBadGateway)
+				return
+			}
+			upstream, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(r.Context(), "tcp", api.Host)
+			if err != nil {
+				http.Error(w, "envtest connection failed", http.StatusBadGateway)
+				return
+			}
+			defer func() { _ = upstream.Close() }()
+			downstream, buffered, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				return
+			}
+			defer func() { _ = downstream.Close() }()
+			stop := context.AfterFunc(t.Context(), func() {
+				_ = downstream.Close()
+				_ = upstream.Close()
+			})
+			defer stop()
+			if _, err := buffered.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
+				return
+			}
+			if err := buffered.Flush(); err != nil {
+				return
+			}
+			serviceConnections.Add(1)
+			go func() {
+				_, _ = io.Copy(upstream, buffered)
+				_ = upstream.Close()
+			}()
+			_, _ = io.Copy(downstream, upstream)
+		}))
+		t.Cleanup(proxy.Close)
+		secret, err := utils.GetFakeKamajiClusterSecretFromEnvtest(cluster, cfg)
+		g.Expect(err).NotTo(HaveOccurred())
+		config, err := clientcmd.Load(secret.Data["super-admin.conf"])
+		g.Expect(err).NotTo(HaveOccurred())
+		config.Clusters[cluster.Name].Server = "https://" + externalEndpoint
+		config.Clusters[cluster.Name].ProxyURL = proxy.URL
+		config.Clusters[cluster.Name].TLSServerName = api.Hostname()
+		secret.Data["super-admin.conf"], err = clientcmd.Write(*config)
+		g.Expect(err).NotTo(HaveOccurred())
+		service := &corev1.Service{
+			ObjectMeta: metav1.ObjectMeta{Name: cluster.Name, Namespace: cluster.Namespace},
+			Spec:       corev1.ServiceSpec{Ports: []corev1.ServicePort{{Name: "kube-apiserver", Protocol: corev1.ProtocolTCP, Port: 6443}}},
+		}
+		g.Expect(testClient.Create(ctx, secret)).To(Succeed())
+		g.Expect(testClient.Create(ctx, service)).To(Succeed())
+		kamajiDPU := dpu.DeepCopy()
+		kamajiDPU.Name += "-kamaji"
+		t.Cleanup(func() {
+			g.Expect(DeleteNodeJoinBootstrapTokens(ctx, testClient, kamajiDPU.Name, kamajiDPU.Namespace)).To(Succeed())
+			g.Expect(utils.CleanupAndWait(ctx, testClient, secret, service)).To(Succeed())
+		})
+		generator := &KubeadmBootstrapTokenGenerator{Client: testClient}
+		command, err := generator.GenerateJoinCommand(ctx, &cluster, kamajiDPU)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(serviceConnections.Load()).To(BeNumerically(">", 0), "token operations must reach the Service")
+		g.Expect(strings.HasPrefix(command, "kubeadm join "+externalEndpoint+" ")).To(BeTrue(), "DPU join must retain the external endpoint")
 	})
 
 	t.Run("skips non-bootstrap secrets with the same labels", func(t *testing.T) {

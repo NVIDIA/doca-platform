@@ -19,7 +19,10 @@ package util
 import (
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -28,6 +31,8 @@ import (
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	"github.com/nvidia/doca-platform/internal/provisioning/bfbregistry"
 	"github.com/nvidia/doca-platform/internal/utils/tracing"
+	"github.com/nvidia/doca-platform/pkg/dpucluster"
+	testutils "github.com/nvidia/doca-platform/test/utils"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -36,6 +41,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
@@ -1004,3 +1010,58 @@ var _ = Describe("AddLabelsToObject", func() {
 		Entry("label already set", map[string]string{"maintenance": "true"}, ""),
 	)
 })
+
+// TestGetClientsetEndpoint keeps readiness on the external join endpoint.
+func TestGetClientsetEndpoint(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/version" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"major":"1","minor":"33","gitVersion":"v1.33.0"}`))
+	}))
+	t.Cleanup(server.Close)
+	for _, tt := range []struct {
+		name              string
+		service, internal bool
+	}{
+		{name: "readiness without a Service"},
+		{name: "readiness with a Service", service: true},
+		{name: "management cleanup opts into the Service", service: true, internal: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			s := runtime.NewScheme()
+			g.Expect(corev1.AddToScheme(s)).To(Succeed())
+			cluster := testutils.GetTestDPUCluster("management", "tenant")
+			secret, err := testutils.GetFakeKamajiClusterSecretFromEnvtest(cluster, &rest.Config{
+				Host:            server.URL,
+				TLSClientConfig: rest.TLSClientConfig{CAData: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})},
+			})
+			g.Expect(err).NotTo(HaveOccurred())
+			objects := []client.Object{secret}
+			if tt.service {
+				objects = append(objects, &corev1.Service{
+					ObjectMeta: metav1.ObjectMeta{Name: cluster.Name, Namespace: cluster.Namespace},
+					Spec:       corev1.ServiceSpec{Ports: []corev1.ServicePort{{Name: "kube-apiserver", Protocol: corev1.ProtocolTCP, Port: 6443}}},
+				})
+			}
+			c := fake.NewClientBuilder().WithScheme(s).WithObjects(objects...).Build()
+			var opts []dpucluster.ClientOption
+			want := server.URL
+			if tt.internal {
+				opts = append(opts, dpucluster.ClientOptionInClusterEndpoint{Enabled: true})
+				want = "https://tenant.management.svc:6443"
+			}
+			cs, _, err := GetClientset(t.Context(), c, &cluster, opts...)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(cs.CoreV1().RESTClient().Get().URL().Scheme + "://" + cs.CoreV1().RESTClient().Get().URL().Host).To(Equal(want))
+			if !tt.internal {
+				version, err := cs.ServerVersion()
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(version.GitVersion).To(Equal("v1.33.0"))
+			}
+		})
+	}
+}

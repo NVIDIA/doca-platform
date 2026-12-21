@@ -66,7 +66,7 @@ var _ = Describe("DPUServiceChain Controller", func() {
 			DeferCleanup(testutils.CleanupAndWait, ctx, testClient, dpfOperatorConfig)
 
 			By("Faking GetDPUClusters to use the envtest cluster instead of a separate one")
-			dpuCluster = testutils.GetTestDPUCluster("default", "envtest")
+			dpuCluster = testutils.GetTestStaticDPUCluster("default", "envtest")
 			kamajiSecret, err := testutils.GetFakeKamajiClusterSecretFromEnvtest(dpuCluster, cfg)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(testClient.Create(ctx, kamajiSecret)).To(Succeed())
@@ -270,8 +270,8 @@ var _ = Describe("DPUServiceChain Controller", func() {
 			Expect(testClient.Create(ctx, dpfOperatorConfig)).To(Succeed())
 			DeferCleanup(testutils.CleanupAndWait, ctx, testClient, dpfOperatorConfig)
 
-			By("Adding fake kamaji cluster 1 with label dpucluster=cluster1 using testEnv1")
-			dpuCluster1 = testutils.GetTestDPUCluster(testNS.Name, "cluster1")
+			By("Adding static test cluster 1 with label dpucluster=cluster1 using testEnv1")
+			dpuCluster1 = testutils.GetTestStaticDPUCluster(testNS.Name, "cluster1")
 			dpuCluster1.Labels = map[string]string{"dpucluster": "cluster1"}
 			kamajiSecret1, err := testutils.GetFakeKamajiClusterSecretFromEnvtest(dpuCluster1, cfg1)
 			Expect(err).NotTo(HaveOccurred())
@@ -289,8 +289,8 @@ var _ = Describe("DPUServiceChain Controller", func() {
 			dpuCluster1Client, err = dpucluster.NewConfig(testClient, &dpuCluster1).Client(ctx)
 			Expect(err).ToNot(HaveOccurred())
 
-			By("Adding fake kamaji cluster 2 with label dpucluster=cluster2 using testEnv2")
-			dpuCluster2 = testutils.GetTestDPUCluster(testNS.Name, "cluster2")
+			By("Adding static test cluster 2 with label dpucluster=cluster2 using testEnv2")
+			dpuCluster2 = testutils.GetTestStaticDPUCluster(testNS.Name, "cluster2")
 			dpuCluster2.Labels = map[string]string{"dpucluster": "cluster2"}
 			kamajiSecret2, err := testutils.GetFakeKamajiClusterSecretFromEnvtest(dpuCluster2, cfg2)
 			Expect(err).NotTo(HaveOccurred())
@@ -405,8 +405,8 @@ var _ = Describe("DPUServiceChain Controller", func() {
 			Expect(testClient.Create(ctx, testNS)).To(Succeed())
 			DeferCleanup(testClient.Delete, ctx, testNS)
 
-			By("Adding fake kamaji cluster")
-			dpuCluster = testutils.GetTestDPUCluster(testNS.Name, "envtest")
+			By("Adding static test cluster")
+			dpuCluster = testutils.GetTestStaticDPUCluster(testNS.Name, "envtest")
 			var err error
 			kamajiSecret, err = testutils.GetFakeKamajiClusterSecretFromEnvtest(dpuCluster, cfg)
 			Expect(err).NotTo(HaveOccurred())

@@ -201,7 +201,7 @@ var _ = Describe("DPU: PrepareBFB", func() {
 		flavor := dpuFlavorObj(defaultFlavorName)
 		createObject(flavor)
 
-		cluster := dpuClusterObj(defaultClusterName, string(provisioningv1.StaticCluster))
+		cluster := staticDPUClusterObj(defaultClusterName)
 		createObject(cluster)
 
 		dpu := dpuObj(defaultDPUName)
@@ -235,7 +235,7 @@ var _ = Describe("DPU: PrepareBFB", func() {
 		flavor := dpuFlavorObj(defaultFlavorName)
 		createObject(flavor)
 
-		cluster := dpuClusterObj(defaultClusterName, string(provisioningv1.StaticCluster))
+		cluster := staticDPUClusterObj(defaultClusterName)
 		createObject(cluster)
 
 		dpuNode := dpuNodeObj(defaultNodeName)
@@ -297,7 +297,7 @@ var _ = Describe("DPU: PrepareBFB", func() {
 		flavor := dpuFlavorObj(defaultFlavorName)
 		createObject(flavor)
 
-		cluster := dpuClusterObj(defaultClusterName, string(provisioningv1.StaticCluster))
+		cluster := staticDPUClusterObj(defaultClusterName)
 		createObject(cluster)
 
 		dpuNode := dpuNodeObj(defaultNodeName)
@@ -351,7 +351,7 @@ var _ = Describe("DPU: PrepareBFB", func() {
 		flavor := dpuFlavorObj(defaultFlavorName)
 		createObject(flavor)
 
-		cluster := dpuClusterObj(defaultClusterName, string(provisioningv1.StaticCluster))
+		cluster := staticDPUClusterObj(defaultClusterName)
 		createObject(cluster)
 
 		dpuNode := dpuNodeObj(defaultNodeName)
@@ -404,7 +404,7 @@ var _ = Describe("DPU: PrepareBFB", func() {
 		flavor := dpuFlavorObj(defaultFlavorName)
 		createObject(flavor)
 
-		cluster := dpuClusterObj(defaultClusterName, string(provisioningv1.StaticCluster))
+		cluster := staticDPUClusterObj(defaultClusterName)
 		createObject(cluster)
 
 		dpuNode := dpuNodeObj(defaultNodeName)
@@ -466,7 +466,7 @@ var _ = Describe("DPU: PrepareBFB", func() {
 		flavor := dpuFlavorObj(defaultFlavorName)
 		createObject(flavor)
 
-		cluster := dpuClusterObj(defaultClusterName, string(provisioningv1.StaticCluster))
+		cluster := staticDPUClusterObj(defaultClusterName)
 		createObject(cluster)
 
 		dpuNode := dpuNodeObj(defaultNodeName)
@@ -535,7 +535,7 @@ var _ = Describe("DPU: PrepareBFB", func() {
 		flavor := dpuFlavorObj(defaultFlavorName)
 		createObject(flavor)
 
-		cluster := dpuClusterObj(defaultClusterName, string(provisioningv1.StaticCluster))
+		cluster := staticDPUClusterObj(defaultClusterName)
 		createObject(cluster)
 
 		dpuNode := dpuNodeObj(defaultNodeName)
@@ -617,7 +617,7 @@ var _ = Describe("DPU: PrepareBFB", func() {
 		flavor.Namespace = hostutil.DPFNamespace
 		createObject(flavor)
 
-		cluster := dpuClusterObj("cluster-sa-bootstrap", string(provisioningv1.StaticCluster))
+		cluster := staticDPUClusterObj("cluster-sa-bootstrap")
 		createObject(cluster)
 
 		dpuNode := dpuNodeObj("node-sa-bootstrap")
@@ -743,7 +743,7 @@ var _ = Describe("DPU: PrepareBFB", func() {
 		flavor := dpuFlavorObj(defaultFlavorName)
 		createObject(flavor)
 
-		cluster := dpuClusterObj(defaultClusterName, string(provisioningv1.StaticCluster))
+		cluster := staticDPUClusterObj(defaultClusterName)
 		createObject(cluster)
 
 		dpuNode := dpuNodeObj(defaultNodeName)
@@ -831,7 +831,7 @@ var _ = Describe("DPU: PrepareBFB", func() {
 		flavor := dpuFlavorObj(defaultFlavorName)
 		createObject(flavor)
 
-		cluster := dpuClusterObj(defaultClusterName, string(provisioningv1.StaticCluster))
+		cluster := staticDPUClusterObj(defaultClusterName)
 		createObject(cluster)
 
 		dpuNode := dpuNodeObj(defaultNodeName)
@@ -916,7 +916,7 @@ var _ = Describe("DPU: PrepareBFB", func() {
 		flavor := dpuFlavorObj(defaultFlavorName)
 		createObject(flavor)
 
-		cluster := dpuClusterObj(defaultClusterName, string(provisioningv1.StaticCluster))
+		cluster := staticDPUClusterObj(defaultClusterName)
 		createObject(cluster)
 
 		dpuNode := dpuNodeObj(defaultNodeName)
@@ -998,7 +998,7 @@ var _ = Describe("DPU: PrepareBFB", func() {
 			flavor := dpuFlavorObj(defaultFlavorName)
 			createObject(flavor)
 
-			cluster := dpuClusterObj(defaultClusterName, string(provisioningv1.StaticCluster))
+			cluster := staticDPUClusterObj(defaultClusterName)
 			createObject(cluster)
 
 			dpuNode := dpuNodeObj(defaultNodeName)
@@ -1051,7 +1051,7 @@ var _ = Describe("DPU: PrepareBFB", func() {
 			flavor := dpuFlavorObj(defaultFlavorName)
 			createObject(flavor)
 
-			cluster := dpuClusterObj(defaultClusterName, string(provisioningv1.StaticCluster))
+			cluster := staticDPUClusterObj(defaultClusterName)
 			createObject(cluster)
 
 			dpuNode := dpuNodeObj(defaultNodeName)

@@ -68,7 +68,7 @@ func (s *KubeadmBootstrapTokenGenerator) GenerateJoinCommand(ctx context.Context
 		tokenTTL = DefaultNodeJoinTokenTTL
 	}
 	clusterConfig := dpucluster.NewConfig(s, dc)
-	dpuClusterClient, err := clusterConfig.Client(ctx)
+	dpuClusterClient, err := clusterConfig.Client(ctx, dpucluster.ClientOptionInClusterEndpoint{Enabled: true})
 	if err != nil {
 		return "", err
 	}

@@ -17,10 +17,13 @@ limitations under the License.
 package state_test
 
 import (
+	"context"
 	"fmt"
+	"testing"
 
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	"github.com/nvidia/doca-platform/internal/provisioning/controllers/dpu/state"
+	"github.com/nvidia/doca-platform/internal/provisioning/controllers/dpu/state/redfish/cmx"
 	dutil "github.com/nvidia/doca-platform/internal/provisioning/controllers/dpu/util"
 	cutil "github.com/nvidia/doca-platform/internal/provisioning/controllers/util"
 	dpucluster "github.com/nvidia/doca-platform/pkg/dpucluster"
@@ -31,8 +34,11 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/rest"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
 var _ = Describe("DPU: cluster config", func() {
@@ -65,7 +71,7 @@ var _ = Describe("DPU: cluster config", func() {
 			Expect(k8sClient.Status().Patch(ctx, dpuNode, patch)).To(Succeed())
 
 			By("prepare the DPUCluster")
-			dpuCluster := dpuClusterObj(defaultDPUClusterName, "kamaji")
+			dpuCluster := staticDPUClusterObj(defaultDPUClusterName)
 			kamajiSecret, err := testutils.GetFakeKamajiClusterSecretFromEnvtest(*dpuCluster, cfg)
 			Expect(err).ToNot(HaveOccurred())
 			createObject(kamajiSecret)
@@ -216,7 +222,7 @@ var _ = Describe("DPU: cluster config", func() {
 	Context("unsuccessful cases", func() {
 		It("reports that the DPUCluster Kubernetes Node is missing", func() {
 			By("preparing a DPUCluster without a Node for the DPU")
-			dpuCluster := dpuClusterObj(defaultDPUClusterName, "kamaji")
+			dpuCluster := staticDPUClusterObj(defaultDPUClusterName)
 			kamajiSecret, err := testutils.GetFakeKamajiClusterSecretFromEnvtest(*dpuCluster, cfg)
 			Expect(err).ToNot(HaveOccurred())
 			createObject(kamajiSecret)
@@ -249,3 +255,36 @@ var _ = Describe("DPU: cluster config", func() {
 		})
 	})
 })
+
+// TestClusterConfigUsesKamajiService checks standard and CMX endpoint selection.
+func TestClusterConfigUsesKamajiService(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		configure func(context.Context, *provisioningv1.DPU, *dutil.ControllerContext) (provisioningv1.DPUStatus, error)
+	}{
+		{name: "standard", configure: state.ClusterConfig},
+		{name: "CMX", configure: cmx.ClusterConfig},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			scheme := runtime.NewScheme()
+			g.Expect(corev1.AddToScheme(scheme)).To(Succeed())
+			g.Expect(provisioningv1.AddToScheme(scheme)).To(Succeed())
+			cluster := testutils.GetTestDPUCluster("test", "tenant")
+			secret, err := testutils.GetFakeKamajiClusterSecretFromEnvtest(cluster, &rest.Config{Host: "https://127.0.0.1:1"})
+			g.Expect(err).NotTo(HaveOccurred())
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&cluster, secret).Build()
+			dpu := &provisioningv1.DPU{
+				ObjectMeta: metav1.ObjectMeta{Name: "dpu", Namespace: cluster.Namespace},
+				Spec: provisioningv1.DPUSpec{Cluster: provisioningv1.K8sCluster{
+					Name: cluster.Name, Namespace: cluster.Namespace,
+				}},
+				Status: provisioningv1.DPUStatus{
+					Phase: provisioningv1.DPUClusterConfig, DPUInstallInterface: ptr.To(string(provisioningv1.InstallViaGNOI)),
+				},
+			}
+			_, err = tt.configure(t.Context(), dpu, &dutil.ControllerContext{Client: c})
+			g.Expect(err).To(MatchError(ContainSubstring("Kamaji API Service")))
+		})
+	}
+}

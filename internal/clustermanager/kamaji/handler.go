@@ -227,7 +227,7 @@ type dpuClusterTenantClientProvider struct {
 
 // Client returns a tenant cluster client for the DPUCluster.
 func (p *dpuClusterTenantClientProvider) Client(ctx context.Context, dc *provisioningv1.DPUCluster) (client.Client, error) {
-	return dpucluster.NewConfig(p.hostClient, dc).Client(ctx, dpucluster.ClientOptionScheme{Scheme: p.scheme})
+	return dpucluster.NewConfig(p.hostClient, dc).Client(ctx, dpucluster.ClientOptionInClusterEndpoint{Enabled: true}, dpucluster.ClientOptionScheme{Scheme: p.scheme})
 }
 
 func (cm *clusterHandler) ReconcileCluster(ctx context.Context, dc *provisioningv1.DPUCluster) (string, []metav1.Condition, error) {

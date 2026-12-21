@@ -29,6 +29,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 // DefaultFlannelPodCIDR is the range DPU cluster Pods get their addresses from. Flannel allocates
@@ -215,6 +216,8 @@ type Variables struct {
 	// CATrustBundleConfigMapName is the effective name of the CA trust bundle ConfigMap, resolved
 	// from spec.security.certManagement. Components that validate peers are pointed at it.
 	CATrustBundleConfigMapName string
+	// ManagementClient reads registrations retained during tenant teardown.
+	ManagementClient client.Reader
 }
 
 type DPFProvisioningVariables struct {

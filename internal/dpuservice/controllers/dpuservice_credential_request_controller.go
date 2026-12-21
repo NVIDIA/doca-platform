@@ -153,7 +153,7 @@ func (r *DPUServiceCredentialRequestReconciler) reconcile(ctx context.Context, o
 		if !dpuCluster.DeletionTimestamp.IsZero() {
 			c, _, err := r.getClusterClient(ctx, dpuCluster)
 			if err != nil {
-				log.Info("Could not get cluster client while target DPUCluster is deleting, skipping ServiceAccount cleanup", "error", err)
+				return ctrl.Result{}, fmt.Errorf("get client for deleting DPUCluster %s/%s: %w", dpuCluster.Namespace, dpuCluster.Name, err)
 			}
 			return r.reconcileTargetClusterUnavailable(ctx, obj, c)
 		}
@@ -372,18 +372,9 @@ func (r *DPUServiceCredentialRequestReconciler) getDPUCluster(ctx context.Contex
 	return dpc, nil
 }
 
-func (r *DPUServiceCredentialRequestReconciler) getCluster(ctx context.Context, cluster *dpuservicev1.NamespacedName) (client.Client, *dpucluster.Config, error) {
-	dpc, err := r.getDPUCluster(ctx, cluster)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	return r.getClusterClient(ctx, dpc)
-}
-
 func (r *DPUServiceCredentialRequestReconciler) getClusterClient(ctx context.Context, dpc *provisioningv1.DPUCluster) (client.Client, *dpucluster.Config, error) {
 	dpuClusterConfig := dpucluster.NewConfig(r.Client, dpc)
-	clusterClient, err := dpuClusterConfig.Client(ctx)
+	clusterClient, err := dpuClusterConfig.Client(ctx, dpucluster.ClientOptionInClusterEndpoint{Enabled: true})
 	if err != nil {
 		return nil, nil, fmt.Errorf("error while getting client for cluster %v: %w", dpuClusterConfig.Cluster.Name, err)
 	}
@@ -554,14 +545,19 @@ func (r *DPUServiceCredentialRequestReconciler) reconcileDelete(ctx context.Cont
 	targetClient := r.Client
 	if obj.Status.TargetCluster != nil {
 		ns, name := obj.Status.GetTargetCluster()
-		c, _, err := r.getCluster(ctx, &dpuservicev1.NamespacedName{Namespace: ptr.To(ns), Name: name})
+		dpc, err := r.getDPUCluster(ctx, &dpuservicev1.NamespacedName{Namespace: ptr.To(ns), Name: name})
 		if err != nil {
 			if !apierrors.IsNotFound(err) {
-				return ctrl.Result{}, fmt.Errorf("get client for cluster %v: %w", *obj.Status.TargetCluster, err)
+				return ctrl.Result{}, fmt.Errorf("get DPUCluster %v: %w", *obj.Status.TargetCluster, err)
 			}
 			log.Info("DPUCluster does not exist: Skipping ServiceAccount cleanup", "namespace", ns, "name", name)
+			targetClient = nil
+		} else {
+			targetClient, _, err = r.getClusterClient(ctx, dpc)
+			if err != nil {
+				return ctrl.Result{}, fmt.Errorf("get client for cluster %v: %w", *obj.Status.TargetCluster, err)
+			}
 		}
-		targetClient = c
 	}
 
 	// delete the ServiceAccount if target client is available

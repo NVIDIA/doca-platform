@@ -549,7 +549,7 @@ var _ = Describe("DPU", func() {
 			// DPU, and moves the DPU into the given phase with agent contact.
 			setupRenewalDPU := func(dpuName string, phase provisioningv1.DPUPhase, withKamajiSecret bool) (*provisioningv1.DPU, *corev1.Secret) {
 				clusterName := "renewal-cluster-" + utilrand.String(5)
-				cluster := testutils.GetTestDPUCluster(testNS.Name, clusterName)
+				cluster := testutils.GetTestStaticDPUCluster(testNS.Name, clusterName)
 				Expect(k8sClient.Create(ctx, &cluster)).To(Succeed())
 				var kamajiSecret *corev1.Secret
 				var err error

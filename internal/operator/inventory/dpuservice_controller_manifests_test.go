@@ -200,13 +200,16 @@ func TestGenerateArgoCDClusterSecrets(t *testing.T) {
 	const argoCDNamespace = "argocd"
 
 	tests := []struct {
-		name           string
-		clusterNames   []string
-		missingSecret  string // cluster name for which no kamaji secret is created
-		corruptSecret  string // cluster name whose kubeconfig is replaced with invalid data
-		wantErr        bool
-		wantCount      int
-		wantArgoLabels bool
+		name            string
+		clusterNames    []string
+		missingSecret   string // cluster name for which no kamaji secret is created
+		corruptSecret   string // cluster name whose kubeconfig is replaced with invalid data
+		deletingCluster string
+		missingService  string
+		retainSecret    bool
+		wantErr         bool
+		wantCount       int
+		wantArgoLabels  bool
 	}{
 		{
 			name:           "all clusters have valid secrets",
@@ -221,6 +224,22 @@ func TestGenerateArgoCDClusterSecrets(t *testing.T) {
 			missingSecret: "cluster-six",
 			wantErr:       false,
 			wantCount:     2,
+		},
+		{
+			name:         "deleting cluster without a Service does not block healthy clusters",
+			clusterNames: []string{"healthy", "retiring"}, deletingCluster: "retiring", missingService: "retiring", wantCount: 1,
+		},
+		{
+			name:         "deleting cluster retains its registration without a Service",
+			clusterNames: []string{"healthy", "retiring"}, deletingCluster: "retiring", missingService: "retiring", retainSecret: true, wantCount: 2,
+		},
+		{
+			name:         "deleting cluster retains its registration without a kubeconfig",
+			clusterNames: []string{"healthy", "retiring"}, deletingCluster: "retiring", missingSecret: "retiring", retainSecret: true, wantCount: 2,
+		},
+		{
+			name:         "an active cluster still reports its missing Service",
+			clusterNames: []string{"healthy", "active"}, missingService: "active", wantCount: 1, wantErr: true,
 		},
 		{
 			name:          "one cluster has a malformed kubeconfig",
@@ -245,10 +264,26 @@ func TestGenerateArgoCDClusterSecrets(t *testing.T) {
 						Type:       "kamaji",
 						Kubeconfig: fmt.Sprintf("%s-admin-kubeconfig", name),
 					}})
+				if name == tt.deletingCluster {
+					now := metav1.Now()
+					clusters[len(clusters)-1].DeletionTimestamp = &now
+				}
 			}
 
+			var retained *corev1.Secret
 			secrets := make([]client.Object, 0, len(clusters))
 			for _, cluster := range clusters {
+				if cluster.Name == tt.deletingCluster && tt.retainSecret {
+					retained = &corev1.Secret{
+						TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
+						ObjectMeta: metav1.ObjectMeta{Name: cluster.Namespace + "-" + cluster.Name, Namespace: argoCDNamespace},
+						Data: map[string][]byte{
+							"name": []byte(cluster.Name), "config": []byte("retained-config"),
+							"server": []byte(fmt.Sprintf("https://%s.%s.svc:6443", cluster.Name, ns)),
+						},
+					}
+					secrets = append(secrets, retained)
+				}
 				if cluster.Name == tt.missingSecret {
 					continue
 				}
@@ -258,6 +293,12 @@ func TestGenerateArgoCDClusterSecrets(t *testing.T) {
 					s.Data["super-admin.conf"] = []byte("just-a-field")
 				}
 				secrets = append(secrets, s)
+				if cluster.Name != tt.missingService {
+					secrets = append(secrets, &corev1.Service{
+						ObjectMeta: metav1.ObjectMeta{Name: cluster.Name, Namespace: cluster.Namespace},
+						Spec:       corev1.ServiceSpec{Ports: []corev1.ServicePort{{Name: "kube-apiserver", Protocol: corev1.ProtocolTCP, Port: 6443, NodePort: 30367}}},
+					})
+				}
 			}
 
 			fakeClient := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(secrets...).Build()
@@ -267,19 +308,26 @@ func TestGenerateArgoCDClusterSecrets(t *testing.T) {
 			}
 
 			d := &dpuServiceControllerObjects{}
-			objs, err := d.generateArgoCDClusterSecrets(ctx, argoCDNamespace, nil, configs)
+			objs, err := d.generateArgoCDClusterSecrets(ctx, argoCDNamespace, nil, configs, fakeClient)
 			if tt.wantErr {
 				g.Expect(err).To(HaveOccurred())
 			} else {
 				g.Expect(err).ToNot(HaveOccurred())
 			}
 			g.Expect(objs).To(HaveLen(tt.wantCount))
+			if retained != nil {
+				g.Expect(InventoryStringFromObjects(objs...)).To(ContainSubstring(InventoryStringFromObjects(retained)))
+			}
 			for _, obj := range objs {
 				s, ok := obj.(*corev1.Secret)
 				g.Expect(ok).To(BeTrue())
 				g.Expect(s.Data).To(HaveKey("config"))
+				if retained != nil && s.Name == retained.Name {
+					g.Expect(s.Data).To(Equal(retained.Data))
+				}
 				g.Expect(s.Data).To(HaveKey("name"))
 				g.Expect(s.Data).To(HaveKey("server"))
+				g.Expect(string(s.Data["server"])).To(Equal(fmt.Sprintf("https://%s.%s.svc:6443", s.Data["name"], ns)))
 				if tt.wantArgoLabels {
 					g.Expect(s.Labels).To(HaveKey(argocd.ArgoCDSecretLabelKey))
 				}

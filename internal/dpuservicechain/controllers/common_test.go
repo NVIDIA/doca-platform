@@ -17,20 +17,25 @@ limitations under the License.
 package controllers
 
 import (
+	"context"
 	"errors"
 	"testing"
 
 	dpuservicev1 "github.com/nvidia/doca-platform/api/dpuservice/v1alpha1"
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	"github.com/nvidia/doca-platform/pkg/conditions"
+	"github.com/nvidia/doca-platform/pkg/dpucluster"
 
+	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	kerrors "k8s.io/apimachinery/pkg/util/errors"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
 func TestRepresentorsPresentObserverSetCondition(t *testing.T) {
@@ -114,3 +119,62 @@ func TestRepresentorsPresentObserverSetCondition(t *testing.T) {
 		})
 	}
 }
+
+var _ = Describe("Kamaji controller API endpoints", func() {
+	It("requires the internal Service and retains deletion finalizers when it is missing", func() {
+		scheme := runtime.NewScheme()
+		Expect(corev1.AddToScheme(scheme)).To(Succeed())
+		Expect(provisioningv1.AddToScheme(scheme)).To(Succeed())
+		cluster := &provisioningv1.DPUCluster{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "tenant",
+				Namespace: "management",
+			},
+			Spec: provisioningv1.DPUClusterSpec{
+				Type:       string(provisioningv1.KamajiCluster),
+				Kubeconfig: "admin",
+			},
+		}
+		// The VIP is deliberately unreachable. A Kamaji client must first
+		// resolve its management Service rather than attempting that VIP.
+		secret := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "admin",
+				Namespace: "management",
+			},
+			Data: map[string][]byte{
+				"super-admin.conf": []byte(`apiVersion: v1
+kind: Config
+current-context: admin
+contexts:
+- name: admin
+  context: {cluster: tenant, user: admin}
+clusters:
+- name: tenant
+  cluster: {server: "https://127.0.0.1:1"}
+users:
+- name: admin
+  user: {token: test-token}
+`),
+			},
+		}
+		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(secret, cluster).Build()
+		config := dpucluster.NewConfig(c, cluster)
+		r := &DPUServiceInterfaceReconciler{Client: c}
+		parent := &dpuservicev1.DPUServiceInterface{ObjectMeta: metav1.ObjectMeta{
+			Name:       "test",
+			Namespace:  "default",
+			Finalizers: []string{dpuservicev1.DPUServiceInterfaceFinalizer},
+		}}
+		ctx := context.Background()
+		err := applyObjectsInDPUCluster(ctx, r, config, parent)
+		Expect(err).To(MatchError(ContainSubstring("Kamaji API Service")))
+		_, err = getUnreadyObjectsInDPUCluster(ctx, r, config, parent)
+		Expect(err).To(MatchError(ContainSubstring("Kamaji API Service")))
+		_, err = deleteObjectsInDPUCluster(ctx, config, r, parent)
+		Expect(err).To(MatchError(ContainSubstring("Kamaji API Service")))
+		_, err = r.reconcileDelete(ctx, parent)
+		Expect(err).To(MatchError(ContainSubstring("Kamaji API Service")))
+		Expect(parent.Finalizers).To(ContainElement(dpuservicev1.DPUServiceInterfaceFinalizer))
+	})
+})

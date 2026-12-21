@@ -46,10 +46,12 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
 
 func TestDPFOperatorConfigSettings(t *testing.T) {
@@ -802,6 +804,15 @@ func TestDPFOperatorConfigReconciler_ReconcileWithTwoDPUClusters(t *testing.T) {
 	dpuCluster2.Status.Phase = provisioningv1.PhaseReady
 	g.Expect(testClient.Status().Update(ctx, &dpuCluster2)).To(Succeed())
 
+	for _, cluster := range []provisioningv1.DPUCluster{dpuCluster1, dpuCluster2} {
+		g.Expect(testClient.Create(ctx, &corev1.Service{
+			ObjectMeta: metav1.ObjectMeta{Name: cluster.Name, Namespace: cluster.Namespace},
+			Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{
+				Name: "kube-apiserver", Protocol: corev1.ProtocolTCP, Port: 6443,
+			}}},
+		})).To(Succeed())
+	}
+
 	config := &operatorv1.DPFOperatorConfig{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "config",
@@ -911,8 +922,46 @@ func TestDPFOperatorConfigReconciler_ReconcileWithTwoDPUClusters(t *testing.T) {
 				g.Expect(s.Data).To(HaveKey("name"))
 				g.Expect(s.Data).To(HaveKey("server"))
 				g.Expect(s.Data).To(HaveKey("config"))
+				g.Expect(string(s.Data["server"])).To(Equal(fmt.Sprintf("https://%s.%s.svc:6443", s.Data["name"], testNS.Name)))
 			}
 		}).WithTimeout(30 * time.Second).Should(Succeed())
+	})
+
+	t.Run("updates healthy clusters while retaining a deleting tenant registration", func(t *testing.T) {
+		g := NewWithT(t)
+		key := client.ObjectKey{Namespace: testNS.Name, Name: dpuCluster1.Namespace + "-" + dpuCluster1.Name}
+		registration := &corev1.Secret{}
+		g.Expect(testClient.Get(ctx, key, registration)).To(Succeed())
+		credentials := digest.FromObjects(registration.Data)
+		g.Expect(testClient.Get(ctx, client.ObjectKeyFromObject(&dpuCluster1), &dpuCluster1)).To(Succeed())
+		controllerutil.AddFinalizer(&dpuCluster1, "test.nvidia.com/hold")
+		g.Expect(testClient.Update(ctx, &dpuCluster1)).To(Succeed())
+		t.Cleanup(func() {
+			g.Expect(testClient.Get(ctx, client.ObjectKeyFromObject(&dpuCluster1), &dpuCluster1)).To(Succeed())
+			controllerutil.RemoveFinalizer(&dpuCluster1, "test.nvidia.com/hold")
+			g.Expect(testClient.Update(ctx, &dpuCluster1)).To(Succeed())
+		})
+		g.Expect(testClient.Delete(ctx, &dpuCluster1)).To(Succeed())
+		g.Expect(testClient.Delete(ctx, &corev1.Service{ObjectMeta: metav1.ObjectMeta{
+			Name: dpuCluster1.Name, Namespace: dpuCluster1.Namespace,
+		}})).To(Succeed())
+		g.Expect(testClient.Delete(ctx, kamajiSecret1)).To(Succeed())
+		pullSecret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "updated-pull-secret", Namespace: testNS.Name}}
+		g.Expect(testClient.Create(ctx, pullSecret)).To(Succeed())
+		g.Eventually(func(g Gomega) {
+			g.Expect(testClient.Get(ctx, client.ObjectKeyFromObject(config), config)).To(Succeed())
+			config.Spec.ImagePullSecrets = []string{pullSecret.Name}
+			g.Expect(testClient.Update(ctx, config)).To(Succeed())
+		}).WithTimeout(10 * time.Second).Should(Succeed())
+		g.Eventually(func(g Gomega) {
+			g.Expect(testClient.Get(ctx, client.ObjectKeyFromObject(config), config)).To(Succeed())
+			g.Expect(conditions.IsTrue(config, operatorv1.SystemComponentsReconciledCondition)).To(BeTrue())
+			deployment := &appsv1.Deployment{}
+			g.Expect(testClient.Get(ctx, client.ObjectKey{Namespace: testNS.Name, Name: "dpuservice-controller-manager"}, deployment)).To(Succeed())
+			g.Expect(deployment.Spec.Template.Spec.ImagePullSecrets).To(Equal([]corev1.LocalObjectReference{{Name: pullSecret.Name}}))
+		}).WithTimeout(30 * time.Second).Should(Succeed())
+		g.Expect(testClient.Get(ctx, key, registration)).To(Succeed())
+		g.Expect(digest.FromObjects(registration.Data)).To(Equal(credentials), "retiring tenant credentials must remain unchanged")
 	})
 
 	t.Run("Delete Operator config", func(t *testing.T) {
@@ -1726,7 +1775,7 @@ func TestValidateKubernetesVersionSkew(t *testing.T) {
 		dpuOld, nodeOld := createDPU("dpu-static-old", staticCluster, ptr.To("v1.26.0"))
 
 		dpuClusters := []*dpucluster.Config{
-			dpucluster.NewConfig(testClient, staticCluster),
+			dpucluster.NewConfig(testClient, staticCluster, dpucluster.ClientOptionConfigHost{Host: cfg.Host}),
 		}
 
 		r := newReconciler()
@@ -1760,7 +1809,7 @@ func TestValidateKubernetesVersionSkew(t *testing.T) {
 		secret := ensureClusterSecret(kamajiCluster)
 
 		dpuClusters := []*dpucluster.Config{
-			dpucluster.NewConfig(testClient, kamajiCluster),
+			dpucluster.NewConfig(testClient, kamajiCluster, dpucluster.ClientOptionConfigHost{Host: cfg.Host}),
 		}
 
 		r := newReconciler()
@@ -1798,7 +1847,7 @@ func TestValidateKubernetesVersionSkew(t *testing.T) {
 		dpu4, node4 := createDPU("dpu-compatible-4", kamajiCluster, &vMinusThree)
 
 		dpuClusters := []*dpucluster.Config{
-			dpucluster.NewConfig(testClient, kamajiCluster),
+			dpucluster.NewConfig(testClient, kamajiCluster, dpucluster.ClientOptionConfigHost{Host: cfg.Host}),
 		}
 
 		r := newReconciler()
@@ -1853,7 +1902,7 @@ func TestValidateKubernetesVersionSkew(t *testing.T) {
 		dpu, node := createDPU("dpu-major-mismatch", kamajiCluster, ptr.To("v2.0.0"))
 
 		dpuClusters := []*dpucluster.Config{
-			dpucluster.NewConfig(testClient, kamajiCluster),
+			dpucluster.NewConfig(testClient, kamajiCluster, dpucluster.ClientOptionConfigHost{Host: cfg.Host}),
 		}
 
 		r := newReconciler()
@@ -1911,7 +1960,7 @@ func TestValidateKubernetesVersionSkew(t *testing.T) {
 		g.Expect(patcher.Patch(ctx, dpu)).To(Succeed())
 
 		dpuClusters := []*dpucluster.Config{
-			dpucluster.NewConfig(testClient, kamajiCluster),
+			dpucluster.NewConfig(testClient, kamajiCluster, dpucluster.ClientOptionConfigHost{Host: cfg.Host}),
 		}
 		r := newReconciler()
 		err := r.validateKubernetesVersionSkew(ctx, &operatorv1.DPFOperatorConfig{}, dpuClusters)
@@ -1939,7 +1988,7 @@ func TestValidateKubernetesVersionSkew(t *testing.T) {
 		dpu, _ := createDPU("dpu-missing-node", kamajiCluster, nil)
 
 		dpuClusters := []*dpucluster.Config{
-			dpucluster.NewConfig(testClient, kamajiCluster),
+			dpucluster.NewConfig(testClient, kamajiCluster, dpucluster.ClientOptionConfigHost{Host: cfg.Host}),
 		}
 
 		r := newReconciler()
@@ -1970,7 +2019,7 @@ func TestValidateKubernetesVersionSkew(t *testing.T) {
 			g.Expect(testClient.Delete(ctx, kamajiCluster)).To(Succeed())
 		})
 		dpuClusters := []*dpucluster.Config{
-			dpucluster.NewConfig(testClient, kamajiCluster),
+			dpucluster.NewConfig(testClient, kamajiCluster, dpucluster.ClientOptionConfigHost{Host: cfg.Host}),
 		}
 
 		tests := []struct {
@@ -2071,7 +2120,7 @@ func TestValidateKubernetesVersionSkew(t *testing.T) {
 		dpu, node := createDPU("dpu-node-version", &kamajiCluster, ptr.To(util.KubernetesVersion))
 
 		dpuClusters := []*dpucluster.Config{
-			dpucluster.NewConfig(testClient, &kamajiCluster),
+			dpucluster.NewConfig(testClient, &kamajiCluster, dpucluster.ClientOptionConfigHost{Host: cfg.Host}),
 		}
 
 		r := newReconciler()
@@ -2101,7 +2150,7 @@ func TestValidateKubernetesVersionSkew(t *testing.T) {
 		dpu, node := createDPU("dpu-invalid-version", kamajiCluster, ptr.To("invalid-version"))
 
 		dpuClusters := []*dpucluster.Config{
-			dpucluster.NewConfig(testClient, kamajiCluster),
+			dpucluster.NewConfig(testClient, kamajiCluster, dpucluster.ClientOptionConfigHost{Host: cfg.Host}),
 		}
 
 		r := newReconciler()
@@ -2133,7 +2182,7 @@ func TestValidateKubernetesVersionSkew(t *testing.T) {
 		dpu2, node2 := createDPU("dpu-multi-error-2", kamajiCluster, ptr.To("v1.38.0"))
 
 		dpuClusters := []*dpucluster.Config{
-			dpucluster.NewConfig(testClient, kamajiCluster),
+			dpucluster.NewConfig(testClient, kamajiCluster, dpucluster.ClientOptionConfigHost{Host: cfg.Host}),
 		}
 
 		r := newReconciler()
@@ -2528,4 +2577,44 @@ func TestResolveOpenTelemetryCollectorCACerts(t *testing.T) {
 		g.Expect(r.resolveOpenTelemetryCollectorCACerts(ctx, config, &vars)).To(Succeed())
 		g.Expect(vars.Tracing.CACert).To(Equal(caCertPEM))
 	})
+}
+
+// TestVersionSkewEndpointLookup checks that skipped DPUs do not require an API Service.
+func TestVersionSkewEndpointLookup(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		status  *provisioningv1.DPUStatus
+		wantErr bool
+	}{
+		{name: "no DPUs"},
+		{name: "DPU in Error", status: &provisioningv1.DPUStatus{Phase: provisioningv1.DPUError}},
+		{name: "DPU held in Pending", status: &provisioningv1.DPUStatus{
+			Phase:      provisioningv1.DPUPending,
+			Conditions: []metav1.Condition{{Type: provisioningv1.DPUCondPending.String(), Status: metav1.ConditionFalse, Reason: util.ReasonDPFOperatorUpgradeInProgress}},
+		}},
+		{name: "eligible DPU", status: &provisioningv1.DPUStatus{Phase: provisioningv1.DPUReady}, wantErr: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			cluster := testutils.GetTestDPUCluster("test", "cluster")
+			secret, err := testutils.GetFakeKamajiClusterSecretFromEnvtest(cluster, &rest.Config{Host: "https://127.0.0.1:1"})
+			g.Expect(err).NotTo(HaveOccurred())
+			objects := []client.Object{&cluster, secret}
+			if tt.status != nil {
+				objects = append(objects, &provisioningv1.DPU{
+					ObjectMeta: metav1.ObjectMeta{Name: "dpu", Namespace: cluster.Namespace},
+					Spec:       provisioningv1.DPUSpec{Cluster: provisioningv1.K8sCluster{Name: cluster.Name, Namespace: cluster.Namespace}},
+					Status:     *tt.status,
+				})
+			}
+			c := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(objects...).Build()
+			r := &DPFOperatorConfigReconciler{Client: c}
+			err = r.validateKubernetesVersionSkew(t.Context(), &operatorv1.DPFOperatorConfig{}, []*dpucluster.Config{dpucluster.NewConfig(c, &cluster)})
+			if tt.wantErr {
+				g.Expect(err).To(MatchError(ContainSubstring("Kamaji API Service")))
+				return
+			}
+			g.Expect(err).NotTo(HaveOccurred())
+		})
+	}
 }

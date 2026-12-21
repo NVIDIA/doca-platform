@@ -821,11 +821,12 @@ func NeedUpdateLabels(label1 map[string]string, label2 map[string]string) bool {
 	return false
 }
 
-func GetClientset(ctx context.Context, client crclient.Client, dc *provisioningv1.DPUCluster) (*kubernetes.Clientset, []byte, error) {
+// GetClientset uses the kubeconfig endpoint unless the caller opts into a Service.
+func GetClientset(ctx context.Context, client crclient.Client, dc *provisioningv1.DPUCluster, opts ...dpucluster.ClientOption) (*kubernetes.Clientset, []byte, error) {
 	scrtCtx, scrtCancel := context.WithTimeout(ctx, 10*time.Second)
 	defer scrtCancel()
 
-	clientSet, kubeConfig, err := dpucluster.NewConfig(client, dc).Clientset(scrtCtx)
+	clientSet, kubeConfig, err := dpucluster.NewConfig(client, dc).Clientset(scrtCtx, opts...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1058,7 +1059,7 @@ func GetNodeFromDPUCluster(ctx context.Context, client crclient.Client, dpu *pro
 	if err != nil {
 		return nil, err
 	}
-	newClient, err := dpucluster.NewConfig(client, dpuCluster).Client(ctx)
+	newClient, err := dpucluster.NewConfig(client, dpuCluster).Client(ctx, dpucluster.ClientOptionInClusterEndpoint{Enabled: true})
 	if err != nil {
 		return nil, err
 	}

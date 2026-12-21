@@ -20,6 +20,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"net/url"
+	"testing"
 	"time"
 
 	dpuservicev1 "github.com/nvidia/doca-platform/api/dpuservice/v1alpha1"
@@ -33,11 +34,14 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	utilrand "k8s.io/apimachinery/pkg/util/rand"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
 var testKubeconfig = `apiVersion: v1
@@ -82,9 +86,9 @@ var _ = Describe("DPUServiceCredentialRequest Controller", func() {
 			Expect(testClient.Create(ctx, testDPU3NS)).To(Succeed())
 
 			clusters := []provisioningv1.DPUCluster{
-				testutils.GetTestDPUCluster(testNS.Name, testDPU1NS.Name),
-				testutils.GetTestDPUCluster(testNS.Name, testDPU2NS.Name),
-				testutils.GetTestDPUCluster(testNS.Name, testDPU3NS.Name),
+				testutils.GetTestStaticDPUCluster(testNS.Name, testDPU1NS.Name),
+				testutils.GetTestStaticDPUCluster(testNS.Name, testDPU2NS.Name),
+				testutils.GetTestStaticDPUCluster(testNS.Name, testDPU3NS.Name),
 			}
 			for i := range clusters {
 				kamajiSecret, err := testutils.GetFakeKamajiClusterSecretFromEnvtest(clusters[i], cfg)
@@ -417,7 +421,7 @@ var _ = Describe("DPUServiceCredentialRequest DPUCluster lifecycle", func() {
 			Expect(testClient.Create(ctx, testNS)).To(Succeed())
 			Expect(testClient.Create(ctx, clusterNS)).To(Succeed())
 
-			dpuCluster = testutils.GetTestDPUCluster(testNS.Name, clusterNS.Name)
+			dpuCluster = testutils.GetTestStaticDPUCluster(testNS.Name, clusterNS.Name)
 			kamajiSecret, err := testutils.GetFakeKamajiClusterSecretFromEnvtest(dpuCluster, cfg)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(testClient.Create(ctx, kamajiSecret)).To(Succeed())
@@ -466,7 +470,7 @@ var _ = Describe("DPUServiceCredentialRequest DPUCluster lifecycle", func() {
 			}).WithTimeout(30 * time.Second).Should(Succeed())
 
 			By("Recreating the DPUCluster")
-			recreatedCluster := testutils.GetTestDPUCluster(testNS.Name, clusterNS.Name)
+			recreatedCluster := testutils.GetTestStaticDPUCluster(testNS.Name, clusterNS.Name)
 			Expect(testClient.Create(ctx, &recreatedCluster)).To(Succeed())
 			cleanupObjs = append(cleanupObjs, &recreatedCluster)
 
@@ -570,5 +574,83 @@ func getMinimalDPUServiceCredentialRequest(name, testNamespace, secretType strin
 			Namespace: testNamespace,
 		},
 		Spec: spec,
+	}
+}
+
+// TestCredentialDeletionEndpointFailures preserves credentials until tenant cleanup is possible.
+func TestCredentialDeletionEndpointFailures(t *testing.T) {
+	for _, tt := range []struct {
+		name           string
+		cluster        bool
+		kubeconfig     bool
+		deletingTarget bool
+		wantErr        string
+	}{
+		{name: "missing API Service", cluster: true, kubeconfig: true, wantErr: "Kamaji API Service"},
+		{name: "missing kubeconfig", cluster: true, wantErr: "cluster-kubeconfig"},
+		{name: "missing DPUCluster"},
+		{name: "deleting target without API Service", cluster: true, kubeconfig: true, deletingTarget: true, wantErr: "Kamaji API Service"},
+		{name: "deleting target without kubeconfig", cluster: true, deletingTarget: true, wantErr: "cluster-kubeconfig"},
+		{name: "absent target", deletingTarget: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			scheme := runtime.NewScheme()
+			g.Expect(corev1.AddToScheme(scheme)).To(Succeed())
+			g.Expect(provisioningv1.AddToScheme(scheme)).To(Succeed())
+			cluster := testutils.GetTestDPUCluster("test", "cluster")
+			cluster.Spec.Kubeconfig = "cluster-kubeconfig"
+			request := getMinimalDPUServiceCredentialRequest("request", "test", dpuservicev1.SecretTypeKubeconfig,
+				&dpuservicev1.NamespacedName{Name: cluster.Name, Namespace: ptr.To(cluster.Namespace)})
+			request.Finalizers = []string{dpuservicev1.DPUServiceCredentialRequestFinalizer}
+			now := metav1.Now()
+			if tt.deletingTarget {
+				cluster.DeletionTimestamp = &now
+				cluster.Finalizers = []string{"test.nvidia.com/hold"}
+			} else {
+				request.DeletionTimestamp = &now
+			}
+			request.Status.ServiceAccount = ptr.To("default/tenant-account")
+			request.Status.TargetClusterUID = ptr.To("cluster-uid")
+			request.Status.TargetCluster = ptr.To("test/cluster")
+			request.Status.Secret = ptr.To(request.Spec.Secret.String())
+			secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+				Name: request.Spec.Secret.Name, Namespace: request.Spec.Secret.GetNamespace(), Labels: getManagedLabels(request),
+			}}
+			status := request.DeepCopy().Status
+			objects := []client.Object{secret}
+			if tt.cluster {
+				objects = append(objects, &cluster)
+			}
+			if tt.kubeconfig {
+				config, err := testutils.GetFakeKamajiClusterSecretFromEnvtest(cluster, &rest.Config{Host: "https://127.0.0.1:1"})
+				g.Expect(err).NotTo(HaveOccurred())
+				config.Name = cluster.Spec.Kubeconfig
+				objects = append(objects, config)
+			}
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build()
+			r := &DPUServiceCredentialRequestReconciler{Client: c}
+			var err error
+			if tt.deletingTarget {
+				_, err = r.reconcile(t.Context(), request)
+			} else {
+				_, err = r.reconcileDelete(t.Context(), request)
+			}
+			if tt.wantErr != "" {
+				g.Expect(err).To(MatchError(ContainSubstring(tt.wantErr)))
+				g.Expect(request.Finalizers).To(ContainElement(dpuservicev1.DPUServiceCredentialRequestFinalizer))
+				g.Expect(request.Status).To(Equal(status))
+				g.Expect(c.Get(t.Context(), client.ObjectKeyFromObject(secret), &corev1.Secret{})).To(Succeed())
+				return
+			}
+			g.Expect(err).NotTo(HaveOccurred())
+			if tt.deletingTarget {
+				g.Expect(request.Status.ServiceAccount).To(BeNil())
+				g.Expect(request.Finalizers).To(ContainElement(dpuservicev1.DPUServiceCredentialRequestFinalizer))
+			} else {
+				g.Expect(request.Finalizers).To(BeEmpty())
+			}
+			g.Expect(apierrors.IsNotFound(c.Get(t.Context(), client.ObjectKeyFromObject(secret), &corev1.Secret{}))).To(BeTrue())
+		})
 	}
 }

@@ -31,6 +31,7 @@ import (
 	argov1 "github.com/nvidia/doca-platform/third_party/forked/argoproj/argo-cd/pkg/apis/application/v1alpha1"
 
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
@@ -144,7 +145,7 @@ func (d *dpuServiceControllerObjects) GenerateManifests(ctx context.Context, var
 	ret = append(ret, argoCDProjects...)
 
 	// Add ArgoCD cluster secrets for all DPU clusters.
-	argoCDSecrets, err := d.generateArgoCDClusterSecrets(ctx, vars.ArgoCDNamespace, labelsToAdd, vars.DPUClusters)
+	argoCDSecrets, err := d.generateArgoCDClusterSecrets(ctx, vars.ArgoCDNamespace, labelsToAdd, vars.DPUClusters, vars.ManagementClient)
 	if err != nil {
 		return nil, fmt.Errorf("generating ArgoCD cluster secrets: %w", err)
 	}
@@ -177,40 +178,50 @@ func (d *dpuServiceControllerObjects) generateArgoCDProjects(argoCDNamespace str
 	return appProjects
 }
 
-func (d *dpuServiceControllerObjects) generateArgoCDClusterSecrets(ctx context.Context, argoCDNamespace string, labelsToAdd map[string]string, dpuClusters []*dpucluster.Config) ([]client.Object, error) {
+func (d *dpuServiceControllerObjects) generateArgoCDClusterSecrets(ctx context.Context, argoCDNamespace string, labelsToAdd map[string]string, dpuClusters []*dpucluster.Config, managementClient client.Reader) ([]client.Object, error) {
 	var errs []error
 	argoCDClusterSecrets := []client.Object{}
 	for _, dpuClusterConfig := range dpuClusters {
-		// Get the control plane kubeconfig
-		adminConfig, err := dpuClusterConfig.Kubeconfig(ctx)
-		if err != nil {
-			// Skip in case the kubeconfig does not exist yet.
-			if apierrors.IsNotFound(err) {
+		var argoCDClusterSecret *corev1.Secret
+		if !dpuClusterConfig.Cluster.DeletionTimestamp.IsZero() {
+			// Keep the registration in the ApplySet until the DPUCluster is gone.
+			if managementClient == nil {
+				errs = append(errs, fmt.Errorf("management client is required to retain the Argo CD registration for %s", dpuClusterConfig.ClusterNamespaceName()))
 				continue
 			}
-
-			errs = append(errs, err)
-			continue
+			argoCDClusterSecret = &corev1.Secret{}
+			key := client.ObjectKey{Namespace: argoCDNamespace, Name: dpuClusterConfig.ClusterNamespaceName()}
+			if err := managementClient.Get(ctx, key, argoCDClusterSecret); err != nil {
+				if !apierrors.IsNotFound(err) {
+					errs = append(errs, fmt.Errorf("read existing Argo CD registration %s: %w", key, err))
+				}
+				continue
+			}
+			argoCDClusterSecret.SetManagedFields(nil)
+			argoCDClusterSecret.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Secret"))
+		} else {
+			adminConfig, err := dpuClusterConfig.Kubeconfig(ctx)
+			if err != nil {
+				if !apierrors.IsNotFound(err) {
+					errs = append(errs, err)
+				}
+				continue
+			}
+			argoCDClusterSecret, err = argocd.NewArgoCDClusterSecret(ctx, adminConfig, argoCDNamespace, dpuClusterConfig)
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
 		}
 
-		// Template an argoCDClusterSecret using information from the control plane secret.
-		argoCDClusterSecret, err := argocd.NewArgoCDClusterSecret(adminConfig, argoCDNamespace, dpuClusterConfig)
-		if err != nil {
-			errs = append(errs, err)
-			continue
-		}
-
-		// Add labels to the secret.
 		if argoCDClusterSecret.Labels == nil {
 			argoCDClusterSecret.Labels = map[string]string{}
 		}
 		for k, v := range labelsToAdd {
 			argoCDClusterSecret.Labels[k] = v
 		}
-
 		argoCDClusterSecrets = append(argoCDClusterSecrets, argoCDClusterSecret)
 	}
-
 	return argoCDClusterSecrets, kerrors.NewAggregate(errs)
 }
 

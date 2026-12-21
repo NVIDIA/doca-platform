@@ -151,7 +151,7 @@ func EnsureFreshJoinToken(ctx context.Context, ctrlCtx *ControllerContext, dpu *
 	// re-read the cluster kubeconfig secrets.
 	renewCtx, cancel := context.WithTimeout(ctx, joinTokenRenewalTimeout)
 	defer cancel()
-	dpuClusterClient, err := dpucluster.NewConfig(ctrlCtx.Client, dc).Client(renewCtx)
+	dpuClusterClient, err := dpucluster.NewConfig(ctrlCtx.Client, dc).Client(renewCtx, dpucluster.ClientOptionInClusterEndpoint{Enabled: true})
 	if err != nil {
 		rearmJoinSecretRenewNotBefore(ctx, ctrlCtx, joinSecret, now.Add(renewalFailureBackoff))
 		return fmt.Errorf("building DPU cluster client for join token renewal: %w", err)

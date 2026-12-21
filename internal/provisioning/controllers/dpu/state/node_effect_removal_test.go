@@ -71,7 +71,7 @@ var _ = Describe("DPU: Node Effect Removal", func() {
 		Expect(k8sClient.Status().Patch(ctx, dpuNode, patch)).To(Succeed())
 
 		By("prepare the DPUCluster")
-		dpuCluster = dpuClusterObj(defaultDPUClusterName, "kamaji")
+		dpuCluster = staticDPUClusterObj(defaultDPUClusterName)
 		kamajiSecret, err := testutils.GetFakeKamajiClusterSecretFromEnvtest(*dpuCluster, cfg)
 		Expect(err).ToNot(HaveOccurred())
 		createObject(kamajiSecret)

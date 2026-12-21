@@ -233,7 +233,7 @@ func deleteNodeJoinBootstrapTokens(ctx context.Context, client crclient.Client, 
 		}
 		return err
 	}
-	dpuClusterClient, err := dpucluster.NewConfig(client, dc).Client(ctx)
+	dpuClusterClient, err := dpucluster.NewConfig(client, dc).Client(ctx, dpucluster.ClientOptionInClusterEndpoint{Enabled: true})
 	if err != nil {
 		return fmt.Errorf("failed to create client for DPU cluster: %w", err)
 	}
@@ -259,7 +259,7 @@ func deleteNode(ctx context.Context, client crclient.Client, dpu *provisioningv1
 		}
 		return err
 	}
-	dpuClient, _, err := cutil.GetClientset(ctx, client, dc)
+	dpuClient, _, err := cutil.GetClientset(ctx, client, dc, dpucluster.ClientOptionInClusterEndpoint{Enabled: true})
 	if err != nil {
 		return fmt.Errorf("failed to create client for DPU cluster, err: %v", err)
 	}

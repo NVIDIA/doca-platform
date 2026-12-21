@@ -488,6 +488,7 @@ func setupControllers(ctx context.Context, mgr ctrl.Manager, flags *cliFlags, bf
 	}
 
 	if _, err := pkgdpucluster.SetupRemoteCacheWithManager(ctx, mgr,
+		pkgdpucluster.OptionInClusterEndpoint{Enabled: true},
 		pkgdpucluster.OptionHostClient{Client: mgr.GetClient()},
 		pkgdpucluster.OptionScheme{Scheme: mgr.GetScheme()},
 		pkgdpucluster.OptionUserAgent{UserAgent: "provisioning-controller"},

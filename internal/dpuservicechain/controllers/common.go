@@ -241,7 +241,7 @@ func reconcileObjectsInDPUClusters(ctx context.Context,
 func applyObjectsInDPUCluster(ctx context.Context, r objectsInDPUClustersReconciler, dpuClusterConfig *dpucluster.Config, dpuServiceObject dpuservicev1.DPUServiceObject) (reterr error) {
 	ctx, span := tracing.StartSpan(ctx, "dpucluster.apply", attribute.String("dpucluster.name", dpuClusterConfig.Cluster.Name))
 	defer func() { tracing.EndSpan(span, reterr) }()
-	dpuClusterClient, err := dpuClusterConfig.Client(ctx)
+	dpuClusterClient, err := dpuClusterConfig.Client(ctx, dpucluster.ClientOptionInClusterEndpoint{Enabled: true})
 	if err != nil {
 		return err
 	}
@@ -300,7 +300,7 @@ func reconcileReadinessOfObjectsInDPUClusters(ctx context.Context,
 func getUnreadyObjectsInDPUCluster(ctx context.Context, r objectsInDPUClustersReconciler, dpuClusterConfig *dpucluster.Config, dpuServiceObject dpuservicev1.DPUServiceObject) (_ []types.NamespacedName, reterr error) {
 	ctx, span := tracing.StartSpan(ctx, "dpucluster.readiness", attribute.String("dpucluster.name", dpuClusterConfig.Cluster.Name))
 	defer func() { tracing.EndSpan(span, reterr) }()
-	dpuClusterClient, err := dpuClusterConfig.Client(ctx)
+	dpuClusterClient, err := dpuClusterConfig.Client(ctx, dpucluster.ClientOptionInClusterEndpoint{Enabled: true})
 	if err != nil {
 		return nil, err
 	}
@@ -452,7 +452,7 @@ func (o *representorsPresentObserver) isObjectsNotFound(err error) bool {
 func deleteObjectsInDPUCluster(ctx context.Context, dpuClusterConfig *dpucluster.Config, r objectsInDPUClustersReconciler, dpuServiceObject dpuservicev1.DPUServiceObject) (_ []unstructured.Unstructured, reterr error) {
 	ctx, span := tracing.StartSpan(ctx, "dpucluster.delete", attribute.String("dpucluster.name", dpuClusterConfig.Cluster.Name))
 	defer func() { tracing.EndSpan(span, reterr) }()
-	dpuClusterClient, err := dpuClusterConfig.Client(ctx)
+	dpuClusterClient, err := dpuClusterConfig.Client(ctx, dpucluster.ClientOptionInClusterEndpoint{Enabled: true})
 	if err != nil {
 		return nil, err
 	}

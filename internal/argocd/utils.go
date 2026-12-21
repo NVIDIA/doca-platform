@@ -18,6 +18,7 @@ limitations under the License.
 package argocd
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 
@@ -159,8 +160,9 @@ func NewApplication(namespace, projectName string, dpuService *dpuservicev1.DPUS
 	}
 }
 
-// NewArgoCDClusterSecret generates an ArgoCD cluster secret from the given kubeconfig.
-func NewArgoCDClusterSecret(kubeconfig *api.Config, argoCDNamespace string, dpuClusterConfig *dpucluster.Config) (*corev1.Secret, error) {
+// NewArgoCDClusterSecret registers a tenant with its kubeconfig credentials.
+// Kamaji uses its API Service; static clusters keep their configured endpoint.
+func NewArgoCDClusterSecret(ctx context.Context, kubeconfig *api.Config, argoCDNamespace string, dpuClusterConfig *dpucluster.Config) (*corev1.Secret, error) {
 	name, cluster := utils.GetRandomKVPair(kubeconfig.Clusters)
 	if name == "" {
 		return nil, fmt.Errorf("no clusters found in kubeconfig")
@@ -169,14 +171,19 @@ func NewArgoCDClusterSecret(kubeconfig *api.Config, argoCDNamespace string, dpuC
 	if userName == "" {
 		return nil, fmt.Errorf("no users found in kubeconfig")
 	}
+	server, err := dpuClusterConfig.InClusterServer(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("resolve Argo CD cluster endpoint: %w", err)
+	}
 
 	secretConfig, err := json.Marshal(
 		// This is the format expected and defined by argov1.ClusterConfig, but we only want to marshal a subset.
 		map[string]interface{}{
 			"tlsClientConfig": map[string]interface{}{
-				"caData":   cluster.CertificateAuthorityData,
-				"keyData":  user.ClientKeyData,
-				"certData": user.ClientCertificateData,
+				"caData":     cluster.CertificateAuthorityData,
+				"keyData":    user.ClientKeyData,
+				"certData":   user.ClientCertificateData,
+				"serverName": cluster.TLSServerName,
 			},
 		})
 	if err != nil {
@@ -203,7 +210,7 @@ func NewArgoCDClusterSecret(kubeconfig *api.Config, argoCDNamespace string, dpuC
 		Type: corev1.SecretTypeOpaque,
 		Data: map[string][]byte{
 			"name":   []byte(dpuClusterConfig.Cluster.Name),
-			"server": []byte(cluster.Server),
+			"server": []byte(server),
 			"config": secretConfig,
 		},
 	}, nil

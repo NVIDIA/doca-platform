@@ -267,6 +267,13 @@ func GetTestDPUCluster(ns, name string) provisioningv1.DPUCluster {
 	}
 }
 
+// GetTestStaticDPUCluster creates a DPUCluster for an externally managed API server.
+func GetTestStaticDPUCluster(ns, name string) provisioningv1.DPUCluster {
+	cluster := GetTestDPUCluster(ns, name)
+	cluster.Spec.Type = string(provisioningv1.StaticCluster)
+	return cluster
+}
+
 // ResolveBFBImageURL resolves a BFB image URL to a concrete .bfb URL.
 // Wildcard paths under /auto/sw_mc_soc_release/doca_dpu/ are expanded with Glob.
 // A URL that already ends in .bfb is returned unchanged. last_stable-style

@@ -689,6 +689,7 @@ func (r *DPFOperatorConfigReconciler) reconcileImagePullSecrets(ctx context.Cont
 func (r *DPFOperatorConfigReconciler) reconcileSystemComponents(ctx context.Context, config *operatorv1.DPFOperatorConfig, dpuClusters []*dpucluster.Config, caIssuerRef certmanager.IssuerReference, migration certmanagement.MigrationState) error {
 	var errs []error
 	vars := inventory.VariablesFromDPFOperatorConfig(r.Defaults, config, dpuClusters)
+	vars.ManagementClient = r.Client
 	vars.PlatformCAIssuerRef = caIssuerRef
 	vars.PlatformCACommonName = migration.CACommonName
 	vars.RetainLegacyProvisioningCA = migration.LegacyChainRetained
@@ -900,12 +901,7 @@ func (r *DPFOperatorConfigReconciler) validateKubernetesVersionSkew(ctx context.
 			continue
 		}
 
-		clusterClient, err := dpuCluster.Client(ctx)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("cluster %s/%s: failed to get client: %v",
-				dpuCluster.Cluster.Namespace, dpuCluster.Cluster.Name, err))
-			continue
-		}
+		var clusterClient client.Client
 
 		// Validate each DPU's kubelet version
 		for _, dpu := range dpus {
@@ -918,6 +914,14 @@ func (r *DPFOperatorConfigReconciler) validateKubernetesVersionSkew(ctx context.
 			// the upgrade.
 			if util.IsDPUHeldInPendingForUpgrade(&dpu.Status) {
 				continue
+			}
+			if clusterClient == nil {
+				clusterClient, err = dpuCluster.Client(ctx, dpucluster.ClientOptionInClusterEndpoint{Enabled: true})
+				if err != nil {
+					errs = append(errs, fmt.Errorf("cluster %s/%s: failed to get client: %v",
+						dpuCluster.Cluster.Namespace, dpuCluster.Cluster.Name, err))
+					break
+				}
 			}
 			if err := r.validateDPUKubeletVersion(ctx, clusterClient, &dpu, apiserverVersion); err != nil {
 				// A DPU held in Node Effect on its first provisioning has no Node before the upgrade
