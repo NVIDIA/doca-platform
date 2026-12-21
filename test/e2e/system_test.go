@@ -504,6 +504,12 @@ var _ = Describe("DPF System tests - Core", SpecPriority(CoreTestPriority), Labe
 		}
 	})
 
+	Context("Tenant API Service", Serial, Labels{Domain.RequiresNodes}, func() {
+		It("verify Argo CD tenant Service endpoint, TLS and fresh sync", func(ctx SpecContext) {
+			ValidateArgoCDTenantService(ctx, input)
+		}, NodeTimeout(10*time.Minute))
+	})
+
 	Context("Encrypted Secrets", Serial, Labels{Domain.ZeroTrust}, func() {
 		It("replicate and refresh secret data from OpenBao with External Secrets", func() {
 			ValidateExternalSecretsOpenBaoIntegration(ctx, input)
