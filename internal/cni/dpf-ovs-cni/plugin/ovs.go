@@ -26,6 +26,7 @@ import (
 	"hash/fnv"
 	"log"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/nvidia/doca-platform/pkg/ovsmodel"
@@ -52,6 +53,17 @@ const (
 	maxOFPort   = uint(65279)
 	oFPortCount = maxOFPort - minOFPort + 1
 )
+
+// VLAN IDs for the interfaces on a shared SF, 0 and 4095 being reserved by 802.1Q.
+const (
+	minSharedSFVlan   = uint(1)
+	maxSharedSFVlan   = uint(4094)
+	sharedSFVlanCount = maxSharedSFVlan - minSharedSFVlan + 1
+)
+
+// The shared SF carries the VLANs of the other interfaces, whatever their MTU, so it gets the
+// largest MTU the DPF CRDs allow. HBN's init container sets the same MTU on it in the pod.
+const sharedSFMTU = 9216
 
 var errObjectNotFound = errors.New("object not found")
 
@@ -338,6 +350,16 @@ func patchPortName(intfName, bridge string) string {
 }
 
 func addPatchPort(ctx context.Context, api ovsutils.API, bridgeName, portName, peerName, hostIfaceName, contIfaceName string) error {
+	ifaceExtIDs := map[string]string{"iface-id": hostIfaceName, ovsutils.DPFIDKey: contIfaceName, "iface-mac": ""}
+	if strings.HasSuffix(portName, "brhbn") {
+		// Required by the nl2doca DAL, only on the br-hbn-side patch port.
+		ifaceExtIDs = map[string]string{"hbn_rep_ofport": hostIfaceName, "hbn_netdev": contIfaceName}
+	}
+
+	return addPatchPortWithExternalIDs(ctx, api, bridgeName, portName, peerName, ifaceExtIDs, map[string]string{"owner": ovsPortOwner})
+}
+
+func addPatchPortWithExternalIDs(ctx context.Context, api ovsutils.API, bridgeName, portName, peerName string, ifaceExtIDs, portExtIDs map[string]string) error {
 	if err := api.DelPortByName(ctx, bridgeName, portName, &ovsutils.DelPortOpt{Owner: ovsPortOwner}); err != nil {
 		return fmt.Errorf("delete stale patch port %s: %w", portName, err)
 	}
@@ -352,12 +374,6 @@ func addPatchPort(ctx context.Context, api ovsutils.API, bridgeName, portName, p
 		ofportPtr = &v
 	}
 
-	ifaceExtIDs := map[string]string{"iface-id": hostIfaceName, ovsutils.DPFIDKey: contIfaceName, "iface-mac": ""}
-	if strings.HasSuffix(portName, "brhbn") {
-		// Required by the nl2doca DAL, only on the br-hbn-side patch port.
-		ifaceExtIDs = map[string]string{"hbn_rep_ofport": hostIfaceName, "hbn_netdev": contIfaceName}
-	}
-
 	vlanMode := ovsmodel.PortVLANMode("trunk")
 	return api.AddPort(ctx, ovsutils.PortConfig{
 		Name:                 portName,
@@ -365,11 +381,294 @@ func addPatchPort(ctx context.Context, api ovsutils.API, bridgeName, portName, p
 		InterfaceType:        "patch",
 		InterfaceOptions:     map[string]string{"peer": peerName},
 		InterfaceExternalIDs: ifaceExtIDs,
-		PortExternalIDs:      map[string]string{"owner": ovsPortOwner},
+		PortExternalIDs:      portExtIDs,
 		OFPortRequest:        ofportPtr,
 		VLANMode:             &vlanMode,
 		WaitForOFPortFree:    ofportPtr != nil,
 	})
+}
+
+func attachSharedSFVlan(ctx context.Context, api ovsutils.API, podDpfID, podUID, contNetns, contIfaceName, sharedSF string, mtu int) error {
+	representor, err := api.GetIfaceWithExternalIDs(ctx, map[string]string{ovsutils.DPFIDKey: podDpfID + "/" + sharedSF})
+	if err != nil {
+		return fmt.Errorf("find the representor of shared SF %s, which must be attached before %s: %w", sharedSF, contIfaceName, err)
+	}
+
+	if err := cleanupStaleHbn(ctx, api, contIfaceName); err != nil {
+		return err
+	}
+
+	if err := cleanupStaleSfc(ctx, api, contIfaceName); err != nil {
+		return err
+	}
+
+	vlans, err := sharedSFVlans(ctx, api, representor.Name)
+	if err != nil {
+		return err
+	}
+
+	used := map[uint]bool{}
+	for _, vlan := range vlans {
+		used[vlan] = true
+	}
+
+	vlan := resolveSharedSFVlan(contIfaceName, used)
+	if vlan == 0 {
+		return fmt.Errorf("no free VLAN on shared SF %s for %s", sharedSF, contIfaceName)
+	}
+
+	hbnExtIDs := map[string]string{
+		"hbn_rep_ofport": representor.Name,
+		"hbn_netdev":     contIfaceName,
+		"hbn_rep_vlan":   strconv.FormatUint(uint64(vlan), 10),
+	}
+	// HBN's init container gives the VLAN the MTU the interface would get as an SF of its own;
+	// as in createPort, a smaller MTU counts as unset.
+	if mtu >= 1280 {
+		hbnExtIDs["hbn_mtu"] = strconv.Itoa(mtu)
+	}
+
+	owner := sharedSFVlanOwner(contIfaceName, contNetns)
+	owner["contPodUid"] = podUID
+	portOnHbn := patchPortName(contIfaceName, hbnBridge)
+	portOnSfc := patchPortName(contIfaceName, sfcBridge)
+	if err := addPatchPortWithExternalIDs(ctx, api, hbnBridge, portOnHbn, portOnSfc, hbnExtIDs, owner); err != nil {
+		return err
+	}
+
+	if err := addPatchPortWithExternalIDs(ctx, api, sfcBridge, portOnSfc, portOnHbn, map[string]string{
+		"iface-id":        contIfaceName,
+		ovsutils.DPFIDKey: podDpfID + "/" + contIfaceName,
+		"iface-mac":       "",
+	}, owner); err != nil {
+		if delErr := deleteSharedSFVlanPorts(ctx, api, contIfaceName, contNetns); delErr != nil {
+			log.Printf("Failed to remove %s after %s failed: %v", portOnHbn, portOnSfc, delErr)
+		}
+
+		return err
+	}
+
+	return nil
+}
+
+// resolveSharedSFVlan picks the VLAN of intfName on a shared SF the way resolveOFPort picks an
+// ofport, so an interface keeps its VLAN when its pod is re-created. It returns 0 if none is free.
+func resolveSharedSFVlan(intfName string, usedVlans map[uint]bool) uint {
+	h := fnv.New32a()
+	h.Write([]byte(intfName))
+	candidate := uint(h.Sum32() % uint32(sharedSFVlanCount))
+	for i := uint(0); i < sharedSFVlanCount; i++ {
+		if vlan := minSharedSFVlan + (candidate+i)%sharedSFVlanCount; !usedVlans[vlan] {
+			return vlan
+		}
+	}
+
+	return 0
+}
+
+// sharedSFVlans maps the br-hbn patch ports on the shared SF behind representor to their VLANs.
+func sharedSFVlans(ctx context.Context, api ovsutils.API, representor string) (map[string]uint, error) {
+	rows, err := arrayByCondition(ctx, api, "Interface",
+		ovsdb.NewCondition("external_ids", ovsdb.ConditionIncludes, mustOvsMap(map[string]string{"hbn_rep_ofport": representor})),
+		[]string{"name", "external_ids"})
+	if err != nil {
+		return nil, fmt.Errorf("find the VLANs on %s: %w", representor, err)
+	}
+
+	vlans := map[string]uint{}
+	for _, row := range rows {
+		name, _ := row["name"].(string)
+		if vlan := parseSharedSFVlan(rowExternalIDs(row)["hbn_rep_vlan"]); vlan != 0 {
+			vlans[name] = vlan
+		}
+	}
+
+	return vlans, nil
+}
+
+// parseSharedSFVlan returns 0 if s is not a VLAN ID.
+func parseSharedSFVlan(s string) uint {
+	vlan, err := strconv.ParseUint(s, 10, 16)
+	if err != nil || uint(vlan) < minSharedSFVlan || uint(vlan) > maxSharedSFVlan {
+		return 0
+	}
+
+	return uint(vlan)
+}
+
+func detachSharedSFVlan(ctx context.Context, api ovsutils.API, contIfaceName, contNetns string) error {
+	// Without its netns a DEL cannot tell its ports from those of the next pod, which reuses the names.
+	if contNetns == "" {
+		return nil
+	}
+
+	return deleteSharedSFVlanPorts(ctx, api, contIfaceName, contNetns)
+}
+
+func sharedSFVlanOwner(contIfaceName, contNetns string) map[string]string {
+	return map[string]string{"owner": ovsPortOwner, "contIface": contIfaceName, "contNetns": contNetns}
+}
+
+func sharedSFVlanPorts(ctx context.Context, api ovsutils.API, contIfaceName, contNetns string) ([]ovsdb.Row, error) {
+	rows, err := arrayByCondition(ctx, api, "Port",
+		ovsdb.NewCondition("external_ids", ovsdb.ConditionIncludes, mustOvsMap(sharedSFVlanOwner(contIfaceName, contNetns))),
+		[]string{"_uuid", "name", "interfaces"})
+	if err != nil {
+		return nil, err
+	}
+
+	names := sets.New(patchPortName(contIfaceName, hbnBridge), patchPortName(contIfaceName, sfcBridge))
+	var owned []ovsdb.Row
+	for _, row := range rows {
+		if name, _ := row["name"].(string); names.Has(name) {
+			owned = append(owned, row)
+		}
+	}
+
+	return owned, nil
+}
+
+func deleteSharedSFVlanPorts(ctx context.Context, api ovsutils.API, contIfaceName, contNetns string) error {
+	rows, err := sharedSFVlanPorts(ctx, api, contIfaceName, contNetns)
+	if err != nil {
+		return err
+	}
+
+	var ops []ovsdb.Operation
+	for _, row := range rows {
+		port := ovsdb.UUID{GoUUID: rowUUID(row)}
+		ports := ovsdb.OvsSet{GoSet: []interface{}{port}}
+		ops = append(ops,
+			ovsdb.Operation{
+				Op:        ovsdb.OperationMutate,
+				Table:     "Bridge",
+				Where:     []ovsdb.Condition{ovsdb.NewCondition("ports", ovsdb.ConditionIncludes, ports)},
+				Mutations: []ovsdb.Mutation{*ovsdb.NewMutation("ports", ovsdb.MutateOperationDelete, ports)},
+			},
+			ovsdb.Operation{
+				Op:    ovsdb.OperationDelete,
+				Table: "Port",
+				Where: []ovsdb.Condition{ovsdb.NewCondition("_uuid", ovsdb.ConditionEqual, port)},
+			})
+		for _, iface := range rowUUIDSet(row["interfaces"]) {
+			ops = append(ops, ovsdb.Operation{
+				Op:    ovsdb.OperationDelete,
+				Table: "Interface",
+				Where: []ovsdb.Condition{ovsdb.NewCondition("_uuid", ovsdb.ConditionEqual, iface)},
+			})
+		}
+	}
+
+	if len(ops) == 0 {
+		return nil
+	}
+
+	_, err = ovsdbTransact(ctx, api, ops)
+	return err
+}
+
+func rowUUIDSet(value interface{}) []ovsdb.UUID {
+	switch v := value.(type) {
+	case ovsdb.UUID:
+		return []ovsdb.UUID{v}
+	case ovsdb.OvsSet:
+		var uuids []ovsdb.UUID
+		for _, elem := range v.GoSet {
+			if uuid, ok := elem.(ovsdb.UUID); ok {
+				uuids = append(uuids, uuid)
+			}
+		}
+
+		return uuids
+	}
+
+	return nil
+}
+
+func checkSharedSFVlan(ctx context.Context, api ovsutils.API, podDpfID, contIfaceName, contNetns, sharedSF string) error {
+	rows, err := sharedSFVlanPorts(ctx, api, contIfaceName, contNetns)
+	if err != nil {
+		return err
+	}
+
+	owned := sets.New[string]()
+	for _, row := range rows {
+		name, _ := row["name"].(string)
+		owned.Insert(name)
+	}
+
+	portOnHbn := patchPortName(contIfaceName, hbnBridge)
+	portOnSfc := patchPortName(contIfaceName, sfcBridge)
+	want := map[string]map[string]string{
+		portOnHbn: {"hbn_netdev": contIfaceName},
+		portOnSfc: {"iface-id": contIfaceName},
+	}
+	if podDpfID != "" {
+		representor, err := api.GetIfaceWithExternalIDs(ctx, map[string]string{ovsutils.DPFIDKey: podDpfID + "/" + sharedSF})
+		if err != nil {
+			return fmt.Errorf("find the representor of shared SF %s: %w", sharedSF, err)
+		}
+
+		want[portOnHbn]["hbn_rep_ofport"] = representor.Name
+		want[portOnSfc][ovsutils.DPFIDKey] = podDpfID + "/" + contIfaceName
+	}
+
+	var hbnIface *ovsmodel.Interface
+	for _, p := range []struct{ bridge, name, peer string }{
+		{hbnBridge, portOnHbn, portOnSfc},
+		{sfcBridge, portOnSfc, portOnHbn},
+	} {
+		if !owned.Has(p.name) {
+			return fmt.Errorf("patch port %s of %s is missing", p.name, contIfaceName)
+		}
+
+		onBridge, err := api.IsPortInBr(ctx, p.bridge, p.name)
+		if err != nil {
+			return err
+		}
+
+		if !onBridge {
+			return fmt.Errorf("patch port %s of %s is not on %s", p.name, contIfaceName, p.bridge)
+		}
+
+		iface, err := api.GetIfaceWithName(ctx, p.name)
+		if err != nil {
+			return err
+		}
+
+		if iface.Type != "patch" || iface.Options["peer"] != p.peer {
+			return fmt.Errorf("patch port %s of %s does not peer with %s", p.name, contIfaceName, p.peer)
+		}
+
+		for key, value := range want[p.name] {
+			if iface.ExternalIDs[key] != value {
+				return fmt.Errorf("patch port %s of %s has %s=%q, expected %q", p.name, contIfaceName, key, iface.ExternalIDs[key], value)
+			}
+		}
+
+		if p.bridge == hbnBridge {
+			hbnIface = iface
+		}
+	}
+
+	vlan := parseSharedSFVlan(hbnIface.ExternalIDs["hbn_rep_vlan"])
+	if vlan == 0 {
+		return fmt.Errorf("patch port %s of %s has hbn_rep_vlan=%q, expected a VLAN ID in %d-%d",
+			portOnHbn, contIfaceName, hbnIface.ExternalIDs["hbn_rep_vlan"], minSharedSFVlan, maxSharedSFVlan)
+	}
+
+	vlans, err := sharedSFVlans(ctx, api, hbnIface.ExternalIDs["hbn_rep_ofport"])
+	if err != nil {
+		return err
+	}
+
+	for name, other := range vlans {
+		if name != portOnHbn && other == vlan {
+			return fmt.Errorf("patch port %s of %s has VLAN %d, which %s also uses", portOnHbn, contIfaceName, vlan, name)
+		}
+	}
+
+	return nil
 }
 
 // getOvsPortForContIface returns the ovs port name for a container interface.

@@ -218,6 +218,7 @@ func (d *DpfCNI) attachIfaceToBridge(
 	ovnPortName string,
 	contPodUid string,
 	dpfId string,
+	sharedSF string,
 ) error {
 	err := createPort(ctx, api, bridgeName, hostIfaceName, contNetnsPath, ovnPortName, dpfId, contIface, ofportRequest, vlanTag, trunks, portType, mtu, intfType, contPodUid)
 	if err != nil {
@@ -229,7 +230,9 @@ func (d *DpfCNI) attachIfaceToBridge(
 	}
 
 	// TODO: HACK Check if there is a port added on br-hbn in order to add a patch on br-sfc by default
-	if bridgeName == hbnBridge {
+	// None for the shared SF: the nl2doca DAL rejects an untagged mapping
+	// on the representor its VLANs use.
+	if bridgeName == hbnBridge && contIface.Name != sharedSF {
 		if err := createPatch(ctx, api, hostIfaceName, contIface.Name, hbnBridge, sfcBridge); err != nil {
 			return err
 		}
@@ -321,6 +324,9 @@ func (d *DpfCNI) CmdAdd(args *skel.CmdArgs) error {
 			mtu = envMTU
 		}
 	}
+	if netconf.SharedSF != "" && args.IfName == netconf.SharedSF {
+		mtu = sharedSFMTU
+	}
 	var vlanTagNum uint = 0
 	trunks := make([]uint, 0)
 	portType := "access"
@@ -352,6 +358,10 @@ func (d *DpfCNI) CmdAdd(args *skel.CmdArgs) error {
 
 	if err := api.ValidateBridgeExists(ctx, bridgeName); err != nil {
 		return err
+	}
+
+	if isSharedSFVlan(netconf, args.IfName) {
+		return addSharedSFVlan(ctx, api, args, netconf, dpfId, contPodUid, mtu)
 	}
 
 	// check if the device driver is the type of userspace driver
@@ -442,7 +452,7 @@ func (d *DpfCNI) CmdAdd(args *skel.CmdArgs) error {
 	if err = d.attachIfaceToBridge(ctx, api, bridgeName, hostIface.Name, contIface,
 		netconf.OfportRequest, vlanTagNum, trunks,
 		portType, netconf.InterfaceType, mtu, args.Netns,
-		ovnPort, contPodUid, dpfId); err != nil {
+		ovnPort, contPodUid, dpfId, netconf.SharedSF); err != nil {
 		return err
 	}
 	defer func() {
@@ -575,6 +585,50 @@ func (d *DpfCNI) CmdAdd(args *skel.CmdArgs) error {
 	return cnitypes.PrintResult(result, netconf.CNIVersion)
 }
 
+func isSharedSFVlan(netconf *types.NetConf, ifName string) bool {
+	return netconf.SharedSF != "" && ifName != netconf.SharedSF
+}
+
+// sharedSFVlanNetns returns the netns that owns the VLAN ports of an attachment: the one ADD cached,
+// as DEL may come without CNI_NETNS, or CNI_NETNS for a cache saved without it.
+func sharedSFVlanNetns(cache *types.CachedNetConf, args *skel.CmdArgs) string {
+	if cache.Netns != "" {
+		return cache.Netns
+	}
+
+	return args.Netns
+}
+
+func addSharedSFVlan(ctx context.Context, api ovsutils.API, args *skel.CmdArgs, netconf *types.NetConf, podDpfID, podUID string, mtu int) error {
+	if netconf.BrName != hbnBridge {
+		return fmt.Errorf("%s is a VLAN on shared SF %s, which needs bridge %s, not %s",
+			args.IfName, netconf.SharedSF, hbnBridge, netconf.BrName)
+	}
+
+	if netconf.IPAM.Type != "" {
+		return fmt.Errorf("%s is a VLAN on shared SF %s, which does not support IPAM", args.IfName, netconf.SharedSF)
+	}
+
+	if netconf.DeviceID != "" {
+		return fmt.Errorf("%s is a VLAN on shared SF %s, which needs a network without a device resource", args.IfName, netconf.SharedSF)
+	}
+
+	if err := utils.SaveCache(config.GetCRef(args.ContainerID, args.IfName),
+		&types.CachedNetConf{Netconf: netconf, Netns: args.Netns}); err != nil {
+		return fmt.Errorf("error saving NetConf %q", err)
+	}
+
+	if err := attachSharedSFVlan(ctx, api, podDpfID, podUID, args.Netns, args.IfName, netconf.SharedSF, mtu); err != nil {
+		return err
+	}
+
+	result := &current.Result{
+		Interfaces: []*current.Interface{{Name: args.IfName, Sandbox: args.Netns}},
+	}
+
+	return cnitypes.PrintResult(result, netconf.CNIVersion)
+}
+
 func waitLinkUp(ctx context.Context, api ovsutils.API, ofPortName string, retryCount, interval int) error {
 	if retryCount < 1 {
 		return fmt.Errorf("retryCount must be at least 1, got %d", retryCount)
@@ -648,6 +702,11 @@ func (d *DpfCNI) CmdDel(args *skel.CmdArgs) error {
 	}
 
 	if err := api.ValidateBridgeExists(ctx, bridgeName); err != nil {
+		return err
+	}
+
+	if isSharedSFVlan(cache.Netconf, args.IfName) {
+		err = detachSharedSFVlan(ctx, api, args.IfName, sharedSFVlanNetns(cache, args))
 		return err
 	}
 
@@ -763,15 +822,17 @@ func (d *DpfCNI) CmdCheck(args *skel.CmdArgs) error {
 	if err != nil {
 		return err
 	}
+
 	ovsHWOffloadEnable := d.Sriov.IsOvsHardwareOffloadEnabled(netconf.DeviceID)
 
 	envArgs, err := getEnvArgs(args.Args)
 	if err != nil {
 		return err
 	}
-	var ovnPort string
+	var ovnPort, podDpfID string
 	if envArgs != nil {
 		ovnPort = string(envArgs.OvnPort)
+		podDpfID = string(envArgs.K8S_POD_NAMESPACE) + "/" + string(envArgs.K8S_POD_NAME)
 	}
 	api, err := d.OVS.Connect(ctx, netconf.SocketFile)
 	if err != nil {
@@ -794,6 +855,11 @@ func (d *DpfCNI) CmdCheck(args *skel.CmdArgs) error {
 
 	if err := validateCache(cache, netconf); err != nil {
 		return err
+	}
+
+	// HBN's init container creates the VLAN netdev after the CNI runs, so only OVS is checked.
+	if isSharedSFVlan(netconf, args.IfName) {
+		return checkSharedSFVlan(ctx, api, podDpfID, args.IfName, args.Netns, netconf.SharedSF)
 	}
 
 	// TODO: CmdCheck for userspace driver

@@ -77,6 +77,44 @@ func TestHashToOFPort_Deterministic(t *testing.T) {
 	}
 }
 
+// ---------- resolveSharedSFVlan tests ----------
+
+// TestResolveSharedSFVlan_AnyName verifies that any interface name, BF4 ones
+// included, always gets the same VLAN within [minSharedSFVlan, maxSharedSFVlan].
+func TestResolveSharedSFVlan_AnyName(t *testing.T) {
+	for _, name := range []string{"pf0vf10_if", "pf0hpf_if", "pf0vf10h", "b21c1pf0h", "b21c1pf0vf11h", "pf0dpu1_if", ""} {
+		vlan := resolveSharedSFVlan(name, nil)
+		if vlan < minSharedSFVlan || vlan > maxSharedSFVlan {
+			t.Errorf("resolveSharedSFVlan(%q) = %d, want in [%d, %d]", name, vlan, minSharedSFVlan, maxSharedSFVlan)
+		}
+		if again := resolveSharedSFVlan(name, nil); again != vlan {
+			t.Errorf("resolveSharedSFVlan(%q) = %d, then %d", name, vlan, again)
+		}
+	}
+}
+
+// TestResolveSharedSFVlan_SkipsUsed verifies that used VLANs are skipped, wrapping
+// around to minSharedSFVlan, and that 0 is returned when every VLAN is used.
+func TestResolveSharedSFVlan_SkipsUsed(t *testing.T) {
+	name := "b21c1pf0vf11h"
+	candidate := resolveSharedSFVlan(name, nil)
+
+	used := map[uint]bool{}
+	for vlan := candidate; vlan <= maxSharedSFVlan; vlan++ {
+		used[vlan] = true
+	}
+	if got := resolveSharedSFVlan(name, used); got != minSharedSFVlan {
+		t.Errorf("resolveSharedSFVlan with VLANs %d-%d used = %d, want %d", candidate, maxSharedSFVlan, got, minSharedSFVlan)
+	}
+
+	for vlan := minSharedSFVlan; vlan < candidate; vlan++ {
+		used[vlan] = true
+	}
+	if got := resolveSharedSFVlan(name, used); got != 0 {
+		t.Errorf("resolveSharedSFVlan with every VLAN used = %d, want 0", got)
+	}
+}
+
 // ---------- resolveOFPort tests ----------
 
 // TestResolveOFPort_NoCollision verifies that when no ports are in use,
@@ -974,6 +1012,270 @@ var _ = Describe("OVS helpers", func() {
 
 			err := createPatch(ctx, mockAPI, intfName, contIfaceName, brA, brB)
 			Expect(err).To(MatchError(ContainSubstring("port busy")))
+		})
+	})
+
+	Describe("shared SF VLANs", func() {
+		const (
+			podDpfID    = "dpf-operator-system/doca-hbn-4k2xv"
+			podUID      = "6f1c2c1e-0000-4000-8000-000000000001"
+			contNetns   = "/var/run/netns/cni-6f1c2c1e"
+			sharedSF    = "hbn_shared"
+			representor = "en3f0pf0sf5"
+			contIface   = "pf0vf10_if"
+			hbnPortUUID = "aaaaaaaa-0000-4000-8000-000000000001"
+			sfcPortUUID = "aaaaaaaa-0000-4000-8000-000000000002"
+			hbnIfUUID   = "bbbbbbbb-0000-4000-8000-000000000001"
+			sfcIfUUID   = "bbbbbbbb-0000-4000-8000-000000000002"
+		)
+		portOnHbn := patchPortName(contIface, hbnBridge)
+		portOnSfc := patchPortName(contIface, sfcBridge)
+		owner := map[string]string{"owner": ovsPortOwner, "contIface": contIface, "contNetns": contNetns}
+
+		ownedPort := func(name, portUUID, ifaceUUID string) ovsdb.Row {
+			return ovsdb.Row{
+				"_uuid":      ovsdb.UUID{GoUUID: portUUID},
+				"name":       name,
+				"interfaces": ovsdb.UUID{GoUUID: ifaceUUID},
+			}
+		}
+
+		expectOwnedPorts := func(rows ...ovsdb.Row) *gomock.Call {
+			return mockAPI.EXPECT().Transact(gomock.Any(), gomock.Any()).
+				DoAndReturn(func(_ context.Context, ops ...ovsdb.Operation) ([]ovsdb.OperationResult, error) {
+					Expect(ops).To(HaveLen(1))
+					Expect(ops[0].Op).To(Equal(ovsdb.OperationSelect))
+					Expect(ops[0].Table).To(Equal("Port"))
+					Expect(ops[0].Where).To(Equal([]ovsdb.Condition{
+						ovsdb.NewCondition("external_ids", ovsdb.ConditionIncludes, mustOvsMap(owner)),
+					}))
+					return []ovsdb.OperationResult{{Rows: rows}}, nil
+				})
+		}
+
+		vlanPort := func(name, vlan string) ovsdb.Row {
+			return ovsdb.Row{
+				"name":         name,
+				"external_ids": mustOvsMap(map[string]string{"hbn_rep_ofport": representor, "hbn_rep_vlan": vlan}),
+			}
+		}
+
+		expectSharedSFVlans := func(rows ...ovsdb.Row) *gomock.Call {
+			return mockAPI.EXPECT().Transact(gomock.Any(), gomock.Any()).
+				DoAndReturn(func(_ context.Context, ops ...ovsdb.Operation) ([]ovsdb.OperationResult, error) {
+					Expect(ops).To(HaveLen(1))
+					Expect(ops[0].Op).To(Equal(ovsdb.OperationSelect))
+					Expect(ops[0].Table).To(Equal("Interface"))
+					Expect(ops[0].Where).To(Equal([]ovsdb.Condition{
+						ovsdb.NewCondition("external_ids", ovsdb.ConditionIncludes, mustOvsMap(map[string]string{"hbn_rep_ofport": representor})),
+					}))
+					return []ovsdb.OperationResult{{Rows: rows}}, nil
+				})
+		}
+
+		expectDeleteByUUID := func(ports, ifaces []string) *gomock.Call {
+			return mockAPI.EXPECT().Transact(gomock.Any(), gomock.Any()).
+				DoAndReturn(func(_ context.Context, ops ...ovsdb.Operation) ([]ovsdb.OperationResult, error) {
+					var unlinked, deletedPorts, deletedIfaces []string
+					for _, op := range ops {
+						switch {
+						case op.Op == ovsdb.OperationMutate && op.Table == "Bridge":
+							unlinked = append(unlinked, op.Mutations[0].Value.(ovsdb.OvsSet).GoSet[0].(ovsdb.UUID).GoUUID)
+						case op.Op == ovsdb.OperationDelete && op.Table == "Port":
+							deletedPorts = append(deletedPorts, op.Where[0].Value.(ovsdb.UUID).GoUUID)
+						case op.Op == ovsdb.OperationDelete && op.Table == "Interface":
+							deletedIfaces = append(deletedIfaces, op.Where[0].Value.(ovsdb.UUID).GoUUID)
+						default:
+							Fail("unexpected " + op.Op + " on " + op.Table)
+						}
+					}
+					Expect(unlinked).To(ConsistOf(ports))
+					Expect(deletedPorts).To(ConsistOf(ports))
+					Expect(deletedIfaces).To(ConsistOf(ifaces))
+					return make([]ovsdb.OperationResult, len(ops)), nil
+				})
+		}
+
+		Describe("attachSharedSFVlan", func() {
+			It("wires a patch pair named after the interface, owned by the attachment, on a free VLAN", func() {
+				taken := resolveSharedSFVlan(contIface, nil)
+				vlan := fmt.Sprint(resolveSharedSFVlan(contIface, map[uint]bool{taken: true}))
+				portExtIDs := map[string]string{
+					"owner":      ovsPortOwner,
+					"contIface":  contIface,
+					"contNetns":  contNetns,
+					"contPodUid": podUID,
+				}
+				gomock.InOrder(
+					mockAPI.EXPECT().GetIfaceWithExternalIDs(gomock.Any(),
+						map[string]string{ovsutils.DPFIDKey: podDpfID + "/" + sharedSF}).
+						Return(&ovsmodel.Interface{Name: representor}, nil),
+					transactExpect(mockAPI, 1).Return([]ovsdb.OperationResult{{}}, nil),
+					transactExpect(mockAPI, 1).Return([]ovsdb.OperationResult{{}}, nil),
+					expectSharedSFVlans(vlanPort("ppf1vf10_ifbrhbn", fmt.Sprint(taken))),
+					mockAPI.EXPECT().DelPortByName(gomock.Any(), hbnBridge, portOnHbn, &ovsutils.DelPortOpt{Owner: ovsPortOwner}).Return(nil),
+					transactExpect(mockAPI, 1).Return([]ovsdb.OperationResult{{}}, nil),
+					mockAPI.EXPECT().AddPort(gomock.Any(), gomock.Any()).
+						DoAndReturn(func(_ context.Context, cfg ovsutils.PortConfig) error {
+							Expect(cfg.BridgeName).To(Equal(hbnBridge))
+							Expect(cfg.Name).To(Equal("ppf0vf10_ifbrhbn"))
+							Expect(cfg.InterfaceOptions).To(HaveKeyWithValue("peer", portOnSfc))
+							Expect(cfg.InterfaceExternalIDs).To(Equal(map[string]string{
+								"hbn_rep_ofport": representor, "hbn_netdev": contIface, "hbn_rep_vlan": vlan, "hbn_mtu": "1500",
+							}))
+							Expect(cfg.PortExternalIDs).To(Equal(portExtIDs))
+							Expect(cfg.OFPortRequest).NotTo(BeNil())
+							return nil
+						}),
+					mockAPI.EXPECT().DelPortByName(gomock.Any(), sfcBridge, portOnSfc, &ovsutils.DelPortOpt{Owner: ovsPortOwner}).Return(nil),
+					transactExpect(mockAPI, 1).Return([]ovsdb.OperationResult{{}}, nil),
+					mockAPI.EXPECT().AddPort(gomock.Any(), gomock.Any()).
+						DoAndReturn(func(_ context.Context, cfg ovsutils.PortConfig) error {
+							Expect(cfg.BridgeName).To(Equal(sfcBridge))
+							Expect(cfg.Name).To(Equal("ppf0vf10_ifbrsfc"))
+							Expect(cfg.InterfaceOptions).To(HaveKeyWithValue("peer", portOnHbn))
+							Expect(cfg.InterfaceExternalIDs).To(Equal(map[string]string{
+								"iface-id": contIface, ovsutils.DPFIDKey: podDpfID + "/" + contIface, "iface-mac": "",
+							}))
+							Expect(cfg.PortExternalIDs).To(Equal(portExtIDs))
+							return nil
+						}),
+				)
+
+				Expect(attachSharedSFVlan(ctx, mockAPI, podDpfID, podUID, contNetns, contIface, sharedSF, 1500)).To(Succeed())
+			})
+
+			It("asks for the shared SF to be attached first when its representor is not there yet", func() {
+				mockAPI.EXPECT().GetIfaceWithExternalIDs(gomock.Any(),
+					map[string]string{ovsutils.DPFIDKey: podDpfID + "/" + sharedSF}).
+					Return(nil, ovsutils.ErrIfaceNotFound)
+
+				err := attachSharedSFVlan(ctx, mockAPI, podDpfID, podUID, contNetns, contIface, sharedSF, 1500)
+				Expect(err).To(MatchError(ContainSubstring("shared SF hbn_shared, which must be attached before pf0vf10_if")))
+			})
+
+			It("removes the br-hbn patch by UUID when the br-sfc patch fails", func() {
+				gomock.InOrder(
+					mockAPI.EXPECT().GetIfaceWithExternalIDs(gomock.Any(),
+						map[string]string{ovsutils.DPFIDKey: podDpfID + "/" + sharedSF}).
+						Return(&ovsmodel.Interface{Name: representor}, nil),
+					transactExpect(mockAPI, 1).Return([]ovsdb.OperationResult{{}}, nil),
+					transactExpect(mockAPI, 1).Return([]ovsdb.OperationResult{{}}, nil),
+					expectSharedSFVlans(),
+					mockAPI.EXPECT().DelPortByName(gomock.Any(), hbnBridge, portOnHbn, &ovsutils.DelPortOpt{Owner: ovsPortOwner}).Return(nil),
+					transactExpect(mockAPI, 1).Return([]ovsdb.OperationResult{{}}, nil),
+					mockAPI.EXPECT().AddPort(gomock.Any(), gomock.Any()).Return(nil),
+					mockAPI.EXPECT().DelPortByName(gomock.Any(), sfcBridge, portOnSfc, &ovsutils.DelPortOpt{Owner: ovsPortOwner}).
+						Return(errors.New("ovsdb unavailable")),
+					expectOwnedPorts(ownedPort(portOnHbn, hbnPortUUID, hbnIfUUID)),
+					expectDeleteByUUID([]string{hbnPortUUID}, []string{hbnIfUUID}),
+				)
+
+				err := attachSharedSFVlan(ctx, mockAPI, podDpfID, podUID, contNetns, contIface, sharedSF, 0)
+				Expect(err).To(MatchError(ContainSubstring("ovsdb unavailable")))
+			})
+		})
+
+		Describe("detachSharedSFVlan", func() {
+			It("deletes the ports it owns by UUID in one transaction, so ports recreated meanwhile survive", func() {
+				gomock.InOrder(
+					expectOwnedPorts(
+						ownedPort(portOnHbn, hbnPortUUID, hbnIfUUID),
+						ownedPort(portOnSfc, sfcPortUUID, sfcIfUUID),
+						ownedPort("pen3f0pf0sf5brhbn", "cccccccc-0000-4000-8000-000000000001", "dddddddd-0000-4000-8000-000000000001"),
+					),
+					expectDeleteByUUID([]string{hbnPortUUID, sfcPortUUID}, []string{hbnIfUUID, sfcIfUUID}),
+				)
+
+				Expect(detachSharedSFVlan(ctx, mockAPI, contIface, contNetns)).To(Succeed())
+			})
+
+			It("leaves the ports of another sandbox alone", func() {
+				expectOwnedPorts()
+
+				Expect(detachSharedSFVlan(ctx, mockAPI, contIface, contNetns)).To(Succeed())
+			})
+
+			It("does nothing without a netns, whatever CNI_ARGS holds", func() {
+				Expect(detachSharedSFVlan(ctx, mockAPI, contIface, "")).To(Succeed())
+			})
+		})
+
+		Describe("checkSharedSFVlan", func() {
+			hbnIface := func(vlan string) *ovsmodel.Interface {
+				return &ovsmodel.Interface{
+					Name:        portOnHbn,
+					Type:        "patch",
+					Options:     map[string]string{"peer": portOnSfc},
+					ExternalIDs: map[string]string{"hbn_netdev": contIface, "hbn_rep_vlan": vlan, "hbn_rep_ofport": representor},
+				}
+			}
+			sfcIface := &ovsmodel.Interface{
+				Name:        portOnSfc,
+				Type:        "patch",
+				Options:     map[string]string{"peer": portOnHbn},
+				ExternalIDs: map[string]string{"iface-id": contIface, ovsutils.DPFIDKey: podDpfID + "/" + contIface, "iface-mac": ""},
+			}
+			expectRepresentor := func() *gomock.Call {
+				return mockAPI.EXPECT().GetIfaceWithExternalIDs(gomock.Any(),
+					map[string]string{ovsutils.DPFIDKey: podDpfID + "/" + sharedSF}).
+					Return(&ovsmodel.Interface{Name: representor}, nil)
+			}
+
+			It("passes when both patch ports are as ADD left them", func() {
+				gomock.InOrder(
+					expectOwnedPorts(ownedPort(portOnHbn, hbnPortUUID, hbnIfUUID), ownedPort(portOnSfc, sfcPortUUID, sfcIfUUID)),
+					expectRepresentor(),
+					mockAPI.EXPECT().IsPortInBr(gomock.Any(), hbnBridge, portOnHbn).Return(true, nil),
+					mockAPI.EXPECT().GetIfaceWithName(gomock.Any(), portOnHbn).Return(hbnIface("1011"), nil),
+					mockAPI.EXPECT().IsPortInBr(gomock.Any(), sfcBridge, portOnSfc).Return(true, nil),
+					mockAPI.EXPECT().GetIfaceWithName(gomock.Any(), portOnSfc).Return(sfcIface, nil),
+					expectSharedSFVlans(vlanPort(portOnHbn, "1011"), vlanPort("ppf1vf10_ifbrhbn", "1267")),
+				)
+
+				Expect(checkSharedSFVlan(ctx, mockAPI, podDpfID, contIface, contNetns, sharedSF)).To(Succeed())
+			})
+
+			It("fails when a patch port is missing", func() {
+				gomock.InOrder(
+					expectOwnedPorts(ownedPort(portOnHbn, hbnPortUUID, hbnIfUUID)),
+					expectRepresentor(),
+					mockAPI.EXPECT().IsPortInBr(gomock.Any(), hbnBridge, portOnHbn).Return(true, nil),
+					mockAPI.EXPECT().GetIfaceWithName(gomock.Any(), portOnHbn).Return(hbnIface("1011"), nil),
+				)
+
+				err := checkSharedSFVlan(ctx, mockAPI, podDpfID, contIface, contNetns, sharedSF)
+				Expect(err).To(MatchError("patch port ppf0vf10_ifbrsfc of pf0vf10_if is missing"))
+			})
+
+			It("fails when the VLAN is not a VLAN ID", func() {
+				gomock.InOrder(
+					expectOwnedPorts(ownedPort(portOnHbn, hbnPortUUID, hbnIfUUID), ownedPort(portOnSfc, sfcPortUUID, sfcIfUUID)),
+					expectRepresentor(),
+					mockAPI.EXPECT().IsPortInBr(gomock.Any(), hbnBridge, portOnHbn).Return(true, nil),
+					mockAPI.EXPECT().GetIfaceWithName(gomock.Any(), portOnHbn).Return(hbnIface("4095"), nil),
+					mockAPI.EXPECT().IsPortInBr(gomock.Any(), sfcBridge, portOnSfc).Return(true, nil),
+					mockAPI.EXPECT().GetIfaceWithName(gomock.Any(), portOnSfc).Return(sfcIface, nil),
+				)
+
+				err := checkSharedSFVlan(ctx, mockAPI, podDpfID, contIface, contNetns, sharedSF)
+				Expect(err).To(MatchError(`patch port ppf0vf10_ifbrhbn of pf0vf10_if has hbn_rep_vlan="4095", expected a VLAN ID in 1-4094`))
+			})
+
+			It("fails when another interface on the shared SF has the same VLAN", func() {
+				gomock.InOrder(
+					expectOwnedPorts(ownedPort(portOnHbn, hbnPortUUID, hbnIfUUID), ownedPort(portOnSfc, sfcPortUUID, sfcIfUUID)),
+					expectRepresentor(),
+					mockAPI.EXPECT().IsPortInBr(gomock.Any(), hbnBridge, portOnHbn).Return(true, nil),
+					mockAPI.EXPECT().GetIfaceWithName(gomock.Any(), portOnHbn).Return(hbnIface("1011"), nil),
+					mockAPI.EXPECT().IsPortInBr(gomock.Any(), sfcBridge, portOnSfc).Return(true, nil),
+					mockAPI.EXPECT().GetIfaceWithName(gomock.Any(), portOnSfc).Return(sfcIface, nil),
+					expectSharedSFVlans(vlanPort(portOnHbn, "1011"), vlanPort("ppf1vf10_ifbrhbn", "1011")),
+				)
+
+				err := checkSharedSFVlan(ctx, mockAPI, podDpfID, contIface, contNetns, sharedSF)
+				Expect(err).To(MatchError("patch port ppf0vf10_ifbrhbn of pf0vf10_if has VLAN 1011, which ppf1vf10_ifbrhbn also uses"))
+			})
 		})
 	})
 })

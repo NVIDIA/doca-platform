@@ -38,6 +38,7 @@ type NetConf struct {
 	LinkStateCheckRetries  int          `json:"link_state_check_retries"`
 	LinkStateCheckInterval int          `json:"link_state_check_interval"`
 	Args                   *NetConfArgs `json:"args,omitempty"`
+	SharedSF               string       `json:"shared_sf,omitempty"`
 }
 
 // CNIArgs extends types.NetConf for ovs-cni args and contains the MTU value
@@ -66,6 +67,7 @@ type CachedNetConf struct {
 	Netconf       *NetConf
 	OrigIfName    string
 	UserspaceMode bool
+	Netns         string
 }
 
 // CachedPrevResultNetConf containing PrevResult.

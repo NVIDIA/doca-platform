@@ -23,6 +23,7 @@ import (
 
 	cnitypes "github.com/nvidia/doca-platform/internal/cni/dpf-ovs-cni/types"
 
+	"github.com/containernetworking/cni/pkg/skel"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -49,6 +50,35 @@ var _ = Describe("plugin helpers", func() {
 		It("rejects a retry count below one", func() {
 			err := waitLinkUp(context.Background(), nil, "pf0vf0", 0, 0)
 			Expect(err).To(MatchError(ContainSubstring("retryCount must be at least 1")))
+		})
+	})
+
+	Describe("isSharedSFVlan", func() {
+		It("is true only for an interface other than the shared SF itself", func() {
+			Expect(isSharedSFVlan(&cnitypes.NetConf{}, "p0_if")).To(BeFalse())
+			Expect(isSharedSFVlan(&cnitypes.NetConf{SharedSF: "hbn_shared"}, "hbn_shared")).To(BeFalse())
+			Expect(isSharedSFVlan(&cnitypes.NetConf{SharedSF: "hbn_shared"}, "pf0vf10_if")).To(BeTrue())
+		})
+	})
+
+	Describe("sharedSFVlanNetns", func() {
+		It("uses the netns ADD cached, so a DEL without CNI_NETNS still finds the ports", func() {
+			cache := &cnitypes.CachedNetConf{Netns: "/var/run/netns/cni-6f1c2c1e"}
+			Expect(sharedSFVlanNetns(cache, &skel.CmdArgs{})).To(Equal("/var/run/netns/cni-6f1c2c1e"))
+		})
+
+		It("falls back to CNI_NETNS for a cache without a netns", func() {
+			args := &skel.CmdArgs{Netns: "/var/run/netns/cni-6f1c2c1e"}
+			Expect(sharedSFVlanNetns(&cnitypes.CachedNetConf{}, args)).To(Equal("/var/run/netns/cni-6f1c2c1e"))
+		})
+	})
+
+	Describe("addSharedSFVlan", func() {
+		It("rejects a bridge other than br-hbn before touching OVS", func() {
+			args := &skel.CmdArgs{ContainerID: "c1", IfName: "b21c1pf0vf11h", Netns: "/proc/1/ns/net"}
+			netconf := &cnitypes.NetConf{BrName: "br-sfc", SharedSF: "hbn_shared"}
+			err := addSharedSFVlan(context.Background(), nil, args, netconf, "ns/pod", "pod-uid", 1500)
+			Expect(err).To(MatchError(ContainSubstring("needs bridge br-hbn, not br-sfc")))
 		})
 	})
 })
