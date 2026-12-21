@@ -43,16 +43,10 @@ const (
 	// released resources for a terminating entry.
 	ResourceReleased conditions.ConditionType = "ResourceReleased"
 
-	// RepresentorPresent indicates whether the representor of the interface
-	// of a NodeServiceInterfaces entry exists on the DPU. It is False with the
-	// reason Pending while the representor of a VF does not exist, which is
-	// the case until the VF is created, for a host VF on the host. It is
-	// False with the reason Error while another representor does not exist,
-	// and while the lookup of the representor fails, because it is not known
-	// then whether the representor exists. It is True for an interface type
-	// that has no representor lookup, and it does not change if the entry
-	// fails after the lookup. The condition reports a fact only: whether the
-	// entry is Ready is decided separately.
+	// RepresentorPresent reflects whether the representor of the interface of
+	// a NodeServiceInterfaces entry is present on the DPU. Whether it gates
+	// the Ready condition of the entry depends on the missingRepresentorPolicy
+	// of the VF.
 	RepresentorPresent conditions.ConditionType = "RepresentorPresent"
 
 	// NodeServiceInterfacesFinalizer is set on a NodeServiceInterfaces when it

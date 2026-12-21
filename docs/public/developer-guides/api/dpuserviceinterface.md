@@ -197,9 +197,8 @@ spec:
 * With `Tolerate`, the `DPUServiceInterface`, a `DPUServiceChain` that uses it and the DPU become `Ready` before
   the VF exists on the host. A `Ready` DPU does not tell then that the VF is connected. `RepresentorsPresent` of the
   `DPUServiceInterface` and of the `DPUServiceChain` still tells whether the representor exists.
-* `Tolerate` is meant for a host VF, but it is not restricted to one. It applies to every VF, whatever its
-  `vf.nicSelector.controllerNumber`. For a VF of the DPU itself, which the DPU creates, it hides a VF that is missing
-  by mistake.
+* Use `Tolerate` only for a host VF. Other VFs are not supported. DPF does not check this: for a VF of the DPU
+  itself, which the DPU creates, `Tolerate` hides a VF that is missing by mistake.
 * All other failures still keep the interface from being Ready.
 * The field has no effect for a VF with a `virtualNetwork`, and no effect if the feature gate `NSIPathForSFC` is
   disabled.

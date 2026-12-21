@@ -2395,12 +2395,14 @@ func verifyMissingHostVFTolerated(ctx context.Context, c client.Client, dpuDeplo
 }
 
 // verifyReadyWithMissingRepresentor verifies that obj is Ready and reports in RepresentorsPresent that a VF
-// representor does not exist yet.
+// representor does not exist yet. Both conditions must be reported for the current generation of obj.
 func verifyReadyWithMissingRepresentor(g Gomega, obj conditions.GetSet) {
+	// conditions.IsTrue also requires ObservedGeneration == Generation.
 	g.Expect(conditions.IsTrue(obj, conditions.TypeReady)).To(BeTrue())
 	g.Expect(conditions.Get(obj, dpuservicev1.ConditionRepresentorsPresent)).To(And(
 		HaveField("Status", metav1.ConditionFalse),
 		HaveField("Reason", string(conditions.ReasonPending)),
+		HaveField("ObservedGeneration", obj.GetGeneration()),
 	))
 }
 
