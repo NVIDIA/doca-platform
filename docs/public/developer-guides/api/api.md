@@ -5947,7 +5947,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `ports` _[DPUDeploymentPort](#dpudeploymentport) array_ | Ports contains the ports of the switch |  | MaxItems: 50 <br />MinItems: 1 <br />Required: \{\} <br /> |
+| `ports` _[DPUDeploymentPort](#dpudeploymentport) array_ | Ports contains the ports of the switch |  | MaxItems: 254 <br />MinItems: 1 <br />Required: \{\} <br /> |
 | `serviceMTU` _integer_ | ServiceMTU of the switch<br />The default is 1500. | 1500 | Maximum: 9216 <br />Minimum: 1280 <br />Optional: \{\} <br /> |
 
 
@@ -6124,7 +6124,7 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `deploymentServiceName` _string_ | DeploymentServiceName is the name of the DPU service this configuration<br />refers to. It must match .spec.deploymentServiceName of a<br />DPUServiceTemplate object and one of the keys in .spec.services of a<br />DPUDeployment object. |  | MaxLength: 28 <br />MinLength: 1 <br />Required: \{\} <br /> |
 | `serviceConfiguration` _[ServiceConfiguration](#serviceconfiguration)_ | ServiceConfiguration contains fields that are configured on the generated<br />DPUService. |  | Optional: \{\} <br /> |
-| `interfaces` _[ServiceInterfaceTemplate](#serviceinterfacetemplate) array_ | Interfaces specifies the DPUServiceInterface to be generated for the<br />generated DPUService. |  | MaxItems: 50 <br />MinItems: 1 <br />Optional: \{\} <br /> |
+| `interfaces` _[ServiceInterfaceTemplate](#serviceinterfacetemplate) array_ | Interfaces specifies the DPUServiceInterface to be generated for the<br />generated DPUService. |  | MaxItems: 254 <br />MinItems: 1 <br />Optional: \{\} <br /> |
 | `upgradePolicy` _[UpgradePolicy](#upgradepolicy)_ | UpgradePolicy contains the configuration for the upgrade process | \{  \} | Required: \{\} <br /> |
 
 
@@ -6526,7 +6526,7 @@ _Appears in:_
 | `serviceID` _string_ | ServiceID is the ID of the service that the DPUService is<br />associated with. |  | Optional: \{\} <br /> |
 | `serviceDaemonSet` _[ServiceDaemonSetValues](#servicedaemonsetvalues)_ | ServiceDaemonSet specifies the configuration for the ServiceDaemonSet. |  | Optional: \{\} <br /> |
 | `deployInCluster` _boolean_ | DeployInCluster indicates if the DPUService Helm Chart will be deployed<br />on the Host cluster. Default to false. |  | Optional: \{\} <br /> |
-| `interfaces` _string array_ | Interfaces specifies the DPUServiceInterface names that the DPUService<br />uses in the same namespace. |  | MaxItems: 50 <br />MinItems: 1 <br />Optional: \{\} <br /> |
+| `interfaces` _string array_ | Interfaces specifies the DPUServiceInterface names that the DPUService<br />uses in the same namespace. |  | MaxItems: 254 <br />MinItems: 1 <br />Optional: \{\} <br /> |
 | `paused` _boolean_ | Paused indicates that the DPUService is paused.<br />Underlying resources are also paused when this is set to true.<br />No deletion of resources will occur when this is set to true. |  | Optional: \{\} <br /> |
 | `configPorts` _[ConfigPorts](#configports)_ | ConfigPorts defines the desired state of port configurations for a<br />DPUService. This struct determines how ports are exposed from the DPU to<br />the host cluster. A DPUService can only have a single ServiceType across<br />all ports. |  | Optional: \{\} <br /> |
 | `security` _[DPUServiceSecurity](#dpuservicesecurity)_ | Security contains security-related settings for the DPUService. |  | Optional: \{\} <br /> |
@@ -6673,7 +6673,7 @@ _Appears in:_
 | `flavor` _string_ | Flavor is the name of the DPUFlavor object to be used in this<br />DPUDeployment. It must be in the same namespace as the DPUDeployment.<br />Exactly one of flavor or flavorTemplate must be set (mutually exclusive). |  | MinLength: 1 <br />Optional: \{\} <br /> |
 | `flavorTemplate` _string_ | FlavorTemplate is the name of the DPUFlavorTemplate object to be rendered<br />per-DPU (against each DPUDevice.spec.values) into a generated DPUFlavor.<br />It must be in the same namespace as the DPUDeployment. Exactly one of<br />flavor or flavorTemplate must be set (mutually exclusive). |  | MinLength: 1 <br />Optional: \{\} <br /> |
 | `astraEnabled` _boolean_ | AstraEnabled indicates whether E/W NIC configuration (Astra) is enabled |  | Optional: \{\} <br /> |
-| `dpuSets` _[DPUSet](#dpuset) array_ | DPUSets contains configuration for each DPUSet that is going to be<br />created by the DPUDeployment |  | MaxItems: 50 <br />MinItems: 1 <br />Optional: \{\} <br /> |
+| `dpuSets` _[DPUSet](#dpuset) array_ | DPUSets contains configuration for each DPUSet that is going to be<br />created by the DPUDeployment |  | MaxItems: 256 <br />MinItems: 1 <br />Optional: \{\} <br /> |
 | `nodeEffect` _[Action](#action)_ | NodeEffect is the effect the DPU has on Nodes during provisioning. |  | Required: \{\} <br /> |
 | `dpuSetStrategy` _[DPUSetStrategy](#dpusetstrategy)_ | DPUSetStrategy is the strategy to use for the DPUSets created by<br />the DPUDeployment. |  | Required: \{\} <br /> |
 | `secureBoot` _boolean_ | SecureBoot specifies whether UEFI Secure Boot should be enabled. |  | Optional: \{\} <br /> |
@@ -7246,7 +7246,7 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `node` _string_ | Node where this ServiceChain applies to |  | Optional: \{\} <br /> |
-| `switches` _[Switch](#switch) array_ | The switches of the ServiceChain, order is significant |  | MaxItems: 50 <br />MinItems: 1 <br />Required: \{\} <br /> |
+| `switches` _[Switch](#switch) array_ | The switches of the ServiceChain, order is significant |  | MaxItems: 254 <br />MinItems: 1 <br />Required: \{\} <br /> |
 
 
 #### ServiceChainSpecTemplate
@@ -7298,7 +7298,7 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `upgradePolicy` _[UpgradePolicy](#upgradepolicy)_ | UpgradePolicy contains the configuration for the upgrade process | \{  \} | Required: \{\} <br /> |
-| `switches` _[DPUDeploymentSwitch](#dpudeploymentswitch) array_ | Switches is the list of switches that form the service chain |  | MaxItems: 50 <br />MinItems: 1 <br />Required: \{\} <br /> |
+| `switches` _[DPUDeploymentSwitch](#dpudeploymentswitch) array_ | Switches is the list of switches that form the service chain |  | MaxItems: 254 <br />MinItems: 1 <br />Required: \{\} <br /> |
 
 
 #### ServiceConfiguration
@@ -7661,7 +7661,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `ports` _[Port](#port) array_ | Ports of the switch |  | MaxItems: 50 <br />MinItems: 1 <br />Required: \{\} <br /> |
+| `ports` _[Port](#port) array_ | Ports of the switch |  | MaxItems: 254 <br />MinItems: 1 <br />Required: \{\} <br /> |
 | `serviceMTU` _integer_ | ServiceMTU of the switch<br />The default is 1500. | 1500 | Maximum: 9216 <br />Minimum: 1280 <br />Optional: \{\} <br /> |
 
 

@@ -151,7 +151,7 @@ type ServiceChains struct {
 	// Switches is the list of switches that form the service chain
 	// +required
 	// +kubebuilder:validation:MinItems=1
-	// +kubebuilder:validation:MaxItems=50
+	// +kubebuilder:validation:MaxItems=254
 	Switches []DPUDeploymentSwitch `json:"switches"`
 }
 
@@ -218,7 +218,7 @@ type DPUs struct {
 	// created by the DPUDeployment
 	// +optional
 	// +kubebuilder:validation:MinItems=1
-	// +kubebuilder:validation:MaxItems=50
+	// +kubebuilder:validation:MaxItems=256
 	// +kubebuilder:validation:XValidation:rule="self.all(x, self.exists_one(y, y.nameSuffix == x.nameSuffix))", message="DPUSet.NameSuffix values must be unique"
 	DPUSets []DPUSet `json:"dpuSets,omitempty"`
 
@@ -323,7 +323,7 @@ type LocalObjectDependency struct {
 type DPUDeploymentSwitch struct {
 	// Ports contains the ports of the switch
 	// +kubebuilder:validation:MinItems=1
-	// +kubebuilder:validation:MaxItems=50
+	// +kubebuilder:validation:MaxItems=254
 	// +required
 	Ports []DPUDeploymentPort `json:"ports"`
 

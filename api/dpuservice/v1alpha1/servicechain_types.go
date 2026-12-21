@@ -36,7 +36,7 @@ type ServiceChainSpec struct {
 	Node *string `json:"node,omitempty"`
 	// The switches of the ServiceChain, order is significant
 	// +kubebuilder:validation:MinItems=1
-	// +kubebuilder:validation:MaxItems=50
+	// +kubebuilder:validation:MaxItems=254
 	// +required
 	Switches []Switch `json:"switches"`
 }
@@ -45,7 +45,7 @@ type ServiceChainSpec struct {
 type Switch struct {
 	// Ports of the switch
 	// +kubebuilder:validation:MinItems=1
-	// +kubebuilder:validation:MaxItems=50
+	// +kubebuilder:validation:MaxItems=254
 	// +required
 	Ports []Port `json:"ports"`
 

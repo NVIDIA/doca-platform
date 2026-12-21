@@ -307,7 +307,7 @@ spec:
                       - message: only one of dpuSelector or dpuDeviceSelector can
                           be specified
                         rule: '!(has(self.dpuSelector) && has(self.dpuDeviceSelector))'
-                    maxItems: 50
+                    maxItems: 256
                     minItems: 1
                     type: array
                     x-kubernetes-validations:
@@ -574,7 +574,7 @@ spec:
                                 specified
                               rule: (has(self.service) && !has(self.serviceInterface))
                                 || (!has(self.service) && has(self.serviceInterface))
-                          maxItems: 50
+                          maxItems: 254
                           minItems: 1
                           type: array
                         serviceMTU:
@@ -588,7 +588,7 @@ spec:
                       required:
                       - ports
                       type: object
-                    maxItems: 50
+                    maxItems: 254
                     minItems: 1
                     type: array
                   upgradePolicy:

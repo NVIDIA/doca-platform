@@ -323,7 +323,7 @@ spec:
                                         required:
                                         - serviceInterface
                                         type: object
-                                      maxItems: 50
+                                      maxItems: 254
                                       minItems: 1
                                       type: array
                                     serviceMTU:
@@ -337,7 +337,7 @@ spec:
                                   required:
                                   - ports
                                   type: object
-                                maxItems: 50
+                                maxItems: 254
                                 minItems: 1
                                 type: array
                             required:

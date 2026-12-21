@@ -74,7 +74,7 @@ type DPUServiceConfigurationSpec struct {
 	// Interfaces specifies the DPUServiceInterface to be generated for the
 	// generated DPUService.
 	// +kubebuilder:validation:MinItems=1
-	// +kubebuilder:validation:MaxItems=50
+	// +kubebuilder:validation:MaxItems=254
 	// +optional
 	Interfaces []ServiceInterfaceTemplate `json:"interfaces,omitempty"`
 

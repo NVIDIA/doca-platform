@@ -86,7 +86,7 @@ spec:
                   - name
                   - network
                   type: object
-                maxItems: 50
+                maxItems: 254
                 minItems: 1
                 type: array
               serviceConfiguration:

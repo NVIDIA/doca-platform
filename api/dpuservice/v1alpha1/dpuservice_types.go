@@ -171,7 +171,7 @@ type DPUServiceSpec struct {
 	// Interfaces specifies the DPUServiceInterface names that the DPUService
 	// uses in the same namespace.
 	// +kubebuilder:validation:MinItems=1
-	// +kubebuilder:validation:MaxItems=50
+	// +kubebuilder:validation:MaxItems=254
 	// +optional
 	Interfaces []string `json:"interfaces,omitempty"`
 

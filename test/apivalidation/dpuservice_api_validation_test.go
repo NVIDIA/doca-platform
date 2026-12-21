@@ -368,6 +368,26 @@ var _ = Describe("API Validations for DPUService", func() {
 			dpuService.Spec.Security = nil
 			Expect(testClient.Update(ctx, dpuService)).To(HaveOccurred())
 		})
+
+		DescribeTable("Validates interfaces MaxItems", func(n int, expectError bool) {
+			dpuService := getMinimalDPUService(testNS.Name)
+			dpuService.Spec.ServiceID = ptr.To("someserviceid")
+			interfaces := make([]string, 0, n)
+			for i := 0; i < n; i++ {
+				interfaces = append(interfaces, fmt.Sprintf("iface-%d", i))
+			}
+			dpuService.Spec.Interfaces = interfaces
+
+			err := testClient.Create(ctx, dpuService)
+			if expectError {
+				Expect(err).To(HaveOccurred())
+			} else {
+				Expect(err).ToNot(HaveOccurred())
+			}
+		},
+			Entry("accepts 254 items", 254, false),
+			Entry("rejects 255 items", 255, true),
+		)
 	})
 })
 
@@ -537,6 +557,27 @@ var _ = Describe("API Validations for DPUDeployment related objects", func() {
 			dpuServiceConfiguration.Spec.Interfaces[0].Name = utilrand.String(15)
 			Expect(testClient.Create(ctx, dpuServiceConfiguration)).To(Succeed())
 		})
+		DescribeTable("Validates interfaces MaxItems", func(n int, expectError bool) {
+			dpuServiceConfiguration := getMinimalDPUServiceConfiguration(testNS.Name)
+			interfaces := make([]dpuservicev1.ServiceInterfaceTemplate, 0, n)
+			for i := 0; i < n; i++ {
+				interfaces = append(interfaces, dpuservicev1.ServiceInterfaceTemplate{
+					Name:    fmt.Sprintf("iface-%d", i),
+					Network: "somenad",
+				})
+			}
+			dpuServiceConfiguration.Spec.Interfaces = interfaces
+
+			err := testClient.Create(ctx, dpuServiceConfiguration)
+			if expectError {
+				Expect(err).To(HaveOccurred())
+			} else {
+				Expect(err).ToNot(HaveOccurred())
+			}
+		},
+			Entry("accepts 254 items", 254, false),
+			Entry("rejects 255 items", 255, true),
+		)
 	})
 	Context("When checking the DPUDeployment API validations", func() {
 		DescribeTable("validates nodeEffect actions", func(nodeEffect provisioningv1.Action, expectError bool) {
@@ -813,6 +854,152 @@ var _ = Describe("API Validations for DPUDeployment related objects", func() {
 			Entry("only flavorTemplate set", nil, ptr.To("sometemplate"), false),
 			Entry("flavor set to empty string", ptr.To(""), nil, true),
 			Entry("flavorTemplate set to empty string", nil, ptr.To(""), true),
+		)
+		DescribeTable("Validates serviceChains.switches MaxItems", func(n int, expectError bool) {
+			dpuDeployment := getMinimalDPUDeployment(testNS.Name)
+			dpuDeployment.Spec.DPUs.BFB = ptr.To("somebfb")
+			switches := make([]dpuservicev1.DPUDeploymentSwitch, 0, n)
+			for i := 0; i < n; i++ {
+				switches = append(switches, dpuservicev1.DPUDeploymentSwitch{
+					Ports: []dpuservicev1.DPUDeploymentPort{
+						{
+							Service: &dpuservicev1.DPUDeploymentService{
+								InterfaceName: "someinterface",
+								Name:          "someservice",
+							},
+						},
+					},
+				})
+			}
+			dpuDeployment.Spec.ServiceChains.Switches = switches
+
+			err := testClient.Create(ctx, dpuDeployment)
+			if expectError {
+				Expect(err).To(HaveOccurred())
+			} else {
+				Expect(err).ToNot(HaveOccurred())
+			}
+		},
+			Entry("accepts 254 switches", 254, false),
+			Entry("rejects 255 switches", 255, true),
+		)
+		DescribeTable("Validates serviceChains.switches[].ports MaxItems", func(n int, expectError bool) {
+			dpuDeployment := getMinimalDPUDeployment(testNS.Name)
+			dpuDeployment.Spec.DPUs.BFB = ptr.To("somebfb")
+			ports := make([]dpuservicev1.DPUDeploymentPort, 0, n)
+			for i := 0; i < n; i++ {
+				ports = append(ports, dpuservicev1.DPUDeploymentPort{
+					Service: &dpuservicev1.DPUDeploymentService{
+						InterfaceName: "someinterface",
+						Name:          "someservice",
+					},
+				})
+			}
+			dpuDeployment.Spec.ServiceChains.Switches[0].Ports = ports
+
+			err := testClient.Create(ctx, dpuDeployment)
+			if expectError {
+				Expect(err).To(HaveOccurred())
+			} else {
+				Expect(err).ToNot(HaveOccurred())
+			}
+		},
+			Entry("accepts 254 ports", 254, false),
+			Entry("rejects 255 ports", 255, true),
+		)
+		DescribeTable("Validates dpus.dpuSets MaxItems", func(n int, expectError bool) {
+			dpuDeployment := getMinimalDPUDeployment(testNS.Name)
+			dpuDeployment.Spec.DPUs.BFB = ptr.To("somebfb")
+			dpuSets := make([]dpuservicev1.DPUSet, 0, n)
+			for i := 0; i < n; i++ {
+				dpuSets = append(dpuSets, dpuservicev1.DPUSet{NameSuffix: fmt.Sprintf("set-%d", i)})
+			}
+			dpuDeployment.Spec.DPUs.DPUSets = dpuSets
+
+			err := testClient.Create(ctx, dpuDeployment)
+			if expectError {
+				Expect(err).To(HaveOccurred())
+			} else {
+				Expect(err).ToNot(HaveOccurred())
+			}
+		},
+			Entry("accepts 256 DPUSets", 256, false),
+			Entry("rejects 257 DPUSets", 257, true),
+		)
+	})
+})
+
+var _ = Describe("API Validations for ServiceChain", func() {
+	var testNS *corev1.Namespace
+	BeforeEach(func() {
+		By("Creating the namespaces")
+		testNS = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "testns-"}}
+		Expect(testClient.Create(ctx, testNS)).To(Succeed())
+		DeferCleanup(testClient.Delete, ctx, testNS)
+	})
+
+	Context("When checking the ServiceChain API validations", func() {
+		DescribeTable("Validates switches MaxItems", func(n int, expectError bool) {
+			switches := make([]dpuservicev1.Switch, 0, n)
+			for i := 0; i < n; i++ {
+				switches = append(switches, dpuservicev1.Switch{
+					Ports: []dpuservicev1.Port{
+						{
+							ServiceInterface: dpuservicev1.ServiceIfc{
+								MatchLabels: map[string]string{"port": fmt.Sprintf("p-%d", i)},
+							},
+						},
+					},
+				})
+			}
+			serviceChain := &dpuservicev1.ServiceChain{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-servicechain",
+					Namespace: testNS.Name,
+				},
+				Spec: dpuservicev1.ServiceChainSpec{
+					Switches: switches,
+				},
+			}
+
+			err := testClient.Create(ctx, serviceChain)
+			if expectError {
+				Expect(err).To(HaveOccurred())
+			} else {
+				Expect(err).ToNot(HaveOccurred())
+			}
+		},
+			Entry("accepts 254 switches", 254, false),
+			Entry("rejects 255 switches", 255, true),
+		)
+		DescribeTable("Validates switches[].ports MaxItems", func(n int, expectError bool) {
+			ports := make([]dpuservicev1.Port, 0, n)
+			for i := 0; i < n; i++ {
+				ports = append(ports, dpuservicev1.Port{
+					ServiceInterface: dpuservicev1.ServiceIfc{
+						MatchLabels: map[string]string{"port": fmt.Sprintf("p-%d", i)},
+					},
+				})
+			}
+			serviceChain := &dpuservicev1.ServiceChain{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-servicechain",
+					Namespace: testNS.Name,
+				},
+				Spec: dpuservicev1.ServiceChainSpec{
+					Switches: []dpuservicev1.Switch{{Ports: ports}},
+				},
+			}
+
+			err := testClient.Create(ctx, serviceChain)
+			if expectError {
+				Expect(err).To(HaveOccurred())
+			} else {
+				Expect(err).ToNot(HaveOccurred())
+			}
+		},
+			Entry("accepts 254 ports", 254, false),
+			Entry("rejects 255 ports", 255, true),
 		)
 	})
 })
