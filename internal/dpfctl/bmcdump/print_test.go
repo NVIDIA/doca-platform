@@ -506,6 +506,26 @@ func TestCollectPrintsAResultWhenTheBMCFails(t *testing.T) {
 	g.Expect(result["error"]).To(ContainSubstring(http.StatusText(http.StatusNotFound)))
 }
 
+// The caller prints no error of its own when the logs are printed, so invalid options must end
+// with a result line too.
+func TestCollectPrintsAResultWhenTheOptionsAreInvalid(t *testing.T) {
+	g := NewWithT(t)
+	var out bytes.Buffer
+
+	err := Collect(context.Background(), nil, CollectOptions{
+		BMCAddress: "10.0.0.10",
+		PrintLogs:  &out,
+	})
+
+	g.Expect(err).To(HaveOccurred())
+	lines := decodeLines(t, out.String())
+	g.Expect(lines[0]).To(HaveKeyWithValue("source", "header"))
+	result := lines[len(lines)-1]
+	g.Expect(result).To(HaveKeyWithValue("source", "result"))
+	g.Expect(result).To(HaveKeyWithValue("ok", false))
+	g.Expect(result["error"]).To(ContainSubstring("password file"))
+}
+
 func TestCollectDoesNotPrintDumpsOfAnEarlierRun(t *testing.T) {
 	g := NewWithT(t)
 

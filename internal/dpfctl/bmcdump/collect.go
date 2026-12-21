@@ -95,16 +95,6 @@ type CollectOptions struct {
 // Collect resolves DPUDevice BMC endpoints, creates diagnostic dumps, waits for
 // completion, and downloads the dump archive and supporting JSON artifacts.
 func Collect(ctx context.Context, c client.Client, opts CollectOptions) (err error) {
-	if err := opts.validate(); err != nil {
-		return err
-	}
-	opts = opts.withDefaults()
-	if !opts.StopAt.IsZero() {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithDeadline(ctx, opts.StopAt)
-		defer cancel()
-	}
-
 	// What has to happen on every way out, in this order: the logs are printed from the dumps
 	// before anything removes them.
 	var out *logOutput
@@ -133,6 +123,16 @@ func Collect(ctx context.Context, c client.Client, opts CollectOptions) (err err
 		// The output is a stream of JSON lines for a log pipeline, so nothing else may be printed.
 		opts.Quiet = true
 		out = newLogOutput(opts)
+	}
+	// Checked after the output is set up, so invalid options are reported in a result line too.
+	if err := opts.validate(); err != nil {
+		return err
+	}
+	opts = opts.withDefaults()
+	if !opts.StopAt.IsZero() {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, opts.StopAt)
+		defer cancel()
 	}
 	if !opts.Quiet {
 		util.Step("Collecting BMC diagnostic dumps")
@@ -228,7 +228,7 @@ func resolveTargets(ctx context.Context, c client.Client, opts CollectOptions) (
 	}}, nil
 }
 
-// validate rejects option combinations before anything is read or written.
+// validate rejects option combinations before anything is collected.
 func (o CollectOptions) validate() error {
 	if o.BMCAddress != "" {
 		if o.PasswordFile == "" {

@@ -130,7 +130,8 @@ dpfctl dump bmc --bmc-address 10.0.110.122 --password-file ./bmc-password --ca-c
 `--print-logs` prints the collection to standard output as JSON lines, one object per line, and prints nothing else.
 The first line is a header, with the serial and any `--header key=value` fields. The last line is the result: whether
 the collection succeeded, which dumps were collected, what became of the archive, and how many lines were printed and
-dropped. In between are the useful logs of the dumps:
+dropped. When the collection failed, the result line carries the error in its `error` field. In between are the useful
+logs of the dumps:
 
 | `source`   | Content                                                                 |
 |------------|-------------------------------------------------------------------------|

@@ -162,6 +162,9 @@ func runDumpBMC(cmd *cobra.Command) error {
 		}
 	}
 
+	// With --print-logs the result line carries the error, and cobra printing it again would add
+	// lines that are not JSON.
+	cmd.SilenceErrors = opts.PrintLogs != nil
 	return bmcdump.Collect(ctx, c, opts)
 }
 

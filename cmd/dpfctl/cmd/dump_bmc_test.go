@@ -17,6 +17,7 @@ limitations under the License.
 package cmd
 
 import (
+	"bytes"
 	"os"
 	"testing"
 	"time"
@@ -109,6 +110,42 @@ func TestDumpBMCCollectOptionsMapsTheLogPrintingFlags(t *testing.T) {
 	g.Expect(opts.Header).To(Equal(map[string]string{
 		"trigger": "failure", "dpu": "dpu-1", "failed_reason": "InstallationTimeout",
 	}))
+}
+
+// The result line already carries the error, and the log must hold JSON lines only.
+func TestDumpBMCPrintsTheErrorOnlyWithoutPrintLogs(t *testing.T) {
+	for name, tc := range map[string]struct {
+		printLogs string
+		stderr    OmegaMatcher
+	}{
+		"with --print-logs": {
+			printLogs: "--print-logs=true",
+			stderr:    BeEmpty(),
+		},
+		"without --print-logs": {
+			printLogs: "--print-logs=false",
+			stderr:    HavePrefix("Error: "),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := NewWithT(t)
+			var stderr bytes.Buffer
+			t.Cleanup(func() { dumpBMCOpts = dumpBMCFlags{} })
+			// A command of its own, so nothing is left behind on the real one.
+			cmd := &cobra.Command{
+				SilenceUsage: true,
+				RunE:         dumpBMCCmd.RunE,
+			}
+			addDumpBMCFlags(cmd)
+			cmd.SetErr(&stderr)
+			// No password file, so the collection fails before it contacts anything.
+			cmd.SetArgs([]string{"--bmc-address", "127.0.0.1", tc.printLogs})
+
+			g.Expect(cmd.Execute()).NotTo(Succeed())
+
+			g.Expect(stderr.String()).To(tc.stderr)
+		})
+	}
 }
 
 func TestDumpBMCCollectOptionsPrintsNoLogsByDefault(t *testing.T) {
