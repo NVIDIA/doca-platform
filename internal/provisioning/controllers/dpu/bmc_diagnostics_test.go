@@ -311,6 +311,7 @@ func TestBMCDiagnosticsNamesTheFailedStep(t *testing.T) {
 	failedAt := time.Date(2026, 11, 22, 10, 29, 0, 0, time.UTC)
 	dpu := &provisioningv1.DPU{
 		Status: provisioningv1.DPUStatus{
+			Phase: provisioningv1.DPUError,
 			Conditions: []metav1.Condition{
 				{
 					Type:               provisioningv1.DPUCondOSInstalled.String(),
@@ -338,6 +339,55 @@ func TestBMCDiagnosticsNamesTheFailedStep(t *testing.T) {
 
 	g.Expect(failed).NotTo(BeNil())
 	g.Expect(failed.Type).To(Equal(provisioningv1.DPUCondOSInstalled.String()))
+}
+
+// TestBMCDiagnosticsNamesNoFailedStepBeforeTheDPUFails checks that a collection requested while the
+// DPU is provisioning does not report a step that is still in progress as the failure.
+func TestBMCDiagnosticsNamesNoFailedStepBeforeTheDPUFails(t *testing.T) {
+	env := newDiagEnv(t)
+	env.update(func(dpu *provisioningv1.DPU) {
+		requested(dpu)
+		dpu.Status.Conditions = []metav1.Condition{
+			{
+				Type:               provisioningv1.DPUCondBFBTransferred.String(),
+				Status:             metav1.ConditionFalse,
+				Reason:             "TaskProgress",
+				LastTransitionTime: metav1.Now(),
+			},
+		}
+	})
+	env.reconcile(2)
+
+	env.g.Expect(env.jobs()).To(HaveLen(1))
+	command := env.jobs()[0].Spec.Template.Spec.Containers[0].Command
+	env.g.Expect(command).To(ContainElement("trigger=request"))
+	env.g.Expect(command).NotTo(ContainElement(HavePrefix("failed_")))
+}
+
+// TestBMCDiagnosticsNamesTheFailedStepOfADeletedDPU checks that a collection that was accepted for a
+// failed DPU still names the failure when the DPU is deleted before the Job is created.
+func TestBMCDiagnosticsNamesTheFailedStepOfADeletedDPU(t *testing.T) {
+	env := newDiagEnv(t)
+	env.update(func(dpu *provisioningv1.DPU) {
+		inError(dpu)
+		dpu.Status.Conditions = []metav1.Condition{
+			{
+				Type:               provisioningv1.DPUCondOSInstalled.String(),
+				Status:             metav1.ConditionFalse,
+				Reason:             "InstallationTimeout",
+				LastTransitionTime: metav1.Now(),
+			},
+		}
+	})
+	env.expectCondition(env.reconcile(1), metav1.ConditionUnknown, "Waiting")
+
+	env.update(func(dpu *provisioningv1.DPU) { dpu.Status.Phase = provisioningv1.DPUDeleting })
+	env.reconcile(1)
+
+	env.g.Expect(env.jobs()).To(HaveLen(1))
+	command := env.jobs()[0].Spec.Template.Spec.Containers[0].Command
+	env.g.Expect(command).To(ContainElement("trigger=failure"))
+	env.g.Expect(command).To(ContainElement("failed_condition=OSInstalled"))
 }
 
 func TestBMCDiagnosticsJobResults(t *testing.T) {

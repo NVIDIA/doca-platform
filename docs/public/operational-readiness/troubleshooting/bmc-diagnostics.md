@@ -49,6 +49,9 @@ the result:
 {"source":"result","ok":true,"dumps":["manager","system"],"archive":"stored","lines":4211,"dropped":0}
 ```
 
+The header has the `failed_condition`, `failed_reason` and `failed_at` fields only when the DPU has
+failed. A collection that was requested for a DPU that is still provisioning or is ready has none.
+
 At most 4 MB is printed. Beyond that the oldest event-log lines are dropped and counted in `dropped`;
 they stay in the archive.
 

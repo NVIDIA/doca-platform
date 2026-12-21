@@ -599,8 +599,14 @@ func (r *DPUReconciler) bmcDiagnosticsJob(ctx context.Context, dpu *provisioning
 
 // newestFailedCondition returns what the DPU last failed on, for the header of the collection: the
 // DPU does not store the phase it failed in. Ready only sums up the others and Provisioned mirrors
-// the phase.
+// the phase. A DPU that has not failed has none: a step in progress also has a False condition.
+// A failed DPU that is being deleted has left the Error phase, so the record of the collection
+// counts too.
 func newestFailedCondition(dpu *provisioningv1.DPU) *metav1.Condition {
+	collectsFailure := dpu.Status.BMCDiagnostics != nil && ptr.Deref(dpu.Status.BMCDiagnostics.FailureCollected, false)
+	if dpu.Status.Phase != provisioningv1.DPUError && !collectsFailure {
+		return nil
+	}
 	var newest *metav1.Condition
 	for i := range dpu.Status.Conditions {
 		c := &dpu.Status.Conditions[i]
