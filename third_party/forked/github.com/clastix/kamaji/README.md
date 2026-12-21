@@ -1,4 +1,4 @@
-Forked from https://github.com/clastix/kamaji@26.10.4-edge / c99acc0adde9f85b0cb1bdc0117c11677fda1020 to prevent an import of Kamaji as library to:
+Forked from https://github.com/clastix/kamaji@26.12.4-edge / d0c56578b9d77f9dd3071a24f685d554dba5a6ba to prevent an import of Kamaji as library to:
 
 1. Use strong types for Kamaji objects.
 2. Avoid adding a large number of dependencies to the go.mod.

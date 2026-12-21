@@ -26,7 +26,7 @@ and purposes:
 | [argo-cd]                 | 10.2.2  | GitOps continuous delivery tool for Kubernetes, necessary for DPUService integration           | Yes         | Pre-installation      |
 | [node-feature-discovery]  | 0.19.0  | Discovers and advertises hardware features and capabilities of DPUs in the cluster             | Yes         | Pre-installation      |
 | [maintenance-operator]    | 0.4.0   | Manages node maintenance operations and ensures graceful handling of node updates              | Yes         | Pre-installation      |
-| [kamaji]                  | 1.5.0   | Kubernetes cluster management platform for creating and managing the DPU Kubernetes clusters   | Conditional | Pre-installation      |
+| [kamaji]                  | 1.5.1-etcd.3.5.37 | Kubernetes cluster management platform for creating and managing the DPU Kubernetes clusters   | Conditional | Pre-installation      |
 | [local-path-provisioner]  | 0.0.36  | Provides the `local-path` storage class used by the default Kamaji etcd configuration          | Conditional | Pre-installation      |
 | [openbao]                 | 0.28.6  | Secrets management service that can be used as a backend for secret storage workflows          | No          | Pre-installation      |
 | [external-secrets]        | 2.8.0   | Synchronizes secrets from external secret stores into Kubernetes Secrets                       | No          | Pre-installation      |
@@ -631,7 +631,7 @@ kamaji-etcd:
     name: default
 image:
   repository: ghcr.io/nvidia/kamaji
-  tag: v1.37.0-26.10.4
+  tag: v1.37.0-26.12.4
   pullPolicy: Always
 ```
 

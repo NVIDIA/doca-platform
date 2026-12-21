@@ -94,7 +94,7 @@ releases:
     namespace: "{{ .Values.namespaces.kamaji }}"
     createNamespace: true
     chart: oci://ghcr.io/nvidia/charts/kamaji
-    version: 1.5.0
+    version: 1.5.1-etcd.3.5.37
     timeout: 600
     labels:
       app: kamaji
@@ -105,7 +105,7 @@ releases:
     hooks:
       - events: [ "preapply" ]
         command: "./hooks/apply-crds.sh"
-        args: ["oci://ghcr.io/nvidia/charts/kamaji", "1.5.0"]
+        args: ["oci://ghcr.io/nvidia/charts/kamaji", "1.5.1-etcd.3.5.37"]
         showlogs: true
 
   - name: maintenance-operator

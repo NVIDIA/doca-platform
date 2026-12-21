@@ -41,7 +41,7 @@ import (
 
 const (
 	etcdEncryptionValidationPodName      = "etcd-encryption-validation-client"
-	etcdEncryptionValidationImage        = "quay.io/coreos/etcd:v3.5.17"
+	etcdEncryptionValidationImage        = "quay.io/coreos/etcd:v3.5.37"
 	etcdEncryptionValidationContainer    = "etcd-client"
 	etcdEncryptionEndpoint               = "https://kamaji-etcd-client.dpf-operator-system.svc.cluster.local:2379"
 	staticKeyEncryptionEnvelopePrefix    = "k8s:enc:aesgcm:v1:"
