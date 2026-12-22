@@ -28,6 +28,7 @@ import (
 
 	operatorv1 "github.com/nvidia/doca-platform/api/operator/v1alpha1"
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
+	internalutils "github.com/nvidia/doca-platform/internal/utils"
 	rshimconsoleutils "github.com/nvidia/doca-platform/test/utils/rshimconsole"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -49,7 +50,11 @@ func SetInput() {
 	validateRequiredConfigFields()
 
 	var dpfOperatorConfig *operatorv1.DPFOperatorConfig
-	if conf.DPFOperatorConfigPath != nil {
+	if reuseExistingDeployment() {
+		var err error
+		dpfOperatorConfig, err = internalutils.GetDPFOperatorConfig(ctx, testClient)
+		Expect(err).NotTo(HaveOccurred())
+	} else if conf.DPFOperatorConfigPath != nil {
 		By("Loading operatorConfig for the test from " + *conf.DPFOperatorConfigPath)
 		dpfOperatorConfig = dpfOperatorConfigFromFile(*conf.DPFOperatorConfigPath)
 	} else {
@@ -73,7 +78,12 @@ func SetInput() {
 	if airgappedTest {
 		Expect(isUpgradePhase()).To(BeFalse(), "AIRGAPPED_TEST is not supported for the upgrade suites")
 	}
-	applyAirgap(input)
+	applyAirgap(input, reuseExistingDeployment())
+}
+
+// reuseExistingDeployment selects explicit reuse or the existing OpenShift deployment.
+func reuseExistingDeployment() bool {
+	return conf.ReuseExistingCluster || isGinkgoLabelApplied(Domain.OCP)
 }
 
 // dpfOperatorConfigFromFile loads the DPFOperatorConfig from the manifest
@@ -290,16 +300,9 @@ func generateDPFOperatorConfig() *operatorv1.DPFOperatorConfig {
 	return dpfOperatorConfig
 }
 
-// SystemSetupBeforeSuite sets up the system components for the e2e tests.
-// If skipSystemComponentValidation is true, it skips the validation of system components after deployment.
-// OCPReuseBeforeSuite prepares the suite to run against an already-provisioned
-// cluster (e.g. OpenShift). Unlike the standard provisioning BeforeSuite it
-// does not create or delete the DPFOperatorConfig, BFB, DPUFlavor, DPUSet or
-// DPUCluster. It verifies the existing DPF operator + DPFOperatorConfig are
-// ready and binds the DPUCluster client(s) to the existing cluster. Individual
-// OCP specs may subsequently replace DPU or DPUDeployment resources.
-func OCPReuseBeforeSuite() {
-	By("OCP: ensuring the DPF operator deployment is ready")
+// ExistingClusterBeforeSuite connects to a ready deployment without provisioning it.
+func ExistingClusterBeforeSuite() {
+	By("Ensuring the existing DPF operator deployment is ready")
 	Eventually(func(g Gomega) {
 		deployment := &appsv1.Deployment{}
 		g.Expect(testClient.Get(ctx, client.ObjectKey{
@@ -309,10 +312,10 @@ func OCPReuseBeforeSuite() {
 		g.Expect(deployment.Status.ReadyReplicas).To(Equal(*deployment.Spec.Replicas))
 	}).WithTimeout(120 * time.Second).Should(Succeed())
 
-	By("OCP: ensuring the existing DPFOperatorConfig is ready")
+	By("Ensuring the existing DPFOperatorConfig is ready")
 	VerifyDPFOperatorConfigReady(ctx, testClient, 15*time.Minute)
 
-	By("OCP: connecting to the already-provisioned DPUCluster(s)")
+	By("Connecting to the already-provisioned DPUCluster(s)")
 	provInput := getProvisionDPUClustersInput()
 	WaitForExistingDPUClustersReady(ctx, provInput)
 	getDPUClusterClients(ctx, provInput)
@@ -497,8 +500,16 @@ var _ = Describe("DPF System tests - Core", SpecPriority(CoreTestPriority), Labe
 				continue
 			}
 
-			By("Waiting for provisioning")
-			VerifyDPUClusterWithNodes(ctx, getProvisionDPUClustersInput())
+			provisioning := getProvisionDPUClustersInput()
+			if conf.ReuseExistingCluster {
+				By("Waiting for existing DPUs to be ready")
+				Eventually(func() error {
+					return verifyExpectedDPUsToBeReady(ctx, nil, provisioning, input.totalDPUs())
+				}).WithContext(ctx).WithTimeout(20 * time.Minute).Should(Succeed())
+			} else {
+				By("Waiting for provisioning")
+				VerifyDPUClusterWithNodes(ctx, provisioning)
+			}
 
 			By("Waiting for DPU cluster pods to be ready")
 			VerifyClusterPods(ctx, dpuClusterClient[0], dpuClusterPodsToVerify())
@@ -506,6 +517,12 @@ var _ = Describe("DPF System tests - Core", SpecPriority(CoreTestPriority), Labe
 			By("Waiting for DPFOperatorConfig to be ready")
 			VerifyDPFOperatorConfigReady(ctx, input.client, 20*time.Minute)
 		}
+	})
+
+	Context("Management networking", Serial, Labels{Domain.ZeroTrust, Domain.RequiresNodes}, func() {
+		It("verify flannel pod ranges, cross-DPU traffic, MTU and VXLAN", func(ctx SpecContext) {
+			ValidateManagementNetworking(ctx, input)
+		}, NodeTimeout(10*time.Minute))
 	})
 
 	Context("Tenant API Service", Serial, Labels{Domain.RequiresNodes}, func() {

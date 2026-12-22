@@ -261,3 +261,106 @@ var _ = Describe("Cleanup Tracker", func() {
 		})
 	})
 })
+
+var _ = Describe("DPU client cleanup scopes", func() {
+	It("cleans the registered DPU client and leaves host scopes on the host", func() {
+		host := fake.NewClientBuilder().Build()
+		dpu := fake.NewClientBuilder().Build()
+		var used client.Client
+		var resources []client.ObjectList
+		tracker := NewTracker(func(_ context.Context, c client.Client, _ labels.Selector, lists ...client.ObjectList) error {
+			used = c
+			resources = lists
+			return nil
+		}, (&CleanupFlags{}).Init(), ctx, host, []client.ObjectList{&corev1.PodList{}, &corev1.ConfigMapList{}})
+		scope := tracker.RegisterScopeWithClient(NamedScopeManual("probes"), dpu)
+		scope.CleanupBefore()
+		Expect(used).To(BeIdenticalTo(dpu))
+		Expect(resources).To(ConsistOf(&corev1.PodList{}, &corev1.ConfigMapList{}))
+		tracker.RegisterScope(NamedScopeManual("host")).CleanupAfter()
+		Expect(used).To(BeIdenticalTo(host))
+		Expect(resources).To(ConsistOf(&corev1.PodList{}, &corev1.ConfigMapList{}))
+	})
+	It("returns the same scope on retries and rejects another client", func() {
+		dpu := fake.NewClientBuilder().Build()
+		other := fake.NewClientBuilder().Build()
+		tracker := NewTracker(noOpCleanupFunc, (&CleanupFlags{}).Init(), ctx, testClient, nil)
+		scope := tracker.RegisterScopeWithClient(NamedScopeManual("probes"), dpu)
+		again := tracker.RegisterScopeWithClient(NamedScopeManual("probes"), dpu)
+		Expect(again).To(BeIdenticalTo(scope))
+		Expect(func() { tracker.RegisterScopeWithClient(NamedScopeManual("probes"), other) }).To(Panic())
+		Expect(func() { tracker.RegisterScope(NamedScopeManual("probes")) }).To(Panic())
+		Expect(func() { tracker.RegisterScopeWithClient(NamedScopeManual("missing-client"), nil) }).To(PanicWith("Cleanup requires a client"))
+		Expect(scope.targetClient).To(BeIdenticalTo(dpu))
+	})
+	It("counts resources only in its registered cluster", func() {
+		dpu := fake.NewClientBuilder().Build()
+		tracker := NewTracker(noOpCleanupFunc, (&CleanupFlags{}).Init(), ctx, testClient, []client.ObjectList{&corev1.PodList{}, &corev1.ConfigMapList{}})
+		scope := tracker.RegisterScopeWithClient(NamedScopeManual("probes"), dpu)
+		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+			Name:      "probe",
+			Namespace: testNamespace,
+			Labels:    scope.CleanupLabels,
+		}}
+		Expect(dpu.Create(ctx, pod)).To(Succeed())
+		configMap := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+			Name:      "probe-config",
+			Namespace: testNamespace,
+			Labels:    scope.CleanupLabels,
+		}}
+		Expect(testClient.Create(ctx, configMap.DeepCopy())).To(Succeed())
+		Expect(dpu.Create(ctx, configMap)).To(Succeed())
+		Expect(scope.CountResources()).To(Equal(2))
+		Expect(tracker.RegisterScope(NamedScopeManual("host")).CountResources()).To(BeZero())
+	})
+	It("keeps per-test and named cleanup active when Suite cleanup is skipped", func() {
+		calls := 0
+		flags := (&CleanupFlags{SkipSuiteCleanup: true}).Init()
+		tracker := NewTracker(func(context.Context, client.Client, labels.Selector, ...client.ObjectList) error {
+			calls++
+			return nil
+		}, flags, ctx, testClient, nil)
+		tracker.HandleScopeLifecycle(nil, GinkgoHook.BeforeSuite)
+		tracker.HandleScopeLifecycle(nil, GinkgoHook.AfterSuite)
+		Expect(calls).To(BeZero())
+		tracker.HandleScopeLifecycle(nil, GinkgoHook.BeforeEach)
+		tracker.HandleScopeLifecycle(nil, GinkgoHook.AfterEach)
+		Expect(calls).To(Equal(2))
+		scope := tracker.RegisterScopeWithClient(NamedScopeManual("probes"), testClient)
+		scope.CleanupBefore()
+		scope.CleanupAfter()
+		Expect(calls).To(Equal(4))
+	})
+	It("honors skip and named-scope flags for DPU resources", func() {
+		flags := (&CleanupFlags{SkipNamedScopesAfter: "probes"}).Init()
+		calls := 0
+		tracker := NewTracker(func(context.Context, client.Client, labels.Selector, ...client.ObjectList) error { calls++; return nil }, flags, ctx, testClient, nil)
+		scope := tracker.RegisterScopeWithClient(NamedScopeManual("probes"), testClient)
+		scope.CleanupAfter()
+		Expect(calls).To(BeZero())
+		scope.CleanupBefore()
+		Expect(calls).To(Equal(1))
+		flags.SkipCleanup = true
+		scope.CleanupBefore()
+		Expect(calls).To(Equal(1))
+		flags.CleanupStale = true
+		scope.CleanupBefore()
+		Expect(calls).To(Equal(2))
+	})
+	It("preserves probes after a failed spec when requested", func() {
+		tracker := NewTracker(func(context.Context, client.Client, labels.Selector, ...client.ObjectList) error {
+			Fail("cleanup must be skipped")
+			return nil
+		}, (&CleanupFlags{SkipCleanupOnFailure: true}).Init(), ctx, testClient, nil)
+		scope := tracker.RegisterScopeWithClient(NamedScopeManual("probes"), testClient)
+		tracker.anyTestFailed = true
+		scope.CleanupAfter()
+	})
+	It("does not retarget an existing host scope", func() {
+		tracker := NewTracker(noOpCleanupFunc, (&CleanupFlags{}).Init(), ctx, testClient, nil)
+		tracker.RegisterScope(NamedScopeManual("probes"))
+		Expect(func() {
+			tracker.RegisterScopeWithClient(NamedScopeManual("probes"), testClient)
+		}).To(Panic())
+	})
+})

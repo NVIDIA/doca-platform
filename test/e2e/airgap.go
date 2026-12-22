@@ -89,28 +89,30 @@ func envOr(key, def string) string {
 	return def
 }
 
-// applyAirgap points the objects of the run at the mirror: the DPU-side images of the
-// DPFOperatorConfig and the Kamaji DPU cluster addons, the DPUFlavor (sandbox image, plain-HTTP
-// mirror, apt mirror, no DPU OS internet traffic) and the image values of the DPUServices.
-func applyAirgap(t *systemTestInput) {
+// applyAirgap points test workloads at the mirror and configures provisioning only for fresh runs.
+func applyAirgap(t *systemTestInput, reuse bool) {
 	if !airgappedTest {
 		return
 	}
 	Expect(isGinkgoLabelApplied(Domain.OCP)).To(BeFalse(), "AIRGAPPED_TEST is not supported for the OCP suites")
 	Expect(isGinkgoLabelApplied(Domain.ZeroTrust)).To(BeTrue(),
 		"AIRGAPPED_TEST needs ZeroTrust in the label filter, because outside Zero Trust the dpu-agent installs packages past the egress block")
-	Expect(t.dpuFlavorTemplate == nil && !useFlavorTemplate()).To(BeTrue(),
-		"AIRGAPPED_TEST supports no DPUFlavorTemplate, because the e2e can't point a template at the mirror. Set dpuFlavor, not dpuFlavorTemplate, in the e2e config, and unset %s", useFlavorTemplateEnvVar)
-
 	airgapMirror = newAirgapMirror()
 	By("Pointing the DPU images at the air-gap mirror " + envOr("AIRGAP_MIRROR", defaultAirgapMirror))
-
-	set, err := airgapMirror.ApplyToDPFOperatorConfig(t.config)
+	repo, err := airgapMirror.Repository(netutilsImage)
 	Expect(err).NotTo(HaveOccurred())
-	GinkgoWriter.Printf("air-gap DPFOperatorConfig:\n  %s\n", strings.Join(set, "\n  "))
+	netutilsImage = repo
+	if !reuse {
+		Expect(t.dpuFlavorTemplate == nil && !useFlavorTemplate()).To(BeTrue(),
+			"AIRGAPPED_TEST supports no DPUFlavorTemplate, because the e2e can't point a template at the mirror. Set dpuFlavor, not dpuFlavorTemplate, in the e2e config, and unset %s", useFlavorTemplateEnvVar)
 
-	if t.dpuFlavor != nil {
-		airgapMirror.ApplyToDPUFlavor(t.dpuFlavor)
+		set, err := airgapMirror.ApplyToDPFOperatorConfig(t.config)
+		Expect(err).NotTo(HaveOccurred())
+		GinkgoWriter.Printf("air-gap DPFOperatorConfig:\n  %s\n", strings.Join(set, "\n  "))
+
+		if t.dpuFlavor != nil {
+			airgapMirror.ApplyToDPUFlavor(t.dpuFlavor)
+		}
 	}
 	for _, tpl := range []*dpuservicev1.DPUServiceTemplate{t.dpuServiceTemplate, t.additionalDPUServiceTemplate} {
 		if tpl != nil {
@@ -123,9 +125,6 @@ func applyAirgap(t *systemTestInput) {
 	if t.dpuServiceHBN != nil {
 		t.dpuServiceHBN.Spec.HelmChart.Values = airgapHelmValues(t.dpuServiceHBN.Spec.HelmChart.Values)
 	}
-	repo, err := airgapMirror.Repository(netutilsImage)
-	Expect(err).NotTo(HaveOccurred())
-	netutilsImage = repo
 }
 
 // airgapHelmValues points the image repositories of DPUService helm values at the mirror in an

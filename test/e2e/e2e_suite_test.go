@@ -390,7 +390,10 @@ var _ = BeforeSuite(func(specCtx SpecContext) {
 	By("Set input")
 	SetInput()
 
-	// Initialize cleanup flags here as Ginkgo has parsed CLI arguments before BeforeSuite runs
+	// Initialize cleanup flags after parsing. Reuse keeps the installed Suite resources.
+	if conf.ReuseExistingCluster {
+		cleanupFlags.SkipSuiteCleanup = true
+	}
 	cleanupFlags.Init()
 
 	cleanupTracker = cleanup.NewTracker(utils.CleanupWithLabelAndWait, cleanupFlags, ctx, testClient, resourcesToDelete)
@@ -413,9 +416,9 @@ var _ = BeforeSuite(func(specCtx SpecContext) {
 	// domain-specific hooks. The BeforeSuite cleanup above is label-scoped, so
 	// it never touches the pre-existing, unlabeled operator config / DPUCluster.
 	// Individual OCP specs may still exercise DPU provisioning.
-	if isGinkgoLabelApplied(Domain.OCP) {
-		By("Running OCP reuse-mode BeforeSuite (reusing existing control-plane resources)")
-		OCPReuseBeforeSuite()
+	if reuseExistingDeployment() {
+		By("Reusing the existing control-plane resources")
+		ExistingClusterBeforeSuite()
 		return
 	}
 
@@ -504,7 +507,9 @@ var _ = BeforeSuite(func(specCtx SpecContext) {
 
 var _ = ReportBeforeEach(func(spec SpecReport) {
 	// Detect entering scopes and perform "before" cleanup
-	cleanupTracker.HandleScopeLifecycle(&spec, cleanup.GinkgoHook.BeforeEach)
+	if cleanupTracker != nil {
+		cleanupTracker.HandleScopeLifecycle(&spec, cleanup.GinkgoHook.BeforeEach)
+	}
 })
 
 // reportAfterEach collects diagnostics when a test fails
@@ -524,7 +529,7 @@ func reportAfterEach(spec SpecReport) {
 			GinkgoLogr.Error(err, "failed to collect resources and logs for the clusters")
 		}
 
-		if isGinkgoLabelApplied(Domain.ZeroTrust) {
+		if isGinkgoLabelApplied(Domain.ZeroTrust) && !conf.ReuseExistingCluster {
 			By(fmt.Sprintf("ReportAfterEach: Test %q failed. Collecting BMC logs", spec.FullText()))
 			if err = collectBMCLogsZT(ctx, spec.LeafNodeText, artifactsDir, testClient, input); err != nil {
 				GinkgoLogr.Error(err, "failed to collect BMC logs")
@@ -565,7 +570,9 @@ var _ = ReportAfterEach(func(spec SpecReport) {
 	reportAfterEach(spec)
 
 	// Handle scope lifecycle and cleanup
-	cleanupTracker.HandleScopeLifecycle(&spec, cleanup.GinkgoHook.AfterEach)
+	if cleanupTracker != nil {
+		cleanupTracker.HandleScopeLifecycle(&spec, cleanup.GinkgoHook.AfterEach)
+	}
 })
 
 var _ = AfterSuite(func() {
@@ -588,10 +595,10 @@ var _ = AfterSuite(func() {
 		GinkgoLogr.Error(err, "failed to collect resources for the clusters (pre-DPF operator config cleanup)")
 	}
 
-	if isGinkgoLabelApplied(Domain.OCP) {
+	if reuseExistingDeployment() {
 		// OCP reuse mode never created the DPFOperatorConfig; deleting it would
 		// tear down the shared, already-provisioned cluster. Leave it in place.
-		By("OCP reuse mode: leaving the existing DPFOperatorConfig in place")
+		By("Reuse mode: leaving the existing DPFOperatorConfig in place")
 	} else if !cleanupFlags.SkipSuiteCleanupAfter {
 		deletionCompleted := false
 		defer func() {
@@ -777,6 +784,12 @@ func validateRequiredConfigFields() {
 }
 
 func validateFlags() {
+	if conf.ReuseExistingCluster {
+		if cleanupFlags.CleanupStale {
+			panic("e2e.cleanup.stale cannot be used with reuseExistingCluster")
+		}
+		return
+	}
 	if conf.RshimConsoleCollectorPath != nil && rshimConsoleCollectorImage == "" {
 		panic("e2e config with `rshimConsoleCollector` requires RSHIM_CONSOLE_COLLECTOR_IMAGE env var")
 	}

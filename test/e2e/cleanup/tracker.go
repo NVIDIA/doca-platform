@@ -243,22 +243,45 @@ type Scope struct {
 	CleanupLabels map[string]string
 	mode          scopeMode
 	tracker       *Tracker
+	targetClient  client.Client
 }
 
 // CleanupBefore triggers explicit cleanup for this scope (respects skip flags)
 func (sh *Scope) CleanupBefore() {
-	if sh.tracker.shouldSkip(GinkgoHook.BeforeNamedScope, nil, sh) {
+	// Global stale cleanup visits only the host cluster. Clear stale DPU
+	// resources when their named scope is reached, even when cleanup is skipped.
+	forceStaleCleanup := sh.targetClient != nil && sh.tracker.cleanupFlags.CleanupStale
+	if !forceStaleCleanup && sh.tracker.shouldSkip(GinkgoHook.BeforeNamedScope, nil, sh) {
 		return
 	}
-	sh.tracker.executeCleanup(cleanupScopes.ScopeSelector(sh.Name))
+	sh.executeCleanup()
 }
 
 // CleanupAfter triggers explicit cleanup for this scope (respects skip flags)
 func (sh *Scope) CleanupAfter() {
+	sh.CleanupAfterFunc(sh.executeCleanup)
+}
+
+// CleanupAfterFunc applies this scope's skip policy to an individual object's cleanup.
+func (sh *Scope) CleanupAfterFunc(cleanup func()) {
 	if sh.tracker.shouldSkip(GinkgoHook.AfterNamedScope, nil, sh) {
 		return
 	}
-	sh.tracker.executeCleanup(cleanupScopes.ScopeSelector(sh.Name))
+	cleanup()
+}
+
+// target selects the client for the scope.
+func (sh *Scope) target() client.Client {
+	if sh.targetClient != nil {
+		return sh.targetClient
+	}
+	return sh.tracker.client
+}
+
+// executeCleanup deletes this scope's resources from its target cluster.
+func (sh *Scope) executeCleanup() {
+	Expect(sh.tracker.cleanupFunc(sh.tracker.ctx, sh.target(), labels.SelectorFromSet(cleanupScopes.ScopeSelector(sh.Name)), sh.tracker.resourcesToDelete...)).To(Succeed(),
+		"cleaning scope %s", sh.Name)
 }
 
 // ResourcesExist checks if any resources with this scope's labels currently exist
@@ -273,8 +296,9 @@ func (sh *Scope) CountResources() int {
 	selector := labels.SelectorFromSet(sh.CleanupLabels)
 	resourceCount := 0
 
+	c := sh.target()
 	for _, resourceListType := range sh.tracker.resourcesToDelete {
-		_ = sh.tracker.client.List(sh.tracker.ctx, resourceListType, &client.ListOptions{
+		_ = c.List(sh.tracker.ctx, resourceListType, &client.ListOptions{
 			LabelSelector: selector,
 		})
 		if resources, _ := meta.ExtractList(resourceListType); len(resources) > 0 {
@@ -353,10 +377,28 @@ func validateScopeName(scopeName string) {
 // Thread-safety: Should only be called during test setup (Context/Describe blocks),
 // which Ginkgo runs serially. Map writes are not concurrent.
 func (t *Tracker) RegisterScope(scope namedScope) *Scope {
+	return t.registerScope(scope, nil)
+}
+
+// RegisterScopeWithClient registers cleanup for the given client. Reusing the same
+// name and client returns the existing scope; a different client is rejected.
+// The client must retain its identity across connection refreshes.
+func (t *Tracker) RegisterScopeWithClient(scope namedScope, c client.Client) *Scope {
+	if c == nil {
+		panic("Cleanup requires a client")
+	}
+	return t.registerScope(scope, c)
+}
+
+// registerScope reuses matching scopes and rejects a change of target client.
+func (t *Tracker) registerScope(scope namedScope, c client.Client) *Scope {
 	validateScopeName(scope.name)
 
 	// Check if already registered
 	if sh, ok := t.namedScopes[scope.name]; ok {
+		if sh.targetClient != c {
+			panic(fmt.Sprintf("scope %s is already registered for another cluster", scope.name))
+		}
 		return sh
 	}
 
@@ -369,6 +411,7 @@ func (t *Tracker) RegisterScope(scope namedScope) *Scope {
 		CleanupLabels: scopeLabels,
 		mode:          scope.mode,
 		tracker:       t,
+		targetClient:  c,
 	}
 
 	t.namedScopes[scope.name] = sh

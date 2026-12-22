@@ -19,6 +19,31 @@ The tracker supports named scopes with independent lifecycles. Though the Scopes
 * Can be called multiple times
 * Potential use cases: Resources shared across multiple contexts (e.g., VPC prerequisites)
 
+### Scopes in DPU clusters
+
+Register a scope after its client is available:
+
+```go
+probeScope := cleanupTracker.RegisterScopeWithClient(
+    cleanup.NamedScopeManual("management-networking-0"),
+    dpuClusterClient[0],
+)
+probeScope.CleanupBefore()
+```
+
+The client must keep the same identity when its connection refreshes. Registering
+that name again with the same client returns the existing scope; using another
+client, including the host-cluster default, is rejected. The tracker uses the
+same resource list for every client and skips types the cluster does not serve.
+Each probe uses `DeferCleanup` with `scope.CleanupAfterFunc` so skip flags also
+control individual pod deletion.
+
+Automatic `-e2e.cleanup.stale` cleanup scans only the host cluster. DPU resources
+are cleaned when their named scope is reached; with this flag, its
+`CleanupBefore` bypasses skip flags to remove leftovers. This flag is rejected
+when `reuseExistingCluster` is enabled. Reuse skips Suite cleanup while keeping
+per-test and named-scope cleanup active.
+
 ### Lifecycle Methodology
 The tracker follows Ginkgo's Before/After hook methodology:
 * `BeforeSuite` / `AfterSuite`

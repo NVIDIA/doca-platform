@@ -24,6 +24,8 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/netip"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -208,17 +210,15 @@ func IperfErrorParser(stdout, stderr string) string {
 // MTUErrorParserGenerator creates an error parser that extracts MTU error messages from the output.
 // The returned parser returns the MTU error message if it exists in the output, otherwise an empty string.
 func MTUErrorParserGenerator(expectedMTU int) ErrorParserFunc {
-	expectedMTUStr := fmt.Sprintf("mtu=%d", expectedMTU)
+	// iputils reports "mtu=<n>" for IPv4 and "mtu: <n>" for IPv6.
+	pattern := regexp.MustCompile(fmt.Sprintf(`mtu(=|: )%d\b`, expectedMTU))
 	return func(stdout, stderr string) string {
-		// Check if the MTU error exists in the output (stdout or stderr)
-		// Return the error output containing the MTU if found
-		if strings.Contains(stderr, expectedMTUStr) {
+		if pattern.MatchString(stderr) {
 			return stderr
 		}
-		if strings.Contains(stdout, expectedMTUStr) {
+		if pattern.MatchString(stdout) {
 			return stdout
 		}
-		// MTU error not found - return empty string
 		return ""
 	}
 }
@@ -703,10 +703,10 @@ func execCommandEventually(restClient **rest.RESTClient, config **rest.Config, n
 		// error, the next run should pass the up to date pointer and work as expected.
 		output, err = executeCommandOnce(*restClient, *config, namespace, podName, command, opts...)
 		if err != nil {
-			fmt.Printf("Attempt %d failed, retrying in 5 seconds...\n", attemptCount)
+			fmt.Printf("Attempt %d failed, retrying in 1 second...\n", attemptCount)
 		}
 		g.Expect(err).NotTo(HaveOccurred(), "command %v execution failed: %v", command, output)
-	}, timeout, 5*time.Second).Should(Succeed())
+	}).WithContext(o.context).WithTimeout(timeout).WithPolling(time.Second).Should(Succeed())
 
 	return output
 }
@@ -746,6 +746,11 @@ func ExecInPodOnceWithStdin(restClient *rest.RESTClient, config *rest.Config, na
 	return executeCommandOnce(restClient, config, namespace, podName, command, WithStdin(stdin))
 }
 
+// ExecInContainerEventually retries a container command using the suite's current tunnel clients.
+func ExecInContainerEventually(ctx context.Context, restClient **rest.RESTClient, config **rest.Config, namespace, podName, containerName string, command []string, timeout time.Duration) string {
+	return execCommandEventually(restClient, config, namespace, podName, command, timeout, WithContainer(containerName), WithExecTimeout(20*time.Second), WithExecContext(ctx))
+}
+
 // ExecInContainerOnce executes a command in a specific container of a pod and returns the output and error.
 // Use this instead of ExecInPodOnce when the pod has multiple containers.
 func ExecInContainerOnce(restClient *rest.RESTClient, config *rest.Config, namespace, podName, containerName string, command []string) (string, error) {
@@ -755,6 +760,7 @@ func ExecInContainerOnce(restClient *rest.RESTClient, config *rest.Config, names
 // execOptions holds the tunable knobs for a single executeCommandOnce call. Unset fields are filled in
 // with defaults by newExecOptions before the exec runs.
 type execOptions struct {
+	context       context.Context
 	containerName string
 	stdin         io.Reader
 	execTimeout   time.Duration
@@ -781,6 +787,11 @@ func WithExecTimeout(execTimeout time.Duration) ExecOption {
 	return func(o *execOptions) { o.execTimeout = execTimeout }
 }
 
+// WithExecContext cancels an exec attempt when its caller stops waiting.
+func WithExecContext(ctx context.Context) ExecOption {
+	return func(o *execOptions) { o.context = ctx }
+}
+
 // WithErrorParser overrides how stdout/stderr are inspected to enrich the returned error. Defaults to
 // DefaultErrorParser.
 func WithErrorParser(errorParser ErrorParserFunc) ExecOption {
@@ -790,6 +801,7 @@ func WithErrorParser(errorParser ErrorParserFunc) ExecOption {
 // newExecOptions applies opts on top of the default execOptions.
 func newExecOptions(opts ...ExecOption) execOptions {
 	o := execOptions{
+		context:     context.Background(),
 		execTimeout: DefaultExecTimeout,
 		errorParser: DefaultErrorParser,
 	}
@@ -817,7 +829,7 @@ func executeCommandOnce(restClient *rest.RESTClient, config *rest.Config, namesp
 			Stderr:    true,
 		}, scheme.ParameterCodec)
 
-	exec, err := remotecommand.NewSPDYExecutor(config, "POST", req.URL())
+	exec, err := newExecExecutor(config, req.URL())
 	if err != nil {
 		fmt.Printf("failed to create executor: %v", err)
 		return "", ErrCreateExecutor
@@ -825,7 +837,7 @@ func executeCommandOnce(restClient *rest.RESTClient, config *rest.Config, namesp
 
 	var stdout, stderr bytes.Buffer
 
-	ctx, cancel := context.WithTimeout(context.Background(), o.execTimeout)
+	ctx, cancel := context.WithTimeout(o.context, o.execTimeout)
 	defer cancel()
 
 	err = exec.StreamWithContext(ctx, remotecommand.StreamOptions{
@@ -862,7 +874,7 @@ func AssertPingFailure(restClient **rest.RESTClient, config **rest.Config, names
 
 // AssertPingSuccessWithMTU asserts that ping between pods succeeds with the specified MTU
 func AssertPingSuccessWithMTU(restClient **rest.RESTClient, config **rest.Config, namespace, fromPod, toPodIP string, mtu int) {
-	mtu = calculatePacketSize(mtu)
+	mtu = pingPayloadSize(mtu, toPodIP)
 	command := []string{"ping", "-M", "do", "-s", strconv.Itoa(mtu), "-c", "2", toPodIP}
 
 	fmt.Printf("Executing command %v on pod '%s' in namespace '%s' with MTU %d\n", command, fromPod, namespace, mtu)
@@ -878,32 +890,17 @@ func AssertPingSuccessWithMTU(restClient **rest.RESTClient, config **rest.Config
 // AssertPingFailureWithMTU asserts that ping between pods fails with the specified MTU (MTU too large)
 // and verifies that the MTU value in the error response matches the expected MTU
 func AssertPingFailureWithMTU(restClient **rest.RESTClient, config **rest.Config, namespace, fromPod, toPodIP string, mtu, expectedNetworkMTU int) {
-	mtu = calculatePacketSize(mtu)
+	mtu = pingPayloadSize(mtu, toPodIP)
 	mtuErrorParser := MTUErrorParserGenerator(expectedNetworkMTU)
-	expectedMTUStr := fmt.Sprintf("mtu=%d", expectedNetworkMTU)
 	command := []string{"ping", "-M", "do", "-s", strconv.Itoa(mtu), "-c", "2", toPodIP}
 
-	// Use Eventually to wait for the MTU error to appear, ignoring transient connection errors and client recreation
-	// The parser returns non-empty string only when MTU error is found, empty string otherwise
-	// This will naturally retry on connection errors until the pod is reachable, then verify MTU error
+	// Retry until exec fails with the expected MTU, including after transient connection errors.
 	Eventually(func(g Gomega) {
 		// Dereference pointers to get current client/config (may be updated if port forward breaks)
 		output, err := executeCommandOnce(*restClient, *config, namespace, fromPod, command,
 			WithExecTimeout(pingAttemptTimeout), WithErrorParser(mtuErrorParser))
-		// Only succeed if we got an error AND the output contains the expected MTU string
-		// This handles both connection errors (will retry) and actual ping failures (will verify MTU)
-		if err == nil {
-			// Command succeeded but we expect it to fail - retry
-			return
-		}
-		// Check if output contains the MTU error - if not, retry (might be connection error or wrong error)
-		if !strings.Contains(output, expectedMTUStr) {
-			// Not the error we're looking for - retry (could be connection error or transient issue)
-			return
-		}
-		// We have the MTU error - verify it's the right type of error
 		g.Expect(errors.Is(err, ErrExecFailed)).To(BeTrue(), "ping should fail with exec error")
-		g.Expect(output).To(ContainSubstring(expectedMTUStr), "Expected ping failure to indicate MTU=%d in error message", expectedNetworkMTU)
+		g.Expect(mtuErrorParser(output, "")).NotTo(BeEmpty(), "expected ping failure to report MTU %d, got: %s", expectedNetworkMTU, output)
 	}, 5*time.Minute, 5*time.Second).Should(Succeed())
 }
 
@@ -914,13 +911,14 @@ func PingBurst(restClient *rest.RESTClient, config *rest.Config, namespace, podN
 		[]string{"ping", "-c", strconv.Itoa(count), "-i", "0.2", "-W", "1", dstIP})
 }
 
-// calculatePacketSize gets the ping MTU for the given MTU
-// Validation is needed because the ping command will fail if the MTU is less than the total header size (20 bytes for IP header + 8 bytes for ICMP header)
-// Since there is a minimum packet size of the header size, we add 1 to the MTU to make it valid.
-func calculatePacketSize(mtu int) int {
-	if mtu < pingTotalHeaderSize {
-		fmt.Printf("Warning: Requested MTU (%d) is smaller than the minimal header size (%d). Using minimum allowed size 1.\n", mtu, pingTotalHeaderSize)
+// pingPayloadSize accounts for the IP and ICMP headers of the destination family.
+func pingPayloadSize(mtu int, destination string) int {
+	headerSize := pingTotalHeaderSize
+	if ip, err := netip.ParseAddr(destination); err == nil && ip.Is6() && !ip.Is4In6() {
+		headerSize = 40 + 8
+	}
+	if mtu < headerSize {
 		return 1
 	}
-	return mtu - pingTotalHeaderSize
+	return mtu - headerSize
 }

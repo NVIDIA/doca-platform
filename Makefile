@@ -573,7 +573,7 @@ verify-shfmt: $(SHFMT) ## Check shell scripts are formatted
 
 ##@ Testing
 
-TESTPKGS ?= $$(go list ./... | grep -v /e2e | grep -v /third_party) ./test/e2e/cleanup/...
+TESTPKGS ?= $$(go list ./... | grep -v /e2e | grep -v /third_party) ./test/e2e/cleanup/... ./test/e2e/managementnetworking/...
 COVERPKGS ?= $$(go list ./... | grep -v /e2e | grep -v /third_party | tr '\n' ',')
 # Packages that contain build-tagged (`//go:build benchmark`) benchmark specs.
 # Normalized to a leading ./ so `go test` treats them as directories, not import paths.
