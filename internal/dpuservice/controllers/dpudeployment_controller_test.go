@@ -48,6 +48,7 @@ import (
 	utilrand "k8s.io/apimachinery/pkg/util/rand"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
 
@@ -693,7 +694,7 @@ var _ = Describe("DPUDeployment Controller", func() {
 				cfg, tpl := newTestGenerateDPUServiceInputs(false, &dpuservicev1.DPUServiceSecurity{Privileged: ptr.To(false)})
 
 				owner := &metav1.OwnerReference{Name: "dpud"}
-				got, err := generateDPUService(types.NamespacedName{Name: "dpud", Namespace: "ns"}, owner, "svc", cfg, tpl, nil, "v1", nil)
+				got, err := generateDPUService(types.NamespacedName{Name: "dpud", Namespace: "ns"}, owner, "svc", cfg, tpl, nil, "v1", nil, nil)
 				Expect(err).ToNot(HaveOccurred())
 				Expect(got.Spec.Security).ToNot(BeNil())
 				Expect(got.Spec.Security.Privileged).ToNot(BeNil())
@@ -704,7 +705,7 @@ var _ = Describe("DPUDeployment Controller", func() {
 				cfg, tpl := newTestGenerateDPUServiceInputs(false, nil)
 
 				owner := &metav1.OwnerReference{Name: "dpud"}
-				got, err := generateDPUService(types.NamespacedName{Name: "dpud", Namespace: "ns"}, owner, "svc", cfg, tpl, nil, "v1", nil)
+				got, err := generateDPUService(types.NamespacedName{Name: "dpud", Namespace: "ns"}, owner, "svc", cfg, tpl, nil, "v1", nil, nil)
 				Expect(err).ToNot(HaveOccurred())
 				Expect(got.Spec.Security).ToNot(BeNil())
 				Expect(got.Spec.Security.Privileged).ToNot(BeNil())
@@ -716,7 +717,7 @@ var _ = Describe("DPUDeployment Controller", func() {
 				cfg, tpl := newTestGenerateDPUServiceInputs(true, &dpuservicev1.DPUServiceSecurity{Privileged: ptr.To(true)})
 
 				owner := &metav1.OwnerReference{Name: "dpud"}
-				got, err := generateDPUService(types.NamespacedName{Name: "dpud", Namespace: "ns"}, owner, "svc", cfg, tpl, nil, "v1", nil)
+				got, err := generateDPUService(types.NamespacedName{Name: "dpud", Namespace: "ns"}, owner, "svc", cfg, tpl, nil, "v1", nil, nil)
 				Expect(err).ToNot(HaveOccurred())
 				// CEL on DPUServiceSpec forbids security.privileged when deployInCluster=true,
 				// so the generator must clear it regardless of the template value.
@@ -732,9 +733,15 @@ var _ = Describe("DPUDeployment Controller", func() {
 					dpuservicev1.ServiceReferenceInDPUDeploymentLabelKey: "svc",
 				}
 				systemAnnotations = map[string]string{
-					dpuServiceVersionAnnotationKey: "digest",
+					dpuServiceVersionAnnotationKey:      "digest",
+					dpuServiceDependenciesAnnotationKey: "{}",
 				}
 			)
+			It("records resolved dependency revision names in generated metadata", func() {
+				got, err := generateDPUService(dpuDeployment, owner, "svc", &dpuservicev1.DPUServiceConfiguration{}, &dpuservicev1.DPUServiceTemplate{}, nil, "digest", map[string]string{"producer": "producer-abcde"}, nil)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(got.Annotations).To(HaveKeyWithValue(dpuServiceDependenciesAnnotationKey, `{"producer":"producer-abcde"}`))
+			})
 			DescribeTable("merges the template and configuration metadata", func(templateMetadata, configMetadata *dpuservicev1.ServiceMetadata, wantLabels, wantAnnotations map[string]string) {
 				cfg := &dpuservicev1.DPUServiceConfiguration{
 					Spec: dpuservicev1.DPUServiceConfigurationSpec{
@@ -751,7 +758,7 @@ var _ = Describe("DPUDeployment Controller", func() {
 				originalCfg := cfg.DeepCopy()
 				originalTpl := tpl.DeepCopy()
 
-				got, err := generateDPUService(dpuDeployment, owner, "svc", cfg, tpl, nil, "digest", nil)
+				got, err := generateDPUService(dpuDeployment, owner, "svc", cfg, tpl, nil, "digest", nil, nil)
 				Expect(err).ToNot(HaveOccurred())
 				Expect(got.Labels).To(Equal(wantLabels))
 				Expect(got.Annotations).To(Equal(wantAnnotations))
@@ -773,8 +780,9 @@ var _ = Describe("DPUDeployment Controller", func() {
 						dpuservicev1.DPUServiceCriticalLabelKey: "",
 					},
 					map[string]string{
-						dpuServiceVersionAnnotationKey: "digest",
-						"example.com/owner":            "net-oncall",
+						dpuServiceVersionAnnotationKey:      "digest",
+						dpuServiceDependenciesAnnotationKey: "{}",
+						"example.com/owner":                 "net-oncall",
 					},
 				),
 				Entry("template metadata is added",
@@ -789,8 +797,9 @@ var _ = Describe("DPUDeployment Controller", func() {
 						"team": "networking",
 					},
 					map[string]string{
-						dpuServiceVersionAnnotationKey: "digest",
-						"example.com/owner":            "net-oncall",
+						dpuServiceVersionAnnotationKey:      "digest",
+						dpuServiceDependenciesAnnotationKey: "{}",
+						"example.com/owner":                 "net-oncall",
 					},
 				),
 				Entry("configuration metadata takes precedence over template metadata",
@@ -810,8 +819,9 @@ var _ = Describe("DPUDeployment Controller", func() {
 						"only-configuration": "b",
 					},
 					map[string]string{
-						dpuServiceVersionAnnotationKey: "digest",
-						"example.com/owner":            "configuration",
+						dpuServiceVersionAnnotationKey:      "digest",
+						dpuServiceDependenciesAnnotationKey: "{}",
+						"example.com/owner":                 "configuration",
 					},
 				),
 				// The API rejects these keys, the controller must still win if they get through.
@@ -823,7 +833,8 @@ var _ = Describe("DPUDeployment Controller", func() {
 							dpuservicev1.ServiceReferenceInDPUDeploymentLabelKey: "other",
 						},
 						Annotations: map[string]string{
-							dpuServiceVersionAnnotationKey: "other",
+							dpuServiceVersionAnnotationKey:      "other",
+							dpuServiceDependenciesAnnotationKey: "other",
 						},
 					},
 					systemLabels,
@@ -1045,30 +1056,195 @@ var _ = Describe("DPUDeployment Controller", func() {
 				}(), nil, true),
 			)
 		})
-		Context("Should apply node effect", func() {
-			DescribeTable("Validate",
-				func(applyNodeEffect *bool, dependencies map[string]bool, expected bool) {
-					serviceConfig := &dpuservicev1.DPUServiceConfiguration{
-						Spec: dpuservicev1.DPUServiceConfigurationSpec{
-							UpgradePolicy: dpuservicev1.UpgradePolicy{ApplyNodeEffect: applyNodeEffect},
+		Context("selectDPUServiceInterfaceNames", func() {
+			DescribeTable("selects interfaces for the service revision being reused",
+				func(digest, logicalName string, serviceOwner types.UID, includeOlderCandidate, wantReuse bool) {
+					deployment := getMinimalDPUDeployment("ns")
+					deployment.UID = types.UID("deployment")
+					configuredInterfaces := []dpuservicev1.ServiceInterfaceTemplate{
+						{
+							Name:    "a-b",
+							Network: "nad1",
 						},
 					}
-					dependsOn := make([]dpuservicev1.LocalObjectDependency, 0, len(dependencies))
-					patchedDPUServices := map[string]dpuServiceStatus{}
-					for name, disruptive := range dependencies {
-						dependsOn = append(dependsOn, dpuservicev1.LocalObjectDependency{Name: name})
-						patchedDPUServices[name] = dpuServiceStatus{disruptive: disruptive}
+					service := &dpuservicev1.DPUService{
+						ObjectMeta: metav1.ObjectMeta{
+							Name: "consumer-current",
+							UID:  types.UID("current"),
+							OwnerReferences: []metav1.OwnerReference{
+								*metav1.NewControllerRef(deployment, dpuservicev1.DPUDeploymentGroupVersionKind),
+							},
+						},
 					}
-					Expect(shouldApplyNodeEffect(serviceConfig, dependsOn, patchedDPUServices)).To(Equal(expected))
+					const candidateName = "consumer-a-b-ccccc"
+					service.Spec.Interfaces = []string{candidateName}
+					owners := []metav1.OwnerReference{
+						{
+							Kind: dpuservicev1.DPUDeploymentGroupVersionKind.Kind,
+							UID:  deployment.UID,
+						},
+					}
+					if serviceOwner != "" {
+						owners = append(owners, metav1.OwnerReference{
+							Kind: dpuservicev1.DPUServiceGroupVersionKind.Kind,
+							Name: service.Name,
+							UID:  serviceOwner,
+						})
+					}
+					iface := generateDPUServiceInterface(candidateName, client.ObjectKeyFromObject(deployment), owners,
+						"consumer", dpuservicev1.ServiceInterfaceTemplate{Name: logicalName, Network: "nad1"}, "service-id", digest, nil)
+					existing := &dpuservicev1.DPUServiceInterfaceList{Items: []dpuservicev1.DPUServiceInterface{*iface}}
+					if includeOlderCandidate {
+						iface.CreationTimestamp = metav1.NewTime(time.Unix(2, 0))
+						older := iface.DeepCopy()
+						older.Name = "consumer-a-b-bbbbb"
+						older.CreationTimestamp = metav1.NewTime(time.Unix(1, 0))
+						existing.Items = []dpuservicev1.DPUServiceInterface{*older, *iface}
+					}
+					names := selectDPUServiceInterfaceNames(
+						"consumer", configuredInterfaces, "desired", existing, service, false,
+					)
+					if wantReuse {
+						Expect(names["a-b"]).To(Equal(candidateName))
+					} else {
+						Expect(names["a-b"]).To(HavePrefix("consumer-a-b-"))
+						Expect(names["a-b"]).NotTo(Equal(candidateName))
+					}
 				},
-				Entry("a service with no policy is disruptive", nil, nil, true),
-				Entry("a non-disruptive service with no dependencies stays non-disruptive", ptr.To(false), nil, false),
-				Entry("a disruptive service stays disruptive when its dependencies are not disruptively updated", ptr.To(true), map[string]bool{"a": false}, true),
-				Entry("a non-disruptive service stays non-disruptive when its dependencies are not disruptively updated", ptr.To(false), map[string]bool{"a": false}, false),
-				Entry("a non-disruptive service becomes disruptive when a dependency is disruptively updated", ptr.To(false), map[string]bool{"a": true}, true),
-				Entry("a non-disruptive service becomes disruptive when any of its dependencies is disruptively updated", ptr.To(false), map[string]bool{"a": false, "b": true}, true),
+				Entry("reuses a matching digest owned by the selected service", "desired", "a-b", types.UID("current"), false, true),
+				Entry("reuses the newest older interface owned by the selected service", "old", "a-b", types.UID("current"), true, true),
+				Entry("rejects a matching digest with the same owner name but different UID", "desired", "a-b", types.UID("previous"), false, false),
+				Entry("rejects an older digest owned by another service revision", "old", "a-b", types.UID("previous"), false, false),
+				Entry("rejects a different logical name with the same normalized prefix", "desired", "a_b", types.UID("current"), false, false),
+				Entry("rejects a saved interface with only its deployment owner", "desired", "a-b", types.UID(""), false, false),
 			)
 		})
+		Context("Should apply node effect", func() {
+			type policyCase struct {
+				applyNodeEffect *bool
+				recorded        *string
+				desired         map[string]string
+				ongoing         map[string]bool
+				expected        bool
+				wantError       bool
+			}
+			DescribeTable("Validate", func(tc policyCase) {
+				serviceConfig := &dpuservicev1.DPUServiceConfiguration{
+					Spec: dpuservicev1.DPUServiceConfigurationSpec{
+						UpgradePolicy: dpuservicev1.UpgradePolicy{
+							ApplyNodeEffect: tc.applyNodeEffect,
+						},
+					},
+				}
+				var existing *dpuservicev1.DPUService
+				if tc.recorded != nil {
+					existing = &dpuservicev1.DPUService{
+						ObjectMeta: metav1.ObjectMeta{
+							Name: "dependant",
+						},
+					}
+					if *tc.recorded != "" {
+						existing.Annotations = map[string]string{dpuServiceDependenciesAnnotationKey: *tc.recorded}
+					}
+				}
+				patched := map[string]dpuServiceStatus{}
+				for name := range tc.desired {
+					patched[name] = dpuServiceStatus{
+						disruptive: tc.ongoing[name],
+					}
+				}
+				actual, err := shouldApplyNodeEffect(serviceConfig, existing, tc.desired, patched)
+				if tc.wantError {
+					Expect(err).To(HaveOccurred())
+					return
+				}
+				Expect(err).NotTo(HaveOccurred())
+				Expect(actual).To(Equal(tc.expected))
+			},
+				Entry("a service with no policy is disruptive", policyCase{
+					expected: true,
+				}),
+				Entry("the service's disruptive policy takes precedence over unchanged dependencies", policyCase{
+					applyNodeEffect: ptr.To(true),
+					recorded:        ptr.To(`{"a":"a-new"}`),
+					desired:         map[string]string{"a": "a-new"},
+					expected:        true,
+				}),
+				Entry("a new non-disruptive service with no dependencies stays non-disruptive", policyCase{
+					applyNodeEffect: ptr.To(false),
+				}),
+				Entry("a new non-disruptive service with non-disruptive dependencies stays non-disruptive", policyCase{
+					applyNodeEffect: ptr.To(false),
+					desired:         map[string]string{"a": "a-new"},
+				}),
+				Entry("a new non-disruptive service inherits a disruptive dependency", policyCase{
+					applyNodeEffect: ptr.To(false),
+					desired:         map[string]string{"a": "a-new"},
+					ongoing:         map[string]bool{"a": true},
+					expected:        true,
+				}),
+				Entry("a new non-disruptive service inherits disruption from any dependency", policyCase{
+					applyNodeEffect: ptr.To(false),
+					desired:         map[string]string{"a": "a-new", "b": "b-new"},
+					ongoing:         map[string]bool{"a": false, "b": true},
+					expected:        true,
+				}),
+				Entry("an adopted dependency revision does not propagate an ongoing rollout again", policyCase{
+					applyNodeEffect: ptr.To(false),
+					recorded:        ptr.To(`{"a":"a-new"}`),
+					desired:         map[string]string{"a": "a-new"},
+					ongoing:         map[string]bool{"a": true},
+				}),
+				Entry("a changed dependency revision is detected after its rollout finishes", policyCase{
+					applyNodeEffect: ptr.To(false),
+					recorded:        ptr.To(`{"a":"a-old"}`),
+					desired:         map[string]string{"a": "a-new"},
+					expected:        true,
+				}),
+				Entry("adding an already-applied dependency permits an in-place update", policyCase{
+					applyNodeEffect: ptr.To(false),
+					recorded:        ptr.To(`{}`),
+					desired:         map[string]string{"a": "a-new"},
+				}),
+				Entry("adding a dependency during its disruptive update requires disruption", policyCase{
+					applyNodeEffect: ptr.To(false),
+					recorded:        ptr.To(`{}`),
+					desired:         map[string]string{"a": "a-new"},
+					ongoing:         map[string]bool{"a": true},
+					expected:        true,
+				}),
+				Entry("removing the last dependency does not propagate its rollout", policyCase{
+					applyNodeEffect: ptr.To(false),
+					recorded:        ptr.To(`{"a":"a-old"}`),
+					ongoing:         map[string]bool{"a": true},
+				}),
+				Entry("removing one dependency does not disrupt an unchanged retained dependency", policyCase{
+					applyNodeEffect: ptr.To(false),
+					recorded:        ptr.To(`{"a":"a-new","b":"b-old"}`),
+					desired:         map[string]string{"a": "a-new"},
+					ongoing:         map[string]bool{"a": true},
+				}),
+				Entry("malformed dependency metadata is rejected", policyCase{
+					applyNodeEffect: ptr.To(false),
+					recorded:        ptr.To("invalid"),
+					desired:         map[string]string{"a": "a-new"},
+					wantError:       true,
+				}),
+				Entry("missing dependency metadata inherits an ongoing disruptive dependency", policyCase{
+					applyNodeEffect: ptr.To(false),
+					recorded:        ptr.To(""),
+					desired:         map[string]string{"a": "a-new"},
+					ongoing:         map[string]bool{"a": true},
+					expected:        true,
+				}),
+				Entry("missing dependency metadata permits an in-place update when dependencies are not disruptive", policyCase{
+					applyNodeEffect: ptr.To(false),
+					recorded:        ptr.To(""),
+					desired:         map[string]string{"a": "a-new"},
+				}),
+			)
+		})
+
 		Context("Reconcile DPUServiceInterface with old revisions", func() {
 			DescribeTable("Validate",
 				func(plannedName string, expectedDisruptive bool, expectedLeftovers []string) {
@@ -6534,6 +6710,808 @@ var _ = Describe("DPUDeployment Controller", func() {
 
 				DeferCleanup(cleanDPUDeploymentDerivatives, testNS.Name)
 			})
+			Context("dependency revisions", func() {
+				var deployment *dpuservicev1.DPUDeployment
+				var dependencies *dpuDeploymentDependencies
+				var nodeLabels map[string]string
+				var patched map[string]dpuServiceStatus
+				var runServices func(client.Client)
+				var runInterfaces func()
+				BeforeEach(func() {
+					ns := testNS
+					deployment = getMinimalDPUDeployment(ns.Name)
+					deployment.UID = types.UID("dependency-test-deployment")
+					deployment.Spec.RevisionHistoryLimit = ptr.To[int32](10)
+					deployment.Spec.Services = map[string]dpuservicev1.DPUDeploymentServiceConfiguration{}
+					dependencies = &dpuDeploymentDependencies{
+						DPUServiceConfigurations: map[string]*dpuservicev1.DPUServiceConfiguration{},
+						DPUServiceTemplates:      map[string]*dpuservicev1.DPUServiceTemplate{},
+					}
+					for _, name := range []string{"producer", "consumer", "leaf"} {
+						cfg := getMinimalDPUServiceConfiguration(ns.Name)
+						cfg.Spec.DeploymentServiceName = name
+						cfg.Spec.UpgradePolicy.ApplyNodeEffect = ptr.To(name == "producer")
+						cfg.Spec.Interfaces = []dpuservicev1.ServiceInterfaceTemplate{{
+							Name:    "if1",
+							Network: "nad1",
+						}}
+						dependencies.DPUServiceConfigurations[name] = cfg
+						tmpl := getMinimalDPUServiceTemplate(ns.Name)
+						tmpl.Spec.DeploymentServiceName = name
+						dependencies.DPUServiceTemplates[name] = tmpl
+						deployment.Spec.Services[name] = dpuservicev1.DPUDeploymentServiceConfiguration{
+							ServiceConfiguration: name,
+							ServiceTemplate:      name,
+						}
+					}
+					consumer := deployment.Spec.Services["consumer"]
+					consumer.DependsOn = []dpuservicev1.LocalObjectDependency{{
+						Name: "producer",
+					}}
+					deployment.Spec.Services["consumer"] = consumer
+					leaf := deployment.Spec.Services["leaf"]
+					leaf.DependsOn = []dpuservicev1.LocalObjectDependency{{
+						Name: "consumer",
+					}}
+					deployment.Spec.Services["leaf"] = leaf
+					for name, dependency := range map[string]string{"consumer": "producer", "leaf": "consumer"} {
+						dependencies.DPUServiceConfigurations[name].Spec.ServiceConfiguration.HelmChart.Values = &runtime.RawExtension{
+							Raw: []byte(fmt.Sprintf(`{"dependencyName":"{{ .Services.%s.Name }}"}`, dependency)),
+						}
+					}
+					runServices = func(c client.Client) {
+						// The original controller orders revisions by second-precision creation time.
+						// Keep successive test revisions distinct without changing that policy.
+						if patched != nil {
+							Eventually(func() bool {
+								for _, status := range patched {
+									if time.Now().Unix() <= status.service.CreationTimestamp.Unix() {
+										return false
+									}
+								}
+								return true
+							}).WithTimeout(30 * time.Second).WithPolling(10 * time.Millisecond).Should(BeTrue())
+						}
+						nodeLabels = map[string]string{}
+						var err error
+						fresh := *dependencies
+						fresh.DPUServiceConfigurations = make(map[string]*dpuservicev1.DPUServiceConfiguration, len(dependencies.DPUServiceConfigurations))
+						for name, config := range dependencies.DPUServiceConfigurations {
+							fresh.DPUServiceConfigurations[name] = config.DeepCopy()
+						}
+						_, patched, _, err = reconcileDPUServices(ctx, c, deployment, &fresh, nodeLabels)
+						Expect(err).NotTo(HaveOccurred())
+					}
+					runInterfaces = func() {
+						_, _, err := reconcileDPUServiceInterfaces(ctx, testClient, testManager.GetScheme(), deployment, dependencies, nodeLabels, patched)
+						Expect(err).NotTo(HaveOccurred())
+						for name, status := range patched {
+							Expect(status.service.OwnerReferences).To(ConsistOf(*metav1.NewControllerRef(deployment, dpuservicev1.DPUDeploymentGroupVersionKind)))
+							for _, reference := range status.service.Spec.Interfaces {
+								iface := &dpuservicev1.DPUServiceInterface{}
+								Expect(testClient.Get(ctx, client.ObjectKey{
+									Namespace: ns.Name,
+									Name:      reference,
+								}, iface)).To(Succeed())
+								owner := metav1.NewControllerRef(status.service, dpuservicev1.DPUServiceGroupVersionKind)
+								owner.Controller = ptr.To(false)
+								owner.BlockOwnerDeletion = ptr.To(false)
+								Expect(iface.OwnerReferences).To(ConsistOf(*metav1.NewControllerRef(deployment, dpuservicev1.DPUDeploymentGroupVersionKind), *owner))
+								Expect(iface.Spec.Template.Spec.NodeSelector).To(Equal(&metav1.LabelSelector{
+									MatchExpressions: []metav1.LabelSelectorRequirement{
+										{
+											Key:      fmt.Sprintf("svc.dpu.nvidia.com/dpuservice-%s-version", name),
+											Operator: metav1.LabelSelectorOpIn,
+											Values:   []string{status.service.Name},
+										},
+										{
+											Key:      "svc.dpu.nvidia.com/owned-by-dpudeployment",
+											Operator: metav1.LabelSelectorOpIn,
+											Values:   []string{fmt.Sprintf("%s_%s", deployment.Namespace, deployment.Name)},
+										},
+									},
+								}))
+								Expect(iface.Annotations).To(HaveKeyWithValue(dpuServiceVersionAnnotationKey, status.service.Annotations[dpuServiceVersionAnnotationKey]))
+							}
+						}
+					}
+				})
+				DescribeTable("should update a non-disruptive dependant in place during a producer rollout", func(serviceConfiguration dpuservicev1.ServiceConfiguration, interfaces []dpuservicev1.ServiceInterfaceTemplate, expectDigestChange bool) {
+					By("Creating the services and interfaces")
+					serviceConfig := dependencies.DPUServiceConfigurations["consumer"]
+					serviceConfig.Spec.Interfaces = append(serviceConfig.Spec.Interfaces, dpuservicev1.ServiceInterfaceTemplate{
+						Name:    "if2",
+						Network: "nad2",
+					})
+					runServices(testClient)
+					runInterfaces()
+					By("Starting a disruptive producer update")
+					dependencies.DPUServiceConfigurations["producer"].Spec.ServiceConfiguration.ServiceDaemonSet = &dpuservicev1.DPUServiceConfigurationServiceDaemonSetValues{
+						Labels: map[string]string{"version": "2"},
+					}
+					runServices(testClient)
+					runInterfaces()
+					Expect(patched["producer"].disruptive).To(BeTrue())
+					initialDPUService := patched["consumer"].service.DeepCopy()
+					initialLeafDPUService := patched["leaf"].service.DeepCopy()
+					initialInterfaces := map[string]*dpuservicev1.DPUServiceInterface{}
+					for _, name := range initialDPUService.Spec.Interfaces {
+						iface := &dpuservicev1.DPUServiceInterface{}
+						Expect(testClient.Get(ctx, client.ObjectKey{
+							Namespace: deployment.Namespace,
+							Name:      name,
+						}, iface)).To(Succeed())
+						initialInterfaces[iface.Spec.Template.Spec.Template.Spec.Service.InterfaceName] = iface
+					}
+
+					By("Updating the dependant configuration")
+					if serviceConfiguration.HelmChart.Values != nil {
+						serviceConfig.Spec.ServiceConfiguration.HelmChart.Values = serviceConfiguration.HelmChart.Values.DeepCopy()
+					}
+					serviceConfig.Spec.ServiceConfiguration.ServiceDaemonSet = serviceConfiguration.ServiceDaemonSet.DeepCopy()
+					serviceConfig.Spec.ServiceConfiguration.Metadata = serviceConfiguration.Metadata.DeepCopy()
+					if interfaces != nil {
+						serviceConfig.Spec.Interfaces = interfaces
+					}
+					runServices(testClient)
+					runInterfaces()
+					By("Checking that the dependant and its own dependant retain their identities")
+					currentDPUService := patched["consumer"].service
+					Expect(currentDPUService.UID).To(Equal(initialDPUService.UID))
+					Expect(currentDPUService.Spec.ServiceID).To(Equal(initialDPUService.Spec.ServiceID))
+					Expect(currentDPUService.Spec.ServiceDaemonSet.NodeSelector).To(Equal(initialDPUService.Spec.ServiceDaemonSet.NodeSelector))
+					Expect(currentDPUService.Annotations[dpuServiceDependenciesAnnotationKey]).To(Equal(initialDPUService.Annotations[dpuServiceDependenciesAnnotationKey]))
+					if expectDigestChange {
+						Expect(currentDPUService.Annotations[dpuServiceVersionAnnotationKey]).NotTo(Equal(initialDPUService.Annotations[dpuServiceVersionAnnotationKey]))
+					} else {
+						Expect(currentDPUService.Annotations[dpuServiceVersionAnnotationKey]).To(Equal(initialDPUService.Annotations[dpuServiceVersionAnnotationKey]))
+						Expect(currentDPUService.Spec).To(Equal(initialDPUService.Spec))
+					}
+					Expect(patched["leaf"].service.UID).To(Equal(initialLeafDPUService.UID))
+					Expect(patched["leaf"].service.Spec).To(Equal(initialLeafDPUService.Spec))
+
+					By("Checking the configured values and metadata")
+					expectedValues := map[string]string{}
+					Expect(json.Unmarshal(serviceConfig.Spec.ServiceConfiguration.HelmChart.Values.Raw, &expectedValues)).To(Succeed())
+					expectedValues["dependencyName"] = patched["producer"].service.Name
+					values, err := json.Marshal(expectedValues)
+					Expect(err).NotTo(HaveOccurred())
+					Expect(currentDPUService.Spec.HelmChart.Values.Raw).To(MatchJSON(values))
+					if daemonSet := serviceConfig.Spec.ServiceConfiguration.ServiceDaemonSet; daemonSet != nil {
+						Expect(currentDPUService.Spec.ServiceDaemonSet.Annotations).To(Equal(daemonSet.Annotations))
+						Expect(currentDPUService.Spec.ServiceDaemonSet.Resources).To(Equal(daemonSet.Resources))
+						Expect(currentDPUService.Spec.ServiceDaemonSet.UpdateStrategy).To(Equal(daemonSet.UpdateStrategy))
+					}
+					if metadata := serviceConfig.Spec.ServiceConfiguration.Metadata; metadata != nil {
+						for key, value := range metadata.Labels {
+							Expect(currentDPUService.Labels).To(HaveKeyWithValue(key, value))
+						}
+						for key, value := range metadata.Annotations {
+							Expect(currentDPUService.Annotations).To(HaveKeyWithValue(key, value))
+						}
+					}
+
+					By("Checking interface reuse, creation, updates and deletion")
+					expectedNetworks := map[string]string{}
+					for _, iface := range serviceConfig.Spec.Interfaces {
+						expectedNetworks[iface.Name] = iface.Network
+					}
+					Expect(currentDPUService.Spec.Interfaces).To(HaveLen(len(expectedNetworks)))
+					actualNames := make([]string, 0, len(currentDPUService.Spec.Interfaces))
+					for _, name := range currentDPUService.Spec.Interfaces {
+						iface := &dpuservicev1.DPUServiceInterface{}
+						Expect(testClient.Get(ctx, client.ObjectKey{
+							Namespace: deployment.Namespace,
+							Name:      name,
+						}, iface)).To(Succeed())
+						service := iface.Spec.Template.Spec.Template.Spec.Service
+						Expect(service).NotTo(BeNil())
+						Expect(expectedNetworks).To(HaveKeyWithValue(service.InterfaceName, service.Network))
+						Expect(service.ServiceID).To(Equal(*currentDPUService.Spec.ServiceID))
+						actualNames = append(actualNames, service.InterfaceName)
+						if original, exists := initialInterfaces[service.InterfaceName]; exists {
+							Expect(iface.UID).To(Equal(original.UID))
+						}
+					}
+					Expect(actualNames).To(ConsistOf(slices.Collect(maps.Keys(expectedNetworks))))
+					for name, iface := range initialInterfaces {
+						if _, exists := expectedNetworks[name]; !exists {
+							Expect(apierrors.IsNotFound(testClient.Get(ctx, client.ObjectKeyFromObject(iface), &dpuservicev1.DPUServiceInterface{}))).To(BeTrue())
+						}
+					}
+				},
+					Entry("Helm values", dpuservicev1.ServiceConfiguration{
+						HelmChart: dpuservicev1.ServiceConfigurationHelmChart{
+							Values: &runtime.RawExtension{Raw: []byte(`{"dependencyName":"{{ .Services.producer.Name }}","mode":"updated"}`)},
+						},
+					}, nil, true),
+					Entry("DaemonSet annotations", dpuservicev1.ServiceConfiguration{
+						ServiceDaemonSet: &dpuservicev1.DPUServiceConfigurationServiceDaemonSetValues{
+							Annotations: map[string]string{"example.com/revision": "2"},
+						},
+					}, nil, true),
+					Entry("DaemonSet resources", dpuservicev1.ServiceConfiguration{
+						ServiceDaemonSet: &dpuservicev1.DPUServiceConfigurationServiceDaemonSetValues{
+							Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("200m")},
+						},
+					}, nil, true),
+					Entry("DaemonSet update strategy", dpuservicev1.ServiceConfiguration{
+						ServiceDaemonSet: &dpuservicev1.DPUServiceConfigurationServiceDaemonSetValues{
+							UpdateStrategy: &appsv1.DaemonSetUpdateStrategy{
+								Type: appsv1.OnDeleteDaemonSetStrategyType,
+							},
+						},
+					}, nil, true),
+					Entry("service metadata only", dpuservicev1.ServiceConfiguration{
+						Metadata: &dpuservicev1.ServiceMetadata{
+							Labels:      map[string]string{"example.com/team": "network"},
+							Annotations: map[string]string{"example.com/revision": "2"},
+						},
+					}, nil, false),
+					Entry("adding an interface", dpuservicev1.ServiceConfiguration{}, []dpuservicev1.ServiceInterfaceTemplate{
+						{
+							Name:    "if1",
+							Network: "nad1",
+						},
+						{
+							Name:    "if2",
+							Network: "nad2",
+						},
+						{
+							Name:    "if3",
+							Network: "nad3",
+						},
+					}, true),
+					Entry("removing an interface", dpuservicev1.ServiceConfiguration{}, []dpuservicev1.ServiceInterfaceTemplate{
+						{
+							Name:    "if1",
+							Network: "nad1",
+						},
+					}, true),
+					Entry("changing an interface network", dpuservicev1.ServiceConfiguration{}, []dpuservicev1.ServiceInterfaceTemplate{
+						{
+							Name:    "if1",
+							Network: "nad-updated",
+						},
+						{
+							Name:    "if2",
+							Network: "nad2",
+						},
+					}, true),
+				)
+				It("preserves the dependency snapshot while a static consumer's version is unchanged", func() {
+					By("Creating the producer and dependant with static Helm values")
+					delete(deployment.Spec.Services, "leaf")
+					dependencies.DPUServiceConfigurations["consumer"].Spec.ServiceConfiguration.HelmChart.Values = &runtime.RawExtension{Raw: []byte(`{"port":8080}`)}
+					runServices(testClient)
+					runInterfaces()
+					before := patched["consumer"].service.DeepCopy()
+					producer := patched["producer"].service.Name
+					By("Updating the producer without changing the dependant configuration")
+					dependencies.DPUServiceConfigurations["producer"].Spec.ServiceConfiguration.ServiceDaemonSet = &dpuservicev1.DPUServiceConfigurationServiceDaemonSetValues{
+						Labels: map[string]string{"version": "2"},
+					}
+					runServices(testClient)
+					runInterfaces()
+					By("Checking that the unchanged configuration retains its dependency snapshot")
+					consumer := patched["consumer"].service
+					Expect(patched["producer"].service.Name).NotTo(Equal(producer))
+					Expect(consumer.Annotations[dpuServiceDependenciesAnnotationKey]).To(MatchJSON(fmt.Sprintf(`{"producer":%q}`, producer)))
+					Expect(consumer.Annotations[dpuServiceDependenciesAnnotationKey]).To(Equal(before.Annotations[dpuServiceDependenciesAnnotationKey]))
+					Expect(consumer.Annotations[dpuServiceVersionAnnotationKey]).To(Equal(before.Annotations[dpuServiceVersionAnnotationKey]))
+					Expect(consumer.UID).To(Equal(before.UID))
+					Expect(consumer.Spec).To(Equal(before.Spec))
+					By("Removing the dependency without changing the configuration")
+					definition := deployment.Spec.Services["consumer"]
+					definition.DependsOn = nil
+					deployment.Spec.Services["consumer"] = definition
+					runServices(testClient)
+					runInterfaces()
+					Expect(patched["consumer"].service.Annotations[dpuServiceDependenciesAnnotationKey]).To(Equal(before.Annotations[dpuServiceDependenciesAnnotationKey]))
+					Expect(patched["consumer"].service.Spec).To(Equal(before.Spec))
+					By("Recording the removed dependency with the next configuration update")
+					dependencies.DPUServiceConfigurations["consumer"].Spec.ServiceConfiguration.HelmChart.Values = &runtime.RawExtension{Raw: []byte(`{"port":8081}`)}
+					runServices(testClient)
+					runInterfaces()
+					Expect(patched["consumer"].service.Annotations[dpuServiceDependenciesAnnotationKey]).To(MatchJSON(`{}`))
+					Expect(patched["consumer"].service.Annotations[dpuServiceVersionAnnotationKey]).NotTo(Equal(before.Annotations[dpuServiceVersionAnnotationKey]))
+					Expect(patched["consumer"].service.UID).To(Equal(before.UID))
+				})
+				DescribeTable("applies policy-only edits to subsequent workload updates", func(initial, updated *bool) {
+					config := dependencies.DPUServiceConfigurations["consumer"]
+					By("Creating the services with the initial upgrade policy")
+					config.Spec.UpgradePolicy.ApplyNodeEffect = initial
+					runServices(testClient)
+					runInterfaces()
+					before := patched["consumer"].service.DeepCopy()
+					By("Changing only the upgrade policy and retaining the existing revision")
+					config.Spec.UpgradePolicy.ApplyNodeEffect = updated
+					runServices(testClient)
+					runInterfaces()
+					Expect(patched["consumer"].service.UID).To(Equal(before.UID))
+					Expect(patched["consumer"].service.Spec).To(Equal(before.Spec))
+					Expect(patched["consumer"].service.Annotations[dpuServiceVersionAnnotationKey]).To(Equal(before.Annotations[dpuServiceVersionAnnotationKey]))
+					By("Updating the workload and checking that the new policy is applied")
+					config.Spec.ServiceConfiguration.ServiceDaemonSet = &dpuservicev1.DPUServiceConfigurationServiceDaemonSetValues{
+						Labels: map[string]string{"policy": "updated"},
+					}
+					runServices(testClient)
+					runInterfaces()
+					consumer := patched["consumer"].service
+					Expect(consumer.Spec.ServiceDaemonSet.Labels).To(HaveKeyWithValue("policy", "updated"))
+					Expect(consumer.Annotations[dpuServiceVersionAnnotationKey]).NotTo(Equal(before.Annotations[dpuServiceVersionAnnotationKey]))
+					if ptr.Deref(updated, true) {
+						Expect(consumer.UID).NotTo(Equal(before.UID))
+						Expect(consumer.Spec.ServiceID).NotTo(Equal(before.Spec.ServiceID))
+						Expect(consumer.Spec.Interfaces).NotTo(Equal(before.Spec.Interfaces))
+					} else {
+						Expect(consumer.UID).To(Equal(before.UID))
+						Expect(consumer.Spec.ServiceID).To(Equal(before.Spec.ServiceID))
+						Expect(consumer.Spec.Interfaces).To(Equal(before.Spec.Interfaces))
+					}
+				},
+					Entry("non-disruptive to disruptive", ptr.To(false), ptr.To(true)),
+					Entry("disruptive to non-disruptive", ptr.To(true), ptr.To(false)),
+					Entry("non-disruptive to the default disruptive policy", ptr.To(false), (*bool)(nil)),
+				)
+				It("reuses the consumer when switching to an identical configuration object", func() {
+					By("Creating the configuration and template dependencies")
+					delete(deployment.Spec.Services, "leaf")
+					deployment.Spec.DPUs.BFB = ptr.To("somebfb")
+					for name := range deployment.Spec.Services {
+						config := dependencies.DPUServiceConfigurations[name]
+						config.Name = name
+						Expect(testClient.Create(ctx, config)).To(Succeed())
+						DeferCleanup(testutils.CleanupAndWait, ctx, testClient, config)
+						template := dependencies.DPUServiceTemplates[name]
+						template.Name = name
+						Expect(testClient.Create(ctx, template)).To(Succeed())
+						DeferCleanup(testutils.CleanupAndWait, ctx, testClient, template)
+						patchDPUServiceTemplateWithStatus(template)
+					}
+					var err error
+					dependencies, err = getDependencies(ctx, testClient, deployment)
+					Expect(err).NotTo(HaveOccurred())
+					runServices(testClient)
+					runInterfaces()
+					before := patched["consumer"].service.DeepCopy()
+					original := dependencies.DPUServiceConfigurations["consumer"].DeepCopy()
+					By("Selecting a different configuration object with the same specification")
+					replacement := original.DeepCopy()
+					replacement.ObjectMeta = metav1.ObjectMeta{
+						Name:      "consumer-copy",
+						Namespace: deployment.Namespace,
+					}
+					Expect(testClient.Create(ctx, replacement)).To(Succeed())
+					DeferCleanup(testutils.CleanupAndWait, ctx, testClient, replacement)
+					definition := deployment.Spec.Services["consumer"]
+					definition.ServiceConfiguration = replacement.Name
+					deployment.Spec.Services["consumer"] = definition
+					dependencies, err = getDependencies(ctx, testClient, deployment)
+					Expect(err).NotTo(HaveOccurred())
+					Expect(dependencies.DPUServiceConfigurations["consumer"].Name).To(Equal(replacement.Name))
+					Expect(dependencies.DPUServiceConfigurations["consumer"].Spec).To(Equal(original.Spec))
+					runServices(testClient)
+					runInterfaces()
+					consumer := patched["consumer"].service
+					Expect(consumer.UID).To(Equal(before.UID))
+					Expect(consumer.Spec).To(Equal(before.Spec))
+					Expect(consumer.Annotations).To(Equal(before.Annotations))
+				})
+				DescribeTable("reuses retained revisions on rollback", func(chartChange, dependantChange, dependantOnly bool) {
+					if dependantOnly {
+						dependencies.DPUServiceConfigurations["consumer"].Spec.ServiceConfiguration.HelmChart.Values = &runtime.RawExtension{Raw: []byte(`{"setting":"original"}`)}
+					}
+					runServices(testClient)
+					runInterfaces()
+					initial := patched
+					originalConfig := dependencies.DPUServiceConfigurations["producer"].DeepCopy()
+					originalTemplate := dependencies.DPUServiceTemplates["producer"].DeepCopy()
+					originalDependantConfig := dependencies.DPUServiceConfigurations["consumer"].DeepCopy()
+					originalInterfaces := map[string]*dpuservicev1.DPUServiceInterface{}
+					for _, status := range initial {
+						ready := status.service.DeepCopy()
+						original := ready.DeepCopy()
+						conditions.AddTrue(ready, conditions.TypeReady)
+						Expect(testClient.Status().Patch(ctx, ready, client.MergeFrom(original))).To(Succeed())
+						for _, reference := range status.service.Spec.Interfaces {
+							iface := &dpuservicev1.DPUServiceInterface{}
+							Expect(testClient.Get(ctx, client.ObjectKey{
+								Namespace: deployment.Namespace,
+								Name:      reference,
+							}, iface)).To(Succeed())
+							originalInterfaces[reference] = iface.DeepCopy()
+						}
+					}
+
+					By("starting a disruptive update while the original revisions are retained")
+					if chartChange {
+						dependencies.DPUServiceTemplates["producer"].Spec.HelmChart.Source.Version = "invalid-version"
+					} else {
+						dependencies.DPUServiceConfigurations["producer"].Spec.ServiceConfiguration.HelmChart.Values = &runtime.RawExtension{
+							Raw: []byte(`{"image":{"repository":"invalid-image-does-not-exist"}}`),
+						}
+					}
+					if dependantOnly {
+						dependencies.DPUServiceConfigurations["consumer"].Spec.ServiceConfiguration.HelmChart.Values = &runtime.RawExtension{Raw: []byte(`{"setting":"updated"}`)}
+					}
+					runServices(testClient)
+					runInterfaces()
+					updatedProducer := patched["producer"].service.DeepCopy()
+					Expect(patched["consumer"].service.Annotations[dpuServiceDependenciesAnnotationKey]).To(MatchJSON(fmt.Sprintf(`{"producer":%q}`, updatedProducer.Name)))
+					for name, status := range patched {
+						Expect(status.service.UID).NotTo(Equal(initial[name].service.UID))
+						retained := &dpuservicev1.DPUService{}
+						Expect(testClient.Get(ctx, client.ObjectKeyFromObject(initial[name].service), retained)).To(Succeed())
+						Expect(retained.IsPaused()).To(BeTrue())
+					}
+					if dependantChange {
+						dependencies.DPUServiceConfigurations["consumer"].Spec.ServiceConfiguration.HelmChart.Values = &runtime.RawExtension{
+							Raw: []byte(`{"setting":"changed"}`),
+						}
+						runServices(testClient)
+						runInterfaces()
+					}
+
+					By("Restoring the desired configuration and reusing retained revisions")
+					if dependantOnly {
+						By("Rolling back only the dependant while keeping the selected producer")
+						dependencies.DPUServiceConfigurations["consumer"] = originalDependantConfig
+					} else {
+						dependencies.DPUServiceConfigurations["producer"] = originalConfig
+						dependencies.DPUServiceTemplates["producer"] = originalTemplate
+					}
+					if dependantChange {
+						runServices(testClient)
+						runInterfaces()
+						Expect(patched["producer"].service.UID).To(Equal(initial["producer"].service.UID))
+						Expect(patched["consumer"].service.UID).NotTo(Equal(initial["consumer"].service.UID))
+						By("rolling back the non-disruptive dependant with an unchanged producer revision")
+						dependencies.DPUServiceConfigurations["consumer"] = originalDependantConfig
+					}
+					for range 3 {
+						runServices(testClient)
+						runInterfaces()
+						for name, status := range patched {
+							if dependantOnly && name == "producer" {
+								Expect(status.service.UID).To(Equal(updatedProducer.UID))
+								Expect(status.service.Spec).To(Equal(updatedProducer.Spec))
+								Expect(nodeLabels[getDPUServiceVersionLabelKey(name)]).To(Equal(updatedProducer.Name))
+								continue
+							}
+							Expect(status.service.Name).To(Equal(initial[name].service.Name))
+							Expect(status.service.UID).To(Equal(initial[name].service.UID))
+							Expect(status.service.IsPaused()).To(BeFalse())
+							Expect(status.service.Spec).To(Equal(initial[name].service.Spec))
+							Expect(status.service.Annotations[dpuServiceDependenciesAnnotationKey]).To(Equal(initial[name].service.Annotations[dpuServiceDependenciesAnnotationKey]))
+							Expect(nodeLabels[getDPUServiceVersionLabelKey(name)]).To(Equal(initial[name].service.Name))
+						}
+						for reference, original := range originalInterfaces {
+							current := &dpuservicev1.DPUServiceInterface{}
+							Expect(testClient.Get(ctx, client.ObjectKey{
+								Namespace: deployment.Namespace,
+								Name:      reference,
+							}, current)).To(Succeed())
+							Expect(current.UID).To(Equal(original.UID))
+							Expect(current.Spec).To(Equal(original.Spec))
+						}
+					}
+				},
+					Entry("after a bad configuration update", false, false, false),
+					Entry("after a bad chart update", true, false, false),
+					Entry("after a dependant-only change during the failed rollout", false, true, false),
+					Entry("a dependant-only rollback preserves its snapshot without rolling back the producer", false, false, true),
+				)
+
+				DescribeTable("adds and removes dependencies with rendered values", func(producerUpdating, separateUpdates bool) {
+					if separateUpdates {
+						delete(deployment.Spec.Services, "leaf")
+					}
+					consumer := deployment.Spec.Services["consumer"]
+					consumer.DependsOn = nil
+					deployment.Spec.Services["consumer"] = consumer
+					dependencies.DPUServiceConfigurations["consumer"].Spec.ServiceConfiguration.HelmChart.Values = &runtime.RawExtension{Raw: []byte(`{"phase":"initial"}`)}
+					runServices(testClient)
+					runInterfaces()
+					initialConsumer := patched["consumer"].service.DeepCopy()
+					if separateUpdates {
+						Expect(initialConsumer.Annotations[dpuServiceDependenciesAnnotationKey]).To(MatchJSON(`{}`))
+						services := &dpuservicev1.DPUServiceList{}
+						Expect(testClient.List(ctx, services, client.InNamespace(deployment.Namespace))).To(Succeed())
+						Expect(services.Items).To(HaveLen(2))
+					}
+					initial := patched["consumer"].service.Name
+					initialDigest := patched["consumer"].service.Annotations[dpuServiceVersionAnnotationKey]
+					initialID := patched["consumer"].service.Spec.ServiceID
+					initialInterfaces := slices.Clone(patched["consumer"].service.Spec.Interfaces)
+					if producerUpdating {
+						dependencies.DPUServiceConfigurations["producer"].Spec.ServiceConfiguration.ServiceDaemonSet = &dpuservicev1.DPUServiceConfigurationServiceDaemonSetValues{
+							Labels: map[string]string{"version": "2"},
+						}
+					} else {
+						ready := patched["producer"].service.DeepCopy()
+						original := ready.DeepCopy()
+						conditions.AddTrue(ready, conditions.TypeReady)
+						Expect(testClient.Status().Patch(ctx, ready, client.MergeFrom(original))).To(Succeed())
+					}
+					var producerRevision string
+					if separateUpdates {
+						By("Starting the producer rollout before adding the dependency")
+						previousProducer := patched["producer"].service.Name
+						runServices(testClient)
+						runInterfaces()
+						producerRevision = patched["producer"].service.Name
+						Expect(producerRevision).NotTo(Equal(previousProducer))
+						Expect(patched["producer"].disruptive).To(BeTrue())
+						Expect(conditions.IsTrue(patched["producer"].service, conditions.TypeReady)).To(BeFalse())
+					}
+					consumer.DependsOn = []dpuservicev1.LocalObjectDependency{{
+						Name: "producer",
+					}}
+					deployment.Spec.Services["consumer"] = consumer
+					if separateUpdates {
+						By("Reconciling the dependency addition while the dependant still has static values")
+						for range 3 {
+							runServices(testClient)
+							runInterfaces()
+							Expect(patched["consumer"].service.UID).To(Equal(initialConsumer.UID))
+							Expect(patched["consumer"].service.Spec).To(Equal(initialConsumer.Spec))
+							Expect(patched["consumer"].service.Annotations[dpuServiceVersionAnnotationKey]).To(Equal(initialDigest))
+							Expect(patched["consumer"].service.Annotations[dpuServiceDependenciesAnnotationKey]).To(MatchJSON(`{}`))
+							Expect(patched["producer"].service.Name).To(Equal(producerRevision))
+							Expect(patched["producer"].disruptive).To(BeTrue())
+							services := &dpuservicev1.DPUServiceList{}
+							Expect(testClient.List(ctx, services, client.InNamespace(deployment.Namespace))).To(Succeed())
+							Expect(services.Items).To(HaveLen(3))
+						}
+						By("Updating the dependant values in a later reconciliation")
+					}
+					dependencies.DPUServiceConfigurations["consumer"].Spec.ServiceConfiguration.HelmChart.Values = &runtime.RawExtension{
+						Raw: []byte(`{"dependencyName":"{{ .Services.producer.Name }}"}`),
+					}
+					runServices(testClient)
+					runInterfaces()
+					second := patched["consumer"].service.DeepCopy()
+					if separateUpdates {
+						Expect(patched["producer"].disruptive).To(BeTrue())
+						services := &dpuservicev1.DPUServiceList{}
+						Expect(testClient.List(ctx, services, client.InNamespace(deployment.Namespace))).To(Succeed())
+						Expect(services.Items).To(HaveLen(4))
+						Expect(patched["producer"].service.Name).To(Equal(producerRevision))
+						Expect(second.Spec.HelmChart.Values.Raw).To(MatchJSON(fmt.Sprintf(`{"dependencyName":%q}`, producerRevision)))
+						Expect(second.UID).NotTo(Equal(initialConsumer.UID))
+						for range 2 {
+							runServices(testClient)
+							runInterfaces()
+							Expect(patched["consumer"].service.UID).To(Equal(second.UID))
+							Expect(patched["consumer"].service.Spec).To(Equal(second.Spec))
+							Expect(patched["producer"].service.Name).To(Equal(producerRevision))
+							Expect(testClient.List(ctx, services, client.InNamespace(deployment.Namespace))).To(Succeed())
+							Expect(services.Items).To(HaveLen(4))
+						}
+					}
+					Expect(second.Annotations[dpuServiceVersionAnnotationKey]).NotTo(Equal(initialDigest))
+					Expect(second.Annotations[dpuServiceDependenciesAnnotationKey]).To(MatchJSON(fmt.Sprintf(`{"producer":%q}`, patched["producer"].service.Name)))
+					if producerUpdating {
+						Expect(second.Name).NotTo(Equal(initial))
+						Expect(second.Spec.ServiceID).NotTo(Equal(initialID))
+						Expect(second.Spec.Interfaces).NotTo(Equal(initialInterfaces))
+					} else {
+						Expect(second.Name).To(Equal(initial))
+						Expect(second.Spec.ServiceID).To(Equal(initialID))
+						Expect(second.Spec.Interfaces).To(Equal(initialInterfaces))
+					}
+					consumer.DependsOn = nil
+					deployment.Spec.Services["consumer"] = consumer
+					dependencies.DPUServiceConfigurations["consumer"].Spec.ServiceConfiguration.HelmChart.Values = &runtime.RawExtension{Raw: []byte(`{"phase":"removed"}`)}
+					runServices(testClient)
+					runInterfaces()
+					Expect(patched["consumer"].service.Name).To(Equal(second.Name))
+					Expect(patched["consumer"].service.Spec.ServiceID).To(Equal(second.Spec.ServiceID))
+					Expect(patched["consumer"].service.Spec.Interfaces).To(Equal(second.Spec.Interfaces))
+					Expect(patched["consumer"].service.Spec.ServiceDaemonSet.NodeSelector).To(Equal(second.Spec.ServiceDaemonSet.NodeSelector))
+					Expect(patched["consumer"].service.Spec.HelmChart.Values.Raw).To(MatchJSON(`{"phase":"removed"}`))
+					removed := patched["consumer"].service.DeepCopy()
+					Expect(patched["consumer"].service.Annotations).To(HaveKeyWithValue(dpuServiceDependenciesAnnotationKey, "{}"))
+					for range 2 {
+						runServices(testClient)
+						runInterfaces()
+						Expect(patched["consumer"].service.Name).To(Equal(second.Name))
+						Expect(patched["consumer"].service.Spec).To(Equal(removed.Spec))
+
+					}
+				},
+					Entry("an already-rolled-out disruptive producer permits an in-place addition", false, false),
+					Entry("a producer undergoing a disruptive update requires a new dependant revision", true, false),
+					Entry("a dependency added before the values change still requires a new dependant revision", true, true),
+				)
+				It("does not reuse an older consumer interface when retrying before new interfaces are created", func() {
+					delete(deployment.Spec.Services, "leaf")
+					runServices(testClient)
+					runInterfaces()
+					initialConsumer := patched["consumer"].service.DeepCopy()
+					Expect(initialConsumer.Spec.Interfaces).To(HaveLen(1))
+					oldInterface := &dpuservicev1.DPUServiceInterface{}
+					Expect(testClient.Get(ctx, client.ObjectKey{
+						Namespace: deployment.Namespace,
+						Name:      initialConsumer.Spec.Interfaces[0],
+					}, oldInterface)).To(Succeed())
+
+					By("saving the new consumer revision but stopping before interface reconciliation")
+					dependencies.DPUServiceConfigurations["producer"].Spec.ServiceConfiguration.ServiceDaemonSet = &dpuservicev1.DPUServiceConfigurationServiceDaemonSetValues{
+						Labels: map[string]string{"version": "2"},
+					}
+					runServices(testClient)
+					consumer := patched["consumer"].service.DeepCopy()
+					Expect(consumer.UID).NotTo(Equal(initialConsumer.UID))
+					Expect(consumer.Spec.Interfaces).To(HaveLen(1))
+					Expect(consumer.Spec.Interfaces).NotTo(ContainElement(oldInterface.Name))
+					Expect(consumer.Annotations[dpuServiceVersionAnnotationKey]).NotTo(Equal(oldInterface.Annotations[dpuServiceVersionAnnotationKey]))
+					Expect(consumer.Annotations[dpuServiceDependenciesAnnotationKey]).To(MatchJSON(fmt.Sprintf(`{"producer":%q}`, patched["producer"].service.Name)))
+					Expect(apierrors.IsNotFound(testClient.Get(ctx, client.ObjectKey{
+						Namespace: deployment.Namespace,
+						Name:      consumer.Spec.Interfaces[0],
+					}, &dpuservicev1.DPUServiceInterface{}))).To(BeTrue())
+					GinkgoWriter.Printf("Before retry: old interface=%s digest=%s; new consumer=%s digest=%s; planned interface=%s is absent\n",
+						oldInterface.Name, oldInterface.Annotations[dpuServiceVersionAnnotationKey], consumer.Name, consumer.Annotations[dpuServiceVersionAnnotationKey], consumer.Spec.Interfaces[0])
+
+					By("retrying with the producer revision already recorded on the consumer")
+					runServices(testClient)
+					retried := patched["consumer"].service
+					GinkgoWriter.Printf("After retry: consumer=%s interfaces=%v; old interface=%s\n", retried.Name, retried.Spec.Interfaces, oldInterface.Name)
+					Expect(retried.UID).To(Equal(consumer.UID))
+					Expect(retried.Spec.ServiceID).To(Equal(consumer.Spec.ServiceID))
+					Expect(retried.Annotations[dpuServiceDependenciesAnnotationKey]).To(Equal(consumer.Annotations[dpuServiceDependenciesAnnotationKey]))
+					Expect(retried.Spec.Interfaces).To(HaveLen(1))
+					Expect(retried.Spec.Interfaces).NotTo(ContainElement(oldInterface.Name))
+					Expect(retried.Spec.Interfaces).NotTo(Equal(consumer.Spec.Interfaces),
+						"a missing interface is recreated under a fresh name")
+
+					By("creating the new interface without changing the old consumer's interface")
+					runInterfaces()
+					unchanged := &dpuservicev1.DPUServiceInterface{}
+					Expect(testClient.Get(ctx, client.ObjectKeyFromObject(oldInterface), unchanged)).To(Succeed())
+					Expect(unchanged.UID).To(Equal(oldInterface.UID))
+					Expect(unchanged.Spec).To(Equal(oldInterface.Spec))
+					Expect(unchanged.OwnerReferences).To(Equal(oldInterface.OwnerReferences))
+				})
+				It("recovers dependency changes after the producer patch succeeded but the consumer patch failed", func() {
+					runServices(testClient)
+					runInterfaces()
+					initial := patched
+					dependencies.DPUServiceConfigurations["producer"].Spec.ServiceConfiguration.ServiceDaemonSet = &dpuservicev1.DPUServiceConfigurationServiceDaemonSetValues{
+						Labels: map[string]string{"version": "2"},
+					}
+					watchClient, err := client.NewWithWatch(cfg, client.Options{
+						Scheme: testManager.GetScheme(),
+					})
+					Expect(err).NotTo(HaveOccurred())
+					failing := interceptor.NewClient(watchClient, interceptor.Funcs{
+						Patch: func(callCtx context.Context, c client.WithWatch, obj client.Object, p client.Patch, opts ...client.PatchOption) error {
+							if _, ok := obj.(*dpuservicev1.DPUService); ok && obj.GetLabels()[dpuservicev1.ServiceReferenceInDPUDeploymentLabelKey] == "consumer" {
+								return fmt.Errorf("injected consumer patch failure")
+							}
+							return c.Patch(callCtx, obj, p, opts...)
+						},
+					})
+					_, _, _, err = reconcileDPUServices(ctx, failing, deployment, dependencies, map[string]string{})
+					Expect(err).To(MatchError(ContainSubstring("injected consumer patch failure")))
+					// Remove the old producer so the next reconciliation cannot infer disruption from rollout progress.
+					Expect(testutils.CleanupWithFinalizerRemovalAndWait(ctx, testClient, initial["producer"].service)).To(Succeed())
+					runServices(testClient)
+					runInterfaces()
+					Expect(patched["consumer"].service.Name).NotTo(Equal(initial["consumer"].service.Name))
+					Expect(patched["leaf"].service.Name).NotTo(Equal(initial["leaf"].service.Name))
+				})
+				DescribeTable("records missing dependency metadata during normal reconciliation", func(ongoing, pending, chartChange, interrupt bool) {
+					runServices(testClient)
+					runInterfaces()
+					if ongoing {
+						dependencies.DPUServiceConfigurations["producer"].Spec.ServiceConfiguration.ServiceDaemonSet = &dpuservicev1.DPUServiceConfigurationServiceDaemonSetValues{
+							Labels: map[string]string{"version": "2"},
+						}
+						runServices(testClient)
+						runInterfaces()
+					}
+					baseline := patched
+					expectNewRevisions := ongoing && (pending || chartChange)
+					existingInterfaces := &dpuservicev1.DPUServiceInterfaceList{}
+					Expect(testClient.List(ctx, existingInterfaces, client.InNamespace(deployment.Namespace))).To(Succeed())
+					verifyInterfaceIdentities := func() {
+						for _, before := range existingInterfaces.Items {
+							current := &dpuservicev1.DPUServiceInterface{}
+							Expect(testClient.Get(ctx, client.ObjectKeyFromObject(&before), current)).To(Succeed())
+							Expect(current.UID).To(Equal(before.UID))
+							if !expectNewRevisions {
+								Expect(current.Spec).To(Equal(before.Spec))
+							}
+						}
+					}
+					for _, status := range baseline {
+						existing := status.service.DeepCopy()
+						original := existing.DeepCopy()
+						delete(existing.Annotations, dpuServiceDependenciesAnnotationKey)
+						Expect(testClient.Patch(ctx, existing, client.MergeFrom(original))).To(Succeed())
+					}
+					if pending {
+						dependencies.DPUServiceConfigurations["consumer"].Spec.ServiceConfiguration.ServiceDaemonSet = &dpuservicev1.DPUServiceConfigurationServiceDaemonSetValues{
+							Labels: map[string]string{"pending": "change"},
+						}
+					}
+					if chartChange {
+						dependencies.DPUServiceTemplates["consumer"].Spec.HelmChart.Source.Version = "new-version"
+					}
+					if interrupt {
+						watchClient, err := client.NewWithWatch(cfg, client.Options{
+							Scheme: testManager.GetScheme(),
+						})
+						Expect(err).NotTo(HaveOccurred())
+						calls := 0
+						failing := interceptor.NewClient(watchClient, interceptor.Funcs{
+							Patch: func(callCtx context.Context, c client.WithWatch, obj client.Object, p client.Patch, opts ...client.PatchOption) error {
+								if _, ok := obj.(*dpuservicev1.DPUService); ok && obj.GetLabels()[dpuservicev1.ServiceReferenceInDPUDeploymentLabelKey] == "consumer" {
+									calls++
+									return fmt.Errorf("interrupted initialization")
+								}
+								return c.Patch(callCtx, obj, p, opts...)
+							},
+						})
+						_, _, _, err = reconcileDPUServices(ctx, failing, deployment, dependencies, map[string]string{})
+						Expect(err).To(MatchError(ContainSubstring("interrupted initialization")))
+						Expect(calls).To(Equal(1))
+					}
+					runServices(testClient)
+					Expect(patched).NotTo(BeNil())
+					runInterfaces()
+					verifyInterfaceIdentities()
+					for name, status := range patched {
+						if !pending && !chartChange {
+							Expect(status.service.Spec).To(Equal(baseline[name].service.Spec))
+						}
+						if expectNewRevisions && name != "producer" {
+							Expect(status.service.UID).NotTo(Equal(baseline[name].service.UID))
+							Expect(status.service.Spec.ServiceID).NotTo(Equal(baseline[name].service.Spec.ServiceID))
+							Expect(status.service.Spec.Interfaces).NotTo(Equal(baseline[name].service.Spec.Interfaces))
+						} else {
+							Expect(status.service.UID).To(Equal(baseline[name].service.UID))
+							Expect(status.service.Spec.ServiceID).To(Equal(baseline[name].service.Spec.ServiceID))
+							Expect(status.service.Spec.Interfaces).To(Equal(baseline[name].service.Spec.Interfaces))
+							Expect(status.service.Spec.ServiceDaemonSet.NodeSelector).To(Equal(baseline[name].service.Spec.ServiceDaemonSet.NodeSelector))
+						}
+						existing := &dpuservicev1.DPUService{}
+						Expect(testClient.Get(ctx, client.ObjectKeyFromObject(status.service), existing)).To(Succeed())
+						revisions := map[string]string{}
+						Expect(json.Unmarshal([]byte(existing.Annotations[dpuServiceDependenciesAnnotationKey]), &revisions)).To(Succeed())
+						for _, dependency := range deployment.Spec.Services[name].DependsOn {
+							Expect(revisions).To(HaveKeyWithValue(dependency.Name, patched[dependency.Name].service.Name))
+						}
+					}
+					if pending {
+						Expect(patched["consumer"].service.Spec.ServiceDaemonSet.Labels).To(HaveKeyWithValue("pending", "change"))
+					}
+					if chartChange {
+						Expect(patched["consumer"].service.Spec.HelmChart.Source.Version).To(Equal("new-version"))
+					}
+					firstApply := patched
+					runServices(testClient)
+					runInterfaces()
+					verifyInterfaceIdentities()
+					for name, status := range patched {
+						Expect(status.service.Spec).To(Equal(firstApply[name].service.Spec))
+						Expect(status.service.UID).To(Equal(firstApply[name].service.UID))
+						Expect(status.service.Spec.ServiceID).To(Equal(firstApply[name].service.Spec.ServiceID))
+						Expect(status.service.Spec.Interfaces).To(Equal(firstApply[name].service.Spec.Interfaces))
+						Expect(status.service.Spec.ServiceDaemonSet.NodeSelector).To(Equal(firstApply[name].service.Spec.ServiceDaemonSet.NodeSelector))
+					}
+				},
+					Entry("unchanged configuration after a DPF upgrade", false, false, false, false),
+					Entry("unchanged configuration during an existing rollout", true, false, false, false),
+					Entry("pending consumer configuration", false, true, false, false),
+					Entry("pending consumer chart during an existing rollout", true, false, true, false),
+					Entry("partial initialization and retry with a pending change", true, true, false, true),
+				)
+
+			})
 			It("should create the correct DPUServices", func() {
 				By("Creating the dependencies")
 				dpuServiceConfiguration := getMinimalDPUServiceConfiguration(testNS.Name)
@@ -7290,6 +8268,182 @@ var _ = Describe("DPUDeployment Controller", func() {
 				Entry("a non-disruptive consumer of a disruptive producer is patched in place when only the consumer is updated", nil, ptr.To(false), true, 1, 1),
 				Entry("a disruptive consumer of a disruptive producer gets a new revision when only the consumer is updated", nil, nil, true, 1, 2),
 			)
+			It("patches a non-disruptive dependant in place during a producer rollout", func() {
+				By("creating a disruptive producer and a chain of two non-disruptive dependants")
+				serviceNames := []string{"service1", "service2", "service3"}
+				deployment := getMinimalDPUDeployment(testNS.Name)
+				deployment.Spec.DPUs.BFB = ptr.To("somebfb")
+				deployment.Spec.Services = map[string]dpuservicev1.DPUDeploymentServiceConfiguration{}
+				for i, name := range serviceNames {
+					config, _ := createDPUServicesDependencies(testNS.Name, name, false, i == 0)
+					definition := dpuservicev1.DPUDeploymentServiceConfiguration{
+						ServiceTemplate:      name,
+						ServiceConfiguration: name,
+					}
+					if i > 0 {
+						dependency := serviceNames[i-1]
+						definition.DependsOn = []dpuservicev1.LocalObjectDependency{{
+							Name: dependency,
+						}}
+						before := config.DeepCopy()
+						values := fmt.Sprintf(`{"%sName":"{{.Services.%s.Name}}"}`, dependency, dependency)
+						config.Spec.ServiceConfiguration.HelmChart.Values = &runtime.RawExtension{
+							Raw: []byte(values),
+						}
+						Expect(testClient.Patch(ctx, config, client.MergeFrom(before))).To(Succeed())
+					}
+					deployment.Spec.Services[name] = definition
+				}
+				Expect(testClient.Create(ctx, deployment)).To(Succeed())
+				DeferCleanup(testutils.CleanupAndWait, ctx, testClient, deployment)
+
+				// Capture resources by UID so the assertions do not repeat the controller's revision selection.
+				snapshotServices := func(g Gomega, total int, previousUIDs map[types.UID]struct{}) map[string]*dpuservicev1.DPUService {
+					services := &dpuservicev1.DPUServiceList{}
+					g.Expect(testClient.List(ctx, services, client.InNamespace(testNS.Name))).To(Succeed())
+					g.Expect(services.Items).To(HaveLen(total))
+					current := map[string]*dpuservicev1.DPUService{}
+					for _, service := range services.Items {
+						name := service.Labels[dpuservicev1.ServiceReferenceInDPUDeploymentLabelKey]
+						g.Expect(deployment.Spec.Services).To(HaveKey(name))
+						g.Expect(service.Labels).To(Equal(map[string]string{
+							dpuservicev1.ParentDPUDeploymentNameLabel:            getParentDPUDeploymentLabelValue(client.ObjectKeyFromObject(deployment)),
+							dpuservicev1.ServiceReferenceInDPUDeploymentLabelKey: name,
+						}))
+						g.Expect(service.OwnerReferences).To(ConsistOf(*metav1.NewControllerRef(deployment, dpuservicev1.DPUDeploymentGroupVersionKind)))
+						if _, exists := previousUIDs[service.UID]; !exists {
+							g.Expect(current).NotTo(HaveKey(name))
+							current[name] = service.DeepCopy()
+						}
+					}
+					g.Expect(current).To(HaveLen(len(serviceNames)))
+					for name, service := range current {
+						expectedDependencies := map[string]string{}
+						for _, dependency := range deployment.Spec.Services[name].DependsOn {
+							expectedDependencies[dependency.Name] = current[dependency.Name].Name
+						}
+						expectedJSON, err := json.Marshal(expectedDependencies)
+						g.Expect(err).NotTo(HaveOccurred())
+						g.Expect(service.Annotations).To(HaveKeyWithValue(dpuServiceDependenciesAnnotationKey, string(expectedJSON)))
+						g.Expect(service.Spec.Interfaces).To(HaveLen(1))
+						if name != "service1" {
+							dependency := deployment.Spec.Services[name].DependsOn[0].Name
+							g.Expect(service.Spec.HelmChart.Values.Raw).To(MatchJSON(fmt.Sprintf(`{"%sName":"%s"}`, dependency, current[dependency].Name)))
+						}
+					}
+					return current
+				}
+				snapshotInterfaces := func(g Gomega, services map[string]*dpuservicev1.DPUService, total int) map[string]*dpuservicev1.DPUServiceInterface {
+					interfaces := &dpuservicev1.DPUServiceInterfaceList{}
+					g.Expect(testClient.List(ctx, interfaces, client.InNamespace(testNS.Name))).To(Succeed())
+					g.Expect(interfaces.Items).To(HaveLen(total))
+					current := map[string]*dpuservicev1.DPUServiceInterface{}
+					for name, service := range services {
+						for _, reference := range service.Spec.Interfaces {
+							iface := &dpuservicev1.DPUServiceInterface{}
+							g.Expect(testClient.Get(ctx, client.ObjectKey{
+								Namespace: testNS.Name,
+								Name:      reference,
+							}, iface)).To(Succeed())
+							serviceOwner := metav1.NewControllerRef(service, dpuservicev1.DPUServiceGroupVersionKind)
+							serviceOwner.Controller = ptr.To(false)
+							serviceOwner.BlockOwnerDeletion = ptr.To(false)
+							g.Expect(iface.OwnerReferences).To(ConsistOf(*metav1.NewControllerRef(deployment, dpuservicev1.DPUDeploymentGroupVersionKind), *serviceOwner))
+							g.Expect(iface.Spec.Template.Spec.NodeSelector).To(Equal(&metav1.LabelSelector{
+								MatchExpressions: []metav1.LabelSelectorRequirement{
+									{
+										Key:      fmt.Sprintf("svc.dpu.nvidia.com/dpuservice-%s-version", name),
+										Operator: metav1.LabelSelectorOpIn,
+										Values:   []string{service.Name},
+									},
+									{
+										Key:      "svc.dpu.nvidia.com/owned-by-dpudeployment",
+										Operator: metav1.LabelSelectorOpIn,
+										Values:   []string{fmt.Sprintf("%s_%s", deployment.Namespace, deployment.Name)},
+									},
+								},
+							}))
+							g.Expect(iface.Annotations).To(HaveKeyWithValue(dpuServiceVersionAnnotationKey, service.Annotations[dpuServiceVersionAnnotationKey]))
+							g.Expect(iface.Spec.Template.Spec.Template.Spec.Service.ServiceID).To(Equal(*service.Spec.ServiceID))
+							current[reference] = iface.DeepCopy()
+						}
+					}
+					return current
+				}
+				updateServiceLabels := func(name, key, value string) {
+					config := &dpuservicev1.DPUServiceConfiguration{}
+					Expect(testClient.Get(ctx, client.ObjectKey{
+						Namespace: testNS.Name,
+						Name:      name,
+					}, config)).To(Succeed())
+					before := config.DeepCopy()
+					config.Spec.ServiceConfiguration.ServiceDaemonSet = &dpuservicev1.DPUServiceConfigurationServiceDaemonSetValues{
+						Labels: map[string]string{key: value},
+					}
+					Expect(testClient.Patch(ctx, config, client.MergeFrom(before))).To(Succeed())
+				}
+
+				By("waiting for the initial stack")
+				var first map[string]*dpuservicev1.DPUService
+				Eventually(func(g Gomega) {
+					first = snapshotServices(g, len(serviceNames), nil)
+					snapshotInterfaces(g, first, len(serviceNames))
+				}).WithTimeout(30 * time.Second).Should(Succeed())
+				firstUIDs := map[types.UID]struct{}{}
+				for _, service := range first {
+					firstUIDs[service.UID] = struct{}{}
+				}
+
+				By("updating the producer and waiting for new revisions throughout the dependency chain")
+				// Ensure new revisions have later API-server creation timestamps.
+				Eventually(func() bool {
+					for _, service := range first {
+						if time.Now().Unix() <= service.CreationTimestamp.Unix() {
+							return false
+						}
+					}
+					return true
+				}).WithTimeout(30 * time.Second).WithPolling(10 * time.Millisecond).Should(BeTrue())
+				updateServiceLabels("service1", "newlabel1", "newvalue-service1")
+				var second map[string]*dpuservicev1.DPUService
+				var secondInterfaces map[string]*dpuservicev1.DPUServiceInterface
+				Eventually(func(g Gomega) {
+					second = snapshotServices(g, 2*len(serviceNames), firstUIDs)
+					secondInterfaces = snapshotInterfaces(g, second, 2*len(serviceNames))
+					// The real controller renders in dependency order before hashing. A
+					// dependant's digest changes only if its values render the new name.
+					for _, name := range serviceNames {
+						g.Expect(second[name].Annotations[dpuServiceVersionAnnotationKey]).NotTo(Equal(first[name].Annotations[dpuServiceVersionAnnotationKey]), name)
+					}
+				}).WithTimeout(30 * time.Second).Should(Succeed())
+
+				By("updating only the first dependant while the producer rollout is still ongoing")
+				// DPUService reconciliation is paused in this suite: none of the new revisions becomes ready.
+				expectedDependant := second["service2"].DeepCopy()
+				expectedDependant.Spec.ServiceDaemonSet.Labels = maps.Clone(expectedDependant.Spec.ServiceDaemonSet.Labels)
+				expectedDependant.Spec.ServiceDaemonSet.Labels["newlabel2"] = "newvalue-service2"
+				updateServiceLabels("service2", "newlabel2", "newvalue-service2")
+				verifyUpdatedStack := func(g Gomega) {
+					current := snapshotServices(g, 2*len(serviceNames), firstUIDs)
+					for name, service := range current {
+						g.Expect(service.UID).To(Equal(second[name].UID))
+						if name == "service2" {
+							g.Expect(service.Spec).To(Equal(expectedDependant.Spec))
+							g.Expect(service.Annotations[dpuServiceVersionAnnotationKey]).NotTo(Equal(second[name].Annotations[dpuServiceVersionAnnotationKey]))
+						} else {
+							g.Expect(service.Spec).To(Equal(second[name].Spec))
+							g.Expect(service.Annotations[dpuServiceVersionAnnotationKey]).To(Equal(second[name].Annotations[dpuServiceVersionAnnotationKey]))
+						}
+					}
+					for reference, iface := range snapshotInterfaces(g, current, 2*len(serviceNames)) {
+						g.Expect(iface.UID).To(Equal(secondInterfaces[reference].UID))
+						g.Expect(iface.Spec).To(Equal(secondInterfaces[reference].Spec))
+					}
+				}
+				Eventually(verifyUpdatedStack).WithTimeout(30 * time.Second).Should(Succeed())
+				By("ensuring the services, interfaces, IDs, and selectors remain stable across further reconciliations")
+				Consistently(verifyUpdatedStack).WithTimeout(10 * time.Second).Should(Succeed())
+			})
 			It("should report both the underlying failure and the dependency check failure when a dependency fails to be templated", func() {
 				By("Creating the dependencies")
 				dpuServiceConfiguration := getMinimalDPUServiceConfiguration(testNS.Name)

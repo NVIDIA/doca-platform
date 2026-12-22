@@ -62,6 +62,8 @@ const (
 	ServiceInterfaceInterfaceNameLabel = "svc.dpu.nvidia.com/interface"
 	// dpuServiceVersionAnnotationKey is the key for the version of the DPUService object used to discover the most current DPUService.
 	dpuServiceVersionAnnotationKey = "svc.dpu.nvidia.com/dpuservice-version"
+	// dpuServiceDependenciesAnnotationKey records direct dependency names and their DPUService revision names.
+	dpuServiceDependenciesAnnotationKey = "svc.dpu.nvidia.com/dependency-revisions"
 	// inClusterDPUServiceVersionLabelKeyPrefix is the prefix of the label key for an in-cluster DPUService version.
 	inClusterDPUServiceVersionLabelKeyPrefix = "svc.dpu.nvidia.com/dpuservice-in-cluster-version"
 

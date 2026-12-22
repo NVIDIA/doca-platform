@@ -42,7 +42,7 @@ import (
 
 // interfaceNameToDPUServiceInterfaceName is a map that has as keys the interface names as defined in the
 // DPUServiceConfiguration and as value the DPUServiceInterface name associated with that interface. This type is meant
-// to ease readability of the output of constructCurrentDPUServiceInterfaceNamesForService() and its consumers.
+// to ease readability of the output of selectDPUServiceInterfaceNames() and its consumers.
 type interfaceNameToDPUServiceInterfaceName map[string]string
 
 // reconcileDPUServiceInterfaces reconciles the DPUServiceInterfaces created by the DPUDeployment.
@@ -134,8 +134,8 @@ func reconcileDPUServiceInterfaces(
 				dpuClusterSelector,
 			)
 
-			// filter the existing DPUServiceInterfaces by name and extract the most current one, if any
-			currentRevision, oldRevisions := getCurrentAndStaleDPUServiceInterfaces(serviceInterface.Name, serviceName, versionDigest, existingDPUServiceInterfaces)
+			// Keep the name selected for the DPUService when classifying interface revisions.
+			currentRevision, oldRevisions := getCurrentAndStaleDPUServiceInterfaces(serviceInterface.Name, serviceName, versionDigest, existingDPUServiceInterfaces, nil, newRevision.Name)
 			switch {
 			case currentRevision != nil:
 				// we found the current revision based on the digest, there might be old revisions to handle
@@ -233,7 +233,7 @@ func reconcileNewDPUServiceInterfaceRevision(newRevision *dpuservicev1.DPUServic
 // It accepts a new DPUServiceInterface object, the DPUService name as defined in the DPUDeployment and the old revisions.
 // It sets the nodeSelector to the one matching the current DPUService in order for the DPUServiceInterface to match
 // the same nodes as the current DPUService.
-// The name of the new revision is the one the DPUService refers to, see constructCurrentDPUServiceInterfaceNamesForService.
+// The name of the new revision is the one the DPUService refers to, see selectDPUServiceInterfaceNames.
 // It is the name of an old revision when the update is done in place, and a new name when the update is disruptive.
 // Returns true if a new version is created due to a disruptive upgrade.
 func reconcileDPUServiceInterfaceWithOldRevisions(newRevision *dpuservicev1.DPUServiceInterface,
@@ -341,19 +341,32 @@ func reconcileCurrentDPUServiceInterfaceRevision(ctx context.Context,
 
 // getCurrentAndStaleDPUServiceInterfaces returns the current and stale DPUServiceInterface objects filtered by the name
 // of the interface as defined in the DPUServiceConfiguration.
-func getCurrentAndStaleDPUServiceInterfaces(serviceInterfaceName string, serviceName string, currentVersionDigest string, existingDPUServiceInterfaces *dpuservicev1.DPUServiceInterfaceList) (client.Object, []client.Object) {
-	match := []client.Object{}
+func getCurrentAndStaleDPUServiceInterfaces(
+	serviceInterfaceName, serviceName, currentVersionDigest string,
+	existingDPUServiceInterfaces *dpuservicev1.DPUServiceInterfaceList,
+	serviceToReuse *dpuservicev1.DPUService,
+	targetName string,
+) (client.Object, []client.Object) {
+	var older []client.Object
 	var current client.Object
-	for _, dpuServiceInterface := range existingDPUServiceInterfaces.Items {
-		if strings.HasPrefix(dpuServiceInterface.Name, fmt.Sprintf("%s-%s", serviceName, strings.ReplaceAll(serviceInterfaceName, "_", "-"))) {
-			if dpuServiceInterface.Annotations[dpuServiceVersionAnnotationKey] == currentVersionDigest {
-				current = &dpuServiceInterface
-			} else {
-				match = append(match, &dpuServiceInterface)
+	prefix := fmt.Sprintf("%s-%s", serviceName, strings.ReplaceAll(serviceInterfaceName, "_", "-"))
+	for _, iface := range existingDPUServiceInterfaces.Items {
+		if serviceToReuse != nil {
+			if !interfaceCanBeReused(&iface, serviceToReuse, serviceInterfaceName) {
+				continue
 			}
+		} else if iface.Name != targetName && !strings.HasPrefix(iface.Name, prefix) {
+			continue
+		}
+		if iface.Annotations[dpuServiceVersionAnnotationKey] == currentVersionDigest {
+			if targetName == "" || iface.Name == targetName {
+				current = &iface
+			}
+		} else {
+			older = append(older, &iface)
 		}
 	}
-	return current, match
+	return current, older
 }
 
 // generateDPUServiceInterface generates a DPUServiceInterface according to the DPUServiceConfiguration.
@@ -431,51 +444,62 @@ func clientObjectToDPUServiceInterfaceList(oldRevisions []client.Object) []dpuse
 	return oldRevs
 }
 
-// constructCurrentDPUServiceInterfaceNamesForService constructs a map that has as key the name of the service interface
-// as defined in the DPUServiceConfiguration and as value the actual name of the current DPUServiceInterface to be
-// consumed by the current DPUService.
-// The names decide how the DPUServiceInterface resources are updated, see reconcileDPUServiceInterfaceWithOldRevisions:
-// * use existing resource if non disruptive upgrade, if not exists, create
-// * use new resource if disruptive upgrade
-func constructCurrentDPUServiceInterfaceNamesForService(dpuDeployment *dpuservicev1.DPUDeployment,
+// interfaceCanBeReused checks the logical interface name and service ownership.
+func interfaceCanBeReused(iface *dpuservicev1.DPUServiceInterface, service *dpuservicev1.DPUService, logicalName string) bool {
+	template := iface.Spec.Template.Spec.Template
+	if template.Labels[ServiceInterfaceInterfaceNameLabel] != logicalName {
+		return false
+	}
+
+	hasServiceOwner := false
+	for _, owner := range iface.OwnerReferences {
+		if owner.Kind != dpuservicev1.DPUServiceGroupVersionKind.Kind {
+			continue
+		}
+		if owner.UID != service.UID {
+			return false
+		}
+		hasServiceOwner = true
+	}
+	return hasServiceOwner
+}
+
+// selectDPUServiceInterfaceNames chooses a resource name for each configured interface.
+// It prefers an up-to-date interface owned by the reused service revision, then
+// an older interface owned by that revision. Otherwise, it allocates a fresh name.
+func selectDPUServiceInterfaceNames(
 	serviceName string,
-	dependencies *dpuDeploymentDependencies,
+	configuredInterfaces []dpuservicev1.ServiceInterfaceTemplate,
 	dpuServiceVersionDigest string,
 	existingDPUServiceInterfaces *dpuservicev1.DPUServiceInterfaceList,
-	disruptive bool) interfaceNameToDPUServiceInterfaceName {
-
-	serviceConfig := dependencies.DPUServiceConfigurations[serviceName]
-	interfacesFromDependencies := serviceConfig.Spec.Interfaces
-
-	if len(interfacesFromDependencies) == 0 {
+	revisionBaseline *dpuservicev1.DPUService,
+	createNewServiceRevision bool,
+) interfaceNameToDPUServiceInterfaceName {
+	if len(configuredInterfaces) == 0 {
 		return nil
 	}
 
-	m := make(map[string]string)
-	for _, serviceInterface := range interfacesFromDependencies {
-		generatedServiceInterfaceName := fmt.Sprintf("%s-%s-%s", serviceName, strings.ReplaceAll(serviceInterface.Name, "_", "-"), utilrand.String(resourceNameGeneratedSuffixLength))
-		// filter the existing DPUServiceInterfaces by name and extract the most current one, if any
-		currentRevision, oldRevisions := getCurrentAndStaleDPUServiceInterfaces(serviceInterface.Name, serviceName, dpuServiceVersionDigest, existingDPUServiceInterfaces)
-		switch {
-		case currentRevision != nil:
-			// found current, we use its name
-			m[serviceInterface.Name] = currentRevision.GetName()
-		case len(oldRevisions) > 0:
-			// If disruptive, use a newly generated name
-			if disruptive {
-				m[serviceInterface.Name] = generatedServiceInterfaceName
+	canReuseInterfaces := revisionBaseline != nil && !createNewServiceRevision
+	names := make(interfaceNameToDPUServiceInterfaceName, len(configuredInterfaces))
+	for _, iface := range configuredInterfaces {
+		if canReuseInterfaces {
+			current, older := getCurrentAndStaleDPUServiceInterfaces(
+				iface.Name, serviceName, dpuServiceVersionDigest, existingDPUServiceInterfaces, revisionBaseline, "",
+			)
+			switch {
+			case current != nil:
+				names[iface.Name] = current.GetName()
+				continue
+			case len(older) > 0:
+				names[iface.Name] = getRevisionHistoryLimitList(older, 1)[0].GetName()
 				continue
 			}
-
-			// If not disruptive, use the name of the latest stale dpuserviceinterface
-			toRetain := getRevisionHistoryLimitList(oldRevisions, *dpuDeployment.Spec.RevisionHistoryLimit)
-			m[serviceInterface.Name] = toRetain[0].GetName()
-		default:
-			// if no dpuserviceinterface is found at all, use a newly generated one
-			m[serviceInterface.Name] = generatedServiceInterfaceName
 		}
+		names[iface.Name] = fmt.Sprintf("%s-%s-%s",
+			serviceName, strings.ReplaceAll(iface.Name, "_", "-"), utilrand.String(resourceNameGeneratedSuffixLength),
+		)
 	}
-	return m
+	return names
 }
 
 // mergePatchedAndListedDPUServices merges the DPUServices that were just created/updated with the ones listed from cache.

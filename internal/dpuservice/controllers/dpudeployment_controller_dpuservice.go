@@ -18,6 +18,7 @@ package controllers
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -62,24 +63,41 @@ type dpuServiceStatus struct {
 	interfaceNames interfaceNameToDPUServiceInterfaceName
 }
 
-// shouldApplyNodeEffect returns whether a service must be updated disruptively. That is the case when the upgrade policy
-// of its DPUServiceConfiguration applies the node effect, or when any of the services it depends on is undergoing a
-// disruptive operation in this reconcile. The latter is needed because the name of a disruptive service changes with
-// every revision and that name is rendered in the configuration of its dependents. Updating a dependent in place would
-// point it to a revision that is not running yet. A dependent that changes on its own, while its dependencies are not
-// disruptively updated, keeps following its own upgrade policy.
-// The dependencies must already be in patchedDPUServices, which is the case when the services are walked in dependency
-// order.
-func shouldApplyNodeEffect(serviceConfig *dpuservicev1.DPUServiceConfiguration, dependsOn []dpuservicev1.LocalObjectDependency, patchedDPUServices map[string]dpuServiceStatus) bool {
-	disruptive := serviceConfig.Spec.UpgradePolicy.ShouldApplyNodeEffect()
-	for _, dependency := range dependsOn {
-		disruptive = disruptive || patchedDPUServices[dependency.Name].disruptive
+// shouldApplyNodeEffect checks the service's upgrade policy and dependency revisions.
+func shouldApplyNodeEffect(serviceConfig *dpuservicev1.DPUServiceConfiguration,
+	revisionBaseline *dpuservicev1.DPUService,
+	dependencyRevisions map[string]string,
+	patchedDPUServices map[string]dpuServiceStatus,
+) (bool, error) {
+	if serviceConfig.Spec.UpgradePolicy.ShouldApplyNodeEffect() {
+		return true, nil
 	}
-	return disruptive
+	recordedDependencyRevisions := map[string]string{}
+	if revisionBaseline != nil {
+		if value, ok := revisionBaseline.Annotations[dpuServiceDependenciesAnnotationKey]; ok {
+			if err := json.Unmarshal([]byte(value), &recordedDependencyRevisions); err != nil {
+				return false, fmt.Errorf("invalid dependency revisions on DPUService %s: %w", revisionBaseline.Name, err)
+			}
+		}
+	}
+	for name, revision := range dependencyRevisions {
+		if oldRevision, exists := recordedDependencyRevisions[name]; exists {
+			if oldRevision != revision {
+				return true, nil
+			}
+			// The service already records this revision. Don't repeat the disruption.
+			continue
+		}
+		// With no recorded revision, use the dependency's current rollout state.
+		if patchedDPUServices[name].disruptive {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // reconcileDPUServices reconciles the DPUServices created by the DPUDeployment.
-// Returns the requeue result, error, and a map of the patched DPUService objects for use by subsequent functions.
+// Returns the requeue result, patched services, whether changes are disruptive, and an error.
 func reconcileDPUServices(
 	ctx context.Context,
 	c client.Client,
@@ -142,8 +160,9 @@ func reconcileDPUServices(
 	for _, serviceName := range sortedServices {
 		serviceConfig := dependencies.DPUServiceConfigurations[serviceName]
 		serviceTemplate := dependencies.DPUServiceTemplates[serviceName]
+		var dependencyRevisions map[string]string
 		if len(dpuDeployment.Spec.Services[serviceName].DependsOn) != 0 {
-			err := checkDPUServiceDependencies(ctx, c, dpuDeployment.Spec.Services[serviceName].DependsOn, patchedDPUServices)
+			dependencyRevisions, err = checkDPUServiceDependencies(ctx, c, dpuDeployment.Spec.Services[serviceName].DependsOn, patchedDPUServices)
 			if err != nil {
 				errs = append(errs, fmt.Errorf("failed to check dependencies for DPUService %s: %w", serviceName, err))
 				continue
@@ -158,13 +177,25 @@ func reconcileDPUServices(
 		// The digest is calculated after the dependencies are templated in the values, so that it matches the one
 		// stored in the existing DPUServices and DPUServiceInterfaces.
 		versionDigest := calculateDPUServiceVersionDigest(serviceConfig, serviceTemplate)
-		applyNodeEffect := shouldApplyNodeEffect(serviceConfig, dpuDeployment.Spec.Services[serviceName].DependsOn, patchedDPUServices)
-		interfaceNames := constructCurrentDPUServiceInterfaceNamesForService(dpuDeployment,
+		currentRevision, oldRevisions := getCurrentAndStaleDPUServices(serviceName, versionDigest, existingDPUServices)
+		revisionBaseline, _ := currentRevision.(*dpuservicev1.DPUService)
+		if revisionBaseline == nil && len(oldRevisions) > 0 {
+			// Use the newest of the old revisions.
+			revisionBaseline = getRevisionHistoryLimitList(oldRevisions, 1)[0].(*dpuservicev1.DPUService)
+		}
+		applyNodeEffect, err := shouldApplyNodeEffect(serviceConfig, revisionBaseline, dependencyRevisions, patchedDPUServices)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		interfaceNames := selectDPUServiceInterfaceNames(
 			serviceName,
-			dependencies,
+			serviceConfig.Spec.Interfaces,
 			versionDigest,
 			existingDPUServiceInterfaces,
-			applyNodeEffect)
+			revisionBaseline,
+			currentRevision == nil && applyNodeEffect,
+		)
 		newRevision, err := generateDPUService(client.ObjectKeyFromObject(dpuDeployment),
 			owner,
 			serviceName,
@@ -172,6 +203,7 @@ func reconcileDPUServices(
 			serviceTemplate,
 			interfaceNames,
 			versionDigest,
+			dependencyRevisions,
 			dpuClusterSelector,
 		)
 		if err != nil {
@@ -182,8 +214,6 @@ func reconcileDPUServices(
 		// controller's own span continues this trace instead of starting an unparented one.
 		tracing.InjectIntoObject(ctx, newRevision)
 
-		// filter existing services by name
-		currentRevision, oldRevisions := getCurrentAndStaleDPUServices(serviceName, versionDigest, existingDPUServices)
 		var isDisruptiveService bool
 		switch {
 		case currentRevision != nil:
@@ -375,6 +405,10 @@ func reconcileCurrentDPUServiceRevision(ctx context.Context, c client.Client,
 
 	// We update the name of the newRevision to the currentRevision so that we can patch the existing object
 	newRevision.Name = currentRevision.GetName()
+	// Preserve the dependency snapshot associated with the matching digest.
+	if value, exists := currentRev.Annotations[dpuServiceDependenciesAnnotationKey]; exists {
+		newRevision.Annotations[dpuServiceDependenciesAnnotationKey] = value
+	}
 	// Keep the service ID already on the object. The next reconcile sees the updated version
 	// annotation and would otherwise mint an ID from that digest.
 	keepServiceIDOnInPlaceUpdate(currentRev, newRevision)
@@ -537,6 +571,7 @@ func generateDPUService(dpuDeploymentNamespacedName types.NamespacedName,
 	serviceTemplate *dpuservicev1.DPUServiceTemplate,
 	interfaces map[string]string,
 	versionDigest string,
+	dependencyRevisions map[string]string,
 	dpuClusterSelector *metav1.LabelSelector,
 ) (*dpuservicev1.DPUService, error) {
 
@@ -552,6 +587,14 @@ func generateDPUService(dpuDeploymentNamespacedName types.NamespacedName,
 	// we save the version in the annotations, as this will permit us to retrieve
 	// a dpuService by its version
 	annotations[dpuServiceVersionAnnotationKey] = versionDigest
+	if dependencyRevisions == nil {
+		dependencyRevisions = map[string]string{}
+	}
+	dependencyJSON, err := json.Marshal(dependencyRevisions)
+	if err != nil {
+		return nil, fmt.Errorf("failed to encode dependency revisions: %w", err)
+	}
+	annotations[dpuServiceDependenciesAnnotationKey] = string(dependencyJSON)
 
 	dpuService := &dpuservicev1.DPUService{
 		ObjectMeta: metav1.ObjectMeta{
@@ -793,9 +836,10 @@ func servicesTopologicalSort(dpuDeployment *dpuservicev1.DPUDeployment) ([]strin
 	return sortedNames, nil
 }
 
-// checkDPUServiceDependencies checks if the dependencies of a DPUService exist.
-func checkDPUServiceDependencies(ctx context.Context, c client.Client, dependencies []dpuservicev1.LocalObjectDependency, dpuServices map[string]dpuServiceStatus) error {
+// checkDPUServiceDependencies checks that dependencies exist and records their revision names.
+func checkDPUServiceDependencies(ctx context.Context, c client.Client, dependencies []dpuservicev1.LocalObjectDependency, dpuServices map[string]dpuServiceStatus) (map[string]string, error) {
 	var errs []error
+	revisions := make(map[string]string, len(dependencies))
 	for _, dependency := range dependencies {
 		dependentService, exists := dpuServices[dependency.Name]
 		if !exists {
@@ -807,12 +851,17 @@ func checkDPUServiceDependencies(ctx context.Context, c client.Client, dependenc
 			errs = append(errs, fmt.Errorf("failed to get DPUService %s: %w", dependency.Name, err))
 			continue
 		}
+		// Record the applied name only after the patched entry and its resource are validated.
+		revisions[dependency.Name] = dependentService.service.Name
 		// We do not check the status of the DPUService, we just check if it exists.
 		// Checking for their readiness implies that the DPUService is already created and
 		// deployed on a dpuset nodes. This implies a full reconciliation for a subset
 		// of the DPUServices. This is not supported here.
 	}
-	return kerrors.NewAggregate(errs)
+	if err := kerrors.NewAggregate(errs); err != nil {
+		return nil, err
+	}
+	return revisions, nil
 }
 
 // TemplateDPUServiceConfigurationValuesParams are the values that are made available to the template

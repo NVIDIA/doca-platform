@@ -602,15 +602,11 @@ In the above example, the `consumer` service depends on the `producer` service,
 and the `observer` service depends on both `producer` and `consumer` services.
 The services will not be deployed until their dependencies are deployed.
 
-A disruptive service gets a new `DPUService` with a new name for every new version, and that
-name can be rendered in the configuration of its dependents (see [Templating](#templating)).
-Updating a dependent in place would make it refer to a `DPUService` that is not running yet.
-For this reason, a service is updated disruptively when a service it depends on is updated
-disruptively at the same time, even when its `DPUServiceConfiguration` sets
-`spec.upgradePolicy.applyNodeEffect` to `false`. This also applies to services that depend on
-such a service, transitively. Both are updated together and each dependent revision refers to
-the matching revision of its dependency. A change that only affects the dependent, while its
-dependencies are not updated, follows the upgrade policy of the dependent.
+A disruptive update can also roll out a dependant disruptively, even if the dependant
+is configured for non-disruptive updates. Once the dependant has adopted the new dependency
+revision, later changes to the dependant alone follow its own upgrade policy, even while
+the dependency is still rolling out. Rolling back a service does not automatically roll
+back its dependencies.
 
 #### Templating
 
