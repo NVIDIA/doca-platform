@@ -192,16 +192,16 @@ type mockDPUEnv struct {
 	dpuClusterRESTConfig *rest.Config
 }
 
-// expectedMockAgentConditions are the agent conditions a mock DPU reports after a full run: the 28
-// dpu-agent operations minus the two that are skipped in zero-trust mode without Astra (BridgeChecked,
-// NICProvisioning), plus the device-query reboot discovery condition.
+// expectedMockAgentConditions lists the conditions reported after a full zero-trust IPv4 run
+// without Astra. It excludes BridgeChecked, NICProvisioning and KubeletNodeIPSet and includes
+// the device-query reboot discovery condition.
 var expectedMockAgentConditions = []string{
 	"KernelModuleLoaded", "NetworkConfigured", "NetworkChecked", "LastStartupTimeReported", "DPURetrieved",
 	"DNSConfigured", "StaticFilesVerified", "PackagesInstalled", "SystemdServicesManaged", "BuiltinKubeletRemoved",
 	"SysctlParametersSet", "SysctlParametersChecked", "KernelCmdLineConfigured", "ContainerdConfigured",
 	"DpuModeEnsured", "NVConfigApplied", "RebootHandled", "KernelCmdLineChecked", "SFCreated", "VFMacSet",
-	"OVSScriptRun", "UnderlayNetplanMTUConfigured", "KubeletConfigured", "KubeletStarted", "NodeLabelsReported",
-	"ReleaseHostOSInit", cutil.AgentCondRebootMethodDiscovery,
+	"OVSScriptRun", "UnderlayNetplanMTUConfigured", "IPv4OOBNetworkReported", "KubeletConfigured",
+	"KubeletStarted", "NodeLabelsReported", "ReleaseHostOSInit", cutil.AgentCondRebootMethodDiscovery,
 }
 
 // setupMockDPUEnvironment prepares everything that does not change between cases: the operator
@@ -666,6 +666,16 @@ func createMockDPUSet(ctx context.Context, env *mockDPUEnv, dpuType provisioning
 	return dpuSet
 }
 
+// The Ready phase can precede the first health check, and a DPU stays in that phase
+// even when OOBNetworkReady holds the Ready condition back.
+func expectMockDPUReady(g Gomega, dpu *provisioningv1.DPU) {
+	GinkgoHelper()
+	g.Expect(dpu.Status.Phase).NotTo(Equal(provisioningv1.DPUError), "DPU %s entered Error: %s", dpu.Name, dpuConditionsSummary(dpu))
+	g.Expect(dpu.Status.Phase).To(Equal(provisioningv1.DPUReady), "DPU %s is %s", dpu.Name, dpu.Status.Phase)
+	g.Expect(conditions.IsTrue(dpu, conditions.TypeReady)).To(BeTrue(),
+		"DPU %s is not Ready for generation %d: %s", dpu.Name, dpu.Generation, dpuConditionsSummary(dpu))
+}
+
 // waitForMockDPUsReady waits for every DPU to reach Ready, logging the phases it passes through.
 func waitForMockDPUsReady(ctx context.Context, env *mockDPUEnv) {
 	tracker := NewByTracker()
@@ -673,14 +683,14 @@ func waitForMockDPUsReady(ctx context.Context, env *mockDPUEnv) {
 		dpus := &provisioningv1.DPUList{}
 		g.Expect(env.client.List(ctx, dpus, client.InNamespace(env.namespace))).To(Succeed())
 		g.Expect(dpus.Items).To(HaveLen(env.replicas), "expected one DPU per mock pod")
-		for _, dpu := range dpus.Items {
+		for i := range dpus.Items {
+			dpu := &dpus.Items[i]
 			phase := string(dpu.Status.Phase)
 			if rs := dpu.Status.RebootStatus; rs != nil {
 				phase += fmt.Sprintf(" (reboot %s/%s %s)", ptr.Deref(rs.Method, ""), rs.Phase, rs.Reason)
 			}
 			tracker.By(dpu.Name+phase, "DPU %s phase %s", dpu.Name, phase)
-			g.Expect(dpu.Status.Phase).NotTo(Equal(provisioningv1.DPUError), "DPU %s entered Error: %s", dpu.Name, dpuConditionsSummary(&dpu))
-			g.Expect(dpu.Status.Phase).To(Equal(provisioningv1.DPUReady), "DPU %s is %s", dpu.Name, dpu.Status.Phase)
+			expectMockDPUReady(g, dpu)
 		}
 	}).WithTimeout(mockProvisioningTimeout).WithPolling(mockPollInterval).Should(Succeed())
 
@@ -745,6 +755,12 @@ func verifyMockDPUsProvisioned(ctx context.Context, env *mockDPUEnv, dpuType pro
 		Expect(dpu.Status.AgentStatus).NotTo(BeNil())
 		agent := dpu.Status.AgentStatus
 		Expect(agent.LastStartupTime).NotTo(BeNil())
+		Expect(agent.OOBNetwork).To(Equal(&provisioningv1.OOBNetworkStatus{
+			Addresses:  &[]provisioningv1.OOBAddress{{Address: "192.0.2.10", Family: corev1.IPv4Protocol, DefaultRoute: ptr.To(true)}},
+			DNSServers: []string{"192.0.2.53"},
+		}), "DPU %s IPv4 OOB report", dpu.Name)
+		Expect(conditions.IsTrue(dpu, conditions.ConditionType(provisioningv1.DPUCondOOBNetworkReady))).To(BeTrue(),
+			"DPU %s should have OOBNetworkReady=True for generation %d: %s", dpu.Name, dpu.Generation, dpuConditionsSummary(dpu))
 		Expect(ptr.Deref(agent.RebootMethod, "")).To(Equal(provisioningv1.RebootMethodNoAction))
 		Expect(ptr.Deref(agent.KubeletVersion, "")).NotTo(BeEmpty())
 		Expect(agent.HostOSInit).NotTo(BeNil())

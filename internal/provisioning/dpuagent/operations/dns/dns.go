@@ -42,7 +42,7 @@ const (
 	localhostEntry      = "127.0.0.1\tlocalhost\n"
 	resolvConfPath      = "/etc/resolv.conf"
 	resolvConfBakPath   = "/etc/resolv.conf.bak"
-	resolvConfTarget    = "/var/run/systemd/resolve/resolv.conf"
+	ResolvConfTarget    = "/var/run/systemd/resolve/resolv.conf"
 	resolvedConfPath    = "/etc/systemd/resolved.conf.d/01-dpf.conf"
 	nmConfPath          = "/etc/NetworkManager/conf.d/90-dpf.conf"
 	resolvedConfContent = `[Resolve]
@@ -129,10 +129,10 @@ func (d *ConfigureDNS) Execute(execCtx context.Context, optCtx *operations.Conte
 	klog.Infof("Backed up %s to %s", resolvConfPath, resolvConfBakPath)
 
 	// Step 5: ln -s /var/run/systemd/resolve/resolv.conf /etc/resolv.conf
-	if err := os.Symlink(resolvConfTarget, resolvConf); err != nil {
-		return fmt.Errorf("failed to create symlink %s -> %s: %w", resolvConfPath, resolvConfTarget, err)
+	if err := os.Symlink(ResolvConfTarget, resolvConf); err != nil {
+		return fmt.Errorf("failed to create symlink %s -> %s: %w", resolvConfPath, ResolvConfTarget, err)
 	}
-	klog.Infof("Created symlink %s -> %s", resolvConfPath, resolvConfTarget)
+	klog.Infof("Created symlink %s -> %s", resolvConfPath, ResolvConfTarget)
 
 	// Step 6: systemctl mask dnsmasq
 	if stdout, stderr, err := d.runBash("systemctl mask dnsmasq"); err != nil {

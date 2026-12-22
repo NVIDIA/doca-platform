@@ -124,6 +124,8 @@ func TestBuildOperationsMatchesRealAgent(t *testing.T) {
 		{"Run OVS Script", "OVSScriptRun"},
 		{"Set Netplan Underlay MTU", "UnderlayNetplanMTUConfigured"},
 		{"Check Bridge", "BridgeChecked"},
+		{"Report IPv4 OOB Network", "IPv4OOBNetworkReported"},
+		{"Set Kubelet Node IP", "KubeletNodeIPSet"},
 		{"Configure Kubelet", "KubeletConfigured"},
 		{"Start Kubelet", "KubeletStarted"},
 		{"Report Node Labels", "NodeLabelsReported"},

@@ -19,6 +19,7 @@ package agent
 import (
 	"context"
 	"testing"
+	"time"
 
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	"github.com/nvidia/doca-platform/internal/provisioning/dpuagent/operations"
@@ -27,6 +28,7 @@ import (
 	"github.com/nvidia/doca-platform/test/mock/dpuagent/pkg/config"
 	"github.com/nvidia/doca-platform/test/mock/dpuagent/pkg/phasedelay"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -37,8 +39,8 @@ import (
 // gate it holds up, and that the last operation of each group is the gate.
 func TestBuildOperationsStages(t *testing.T) {
 	ops := buildOperations(&runInputs{startPhase: provisioningv1.DPURebooting, joinMode: config.JoinSimulated})
-	if len(ops) != 28 {
-		t.Fatalf("got %d operations, want 28", len(ops))
+	if len(ops) != 30 {
+		t.Fatalf("got %d operations, want 30", len(ops))
 	}
 	groups := []struct {
 		phase provisioningv1.DPUPhase
@@ -48,7 +50,7 @@ func TestBuildOperationsStages(t *testing.T) {
 	}{
 		{provisioningv1.DPURebooting, phasedelay.StepAgentStart, 4, "Report Last Startup Time"},
 		{provisioningv1.DPUConfig, phasedelay.StepOperation, 14, "Handle Reboot"},
-		{provisioningv1.DPUClusterConfig, phasedelay.StepOperation, 8, "Start Kubelet"},
+		{provisioningv1.DPUClusterConfig, phasedelay.StepOperation, 10, "Start Kubelet"},
 		{provisioningv1.DPUServiceReadiness, phasedelay.StepOperation, 2, "Release Host OS Init"},
 	}
 	i := 0
@@ -67,6 +69,57 @@ func TestBuildOperationsStages(t *testing.T) {
 	first := buildOperations(&runInputs{startPhase: provisioningv1.DPUOSInstalling, joinMode: config.JoinSimulated})
 	if first[0].phase != provisioningv1.DPUOSInstalling {
 		t.Fatalf("agent start after a new OS counts against %q", first[0].phase)
+	}
+}
+
+func TestMockIPv4OOBReport(t *testing.T) {
+	// Run the two status-producing steps in pipeline order without bootstrapping a cluster.
+	var ops []stagedOp
+	for _, op := range buildOperations(&runInputs{startPhase: provisioningv1.DPUOSInstalling, joinMode: config.JoinSimulated}) {
+		switch op.ConditionType() {
+		case "LastStartupTimeReported", "IPv4OOBNetworkReported":
+			ops = append(ops, op)
+		}
+	}
+	for _, tc := range []struct {
+		dpuType    provisioningv1.DPUType
+		wantReport bool
+	}{
+		{provisioningv1.DPUTypeBlueField3, true},
+		{provisioningv1.DPUTypeBlueField4, true},
+		{provisioningv1.DPUTypeBlueField4CMX, false},
+	} {
+		t.Run(string(tc.dpuType), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			r := newTestRunner(t, ops, nil)
+			r.optCtx.Options.ZeroTrustMode = true
+			r.optCtx.Options.DPUType = string(tc.dpuType)
+			if err := r.Run(ctx); err != nil {
+				t.Fatal(err)
+			}
+			dpu := &provisioningv1.DPU{}
+			if err := r.optCtx.Client.Get(ctx, client.ObjectKey{Namespace: "ns", Name: "dpu"}, dpu); err != nil {
+				t.Fatal(err)
+			}
+			status := dpu.Status.AgentStatus
+			if status == nil || status.LastStartupTime == nil {
+				t.Fatal("missing startup report")
+			}
+			cond := meta.FindStatusCondition(status.Conditions, "IPv4OOBNetworkReported")
+			if !tc.wantReport {
+				if status.OOBNetwork != nil || cond != nil {
+					t.Fatalf("unexpected OOB report or condition: %+v, %+v", status.OOBNetwork, cond)
+				}
+				return
+			}
+			if cond == nil || cond.Status != metav1.ConditionTrue {
+				t.Fatalf("expected IPv4OOBNetworkReported=True, got %+v", cond)
+			}
+			if reason, message := status.OOBNetwork.Readiness(provisioningv1.IPFamilyPolicyIPv4.Families()); reason != provisioningv1.OOBNetworkFamiliesReady {
+				t.Fatalf("IPv4 OOB check did not complete successfully: %s: %s", reason, message)
+			}
+		})
 	}
 }
 

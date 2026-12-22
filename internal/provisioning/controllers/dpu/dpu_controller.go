@@ -393,6 +393,12 @@ func (r *DPUReconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl
 	// Entering the Error phase is what makes a BMC diagnostics collection due.
 	markBMCDiagnosticsFailure(dpu, &nextState, dpfOperatorConfig)
 
+	// Keep the DPU's IP family, and give DPUs from before the field their cluster's family.
+	r.stampIPFamilyPolicy(ctx, dpu, &nextState)
+	// Evaluate OOBNetworkReady in every phase after resolving the IP family policy.
+	// Skip IPv4 DPUs without agentStatus.oobNetwork for compatibility with older agents.
+	state.SetOOBNetworkReady(&nextState, dpu.Generation)
+
 	// Capture the phase this reconcile handled. UpdateDPUStatus replaces dpu.Status.
 	phase := dpu.Status.Phase
 	var jumpBase *provisioningv1.DPU
@@ -501,6 +507,15 @@ func UpdateDPUStatus(dpu *provisioningv1.DPU, next provisioningv1.DPUStatus) boo
 	}
 	dpu.Status = next
 	return phaseChanged
+}
+
+// stampIPFamilyPolicy keeps the IP family of dpu in nextState, and gives a DPU from before the
+// field the family of its DPU cluster. A failed read of the DPU cluster is logged, and the next
+// reconcile tries again.
+func (r *DPUReconciler) stampIPFamilyPolicy(ctx context.Context, dpu *provisioningv1.DPU, nextState *provisioningv1.DPUStatus) {
+	if err := state.StampIPFamilyPolicy(ctx, r.ctrlCtx.Client, dpu, nextState); err != nil {
+		log.FromContext(ctx).Error(err, "Failed to read the DPUCluster for the IP family policy")
+	}
 }
 
 // patchInPlaceJump writes the in-place jump status of dpu in one status PATCH

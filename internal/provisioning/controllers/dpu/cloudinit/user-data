@@ -33,9 +33,21 @@ write_files:
         ethernets:
 {{- if .OOBNetwork}}
           oob_net0:
+{{- if eq .IPFamilyPolicy "IPv6"}}
+            dhcp4: false
+            dhcp6: true
+            accept-ra: true
+            ipv6-privacy: false
+{{- else if eq .IPFamilyPolicy "DualStack"}}
+            dhcp4: true
+            dhcp6: true
+            accept-ra: true
+            ipv6-privacy: false
+{{- else}}
             dhcp4: true
             dhcp6: false
             accept-ra: false
+{{- end}}
             mtu: {{.ControlPlaneMTU}}
 {{- else}}
           oob_net0:
@@ -48,6 +60,19 @@ write_files:
             addresses:
             - fe80::2/64
             dhcp4: false
+{{- end}}
+
+{{- if .IPFamilyPolicy}}
+  # IPv6 and DualStack DPUs get the oob_net0 address from DHCPv6. networkd's
+  # default DUID-EN has no MAC and changes with every install, so a DHCPv6
+  # reservation by MAC wouldn't match. DUID-LL is built from the interface's MAC.
+  # bf.cfg puts the same file in place before a BF3's first boot; a BF4 gets it
+  # only from here, so install-dpu-agent.sh restarts networkd to read it.
+  - path: /etc/systemd/networkd.conf.d/50-dpf-dhcpv6-duid.conf
+    permissions: '0644'
+    content: |
+      [DHCPv6]
+      DUIDType=link-layer
 {{- end}}
 
 {{- if not .OOBNetwork}}
@@ -92,6 +117,9 @@ write_files:
       --dpu-type={{.DPUType}}
 {{- end}}
       --control-plane-mtu={{.ControlPlaneMTU}}
+{{- if .IPFamilyPolicy}}
+      --ip-family-policy={{.IPFamilyPolicy}}
+{{- end}}
       --zero-trust-mode={{.RedfishInterface}}
       --astra-enabled={{.AstraEnabled}}
       --nic-device-count={{.NICDeviceCount}}
@@ -223,6 +251,12 @@ write_files:
     content: |
       #!/bin/bash
       set -euo pipefail
+{{- if .IPFamilyPolicy}}
+
+      # networkd reads networkd.conf.d only when it starts: restart it, so that
+      # DHCPv6 on oob_net0 uses the DUID from 50-dpf-dhcpv6-duid.conf.
+      systemctl restart systemd-networkd
+{{- end}}
 
       netplan apply
 {{- if not .OOBNetwork}}

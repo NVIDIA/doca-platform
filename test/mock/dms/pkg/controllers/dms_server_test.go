@@ -183,8 +183,12 @@ func TestDMSServerReconciler(t *testing.T) {
 		},
 	}
 	g.Expect(testClient.Create(ctx, dpuCluster)).To(Succeed())
+	orig := dpuCluster.DeepCopy()
 	dpuCluster.Status.Phase = provisioningv1.PhaseReady
-	g.Expect(testClient.Status().Update(ctx, dpuCluster)).To(Succeed())
+	// The DPUCluster controller doesn't run here; set the families it would report, so the DPU's
+	// IP family is stamped in Initializing.
+	dpuCluster.Status.IPFamilies = []corev1.IPFamily{corev1.IPv4Protocol}
+	g.Expect(testClient.Status().Patch(ctx, dpuCluster, client.MergeFrom(orig))).To(Succeed())
 
 	// For this test the DPUCluster points to the envtest kubeconfig.
 	kubeconfigSecret, err := utils.GetFakeKamajiClusterSecretFromEnvtest(*dpuCluster, cfg)

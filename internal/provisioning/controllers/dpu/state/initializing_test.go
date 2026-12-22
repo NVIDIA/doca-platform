@@ -159,6 +159,7 @@ var _ = Describe("Phase Initializing", func() {
 			By("prepare DPUCluster CR")
 			dpuCluster := staticDPUClusterObj(defaultDPUClusterName)
 			createObject(dpuCluster)
+			setDPUClusterFamilies(dpuCluster, corev1.IPv4Protocol)
 
 			By("prepare DPU CR")
 			dpu := dpuObj(defaultDPUName)
@@ -225,6 +226,7 @@ var _ = Describe("Phase Initializing", func() {
 
 			dpuCluster := staticDPUClusterObj(defaultDPUClusterName)
 			createObject(dpuCluster)
+			setDPUClusterFamilies(dpuCluster, corev1.IPv4Protocol)
 
 			dpu := dpuObj(defaultDPUName)
 			dpu.Spec.PCIAddress = ptr.To("0000-00-00")
@@ -295,6 +297,7 @@ var _ = Describe("Phase Initializing", func() {
 
 			dpuCluster := staticDPUClusterObj(defaultDPUClusterName)
 			createObject(dpuCluster)
+			setDPUClusterFamilies(dpuCluster, corev1.IPv4Protocol)
 
 			dpu := dpuObj(defaultDPUName)
 			dpu.Spec.PCIAddress = ptr.To("0000-00-00")
@@ -362,6 +365,7 @@ var _ = Describe("Phase Initializing", func() {
 			By("prepare DPUCluster CR")
 			dpuCluster := staticDPUClusterObj(defaultDPUClusterName)
 			createObject(dpuCluster)
+			setDPUClusterFamilies(dpuCluster, corev1.IPv4Protocol)
 
 			By("prepare DPU CR")
 			dpu := dpuObj(defaultDPUName)
@@ -400,6 +404,7 @@ var _ = Describe("Phase Initializing", func() {
 
 			dpuCluster := staticDPUClusterObj(defaultDPUClusterName)
 			createObject(dpuCluster)
+			setDPUClusterFamilies(dpuCluster, corev1.IPv4Protocol)
 
 			dpu := dpuObj(defaultDPUName)
 			dpu.Spec.DPUNodeName = dpuNode.Name
@@ -441,6 +446,7 @@ var _ = Describe("Phase Initializing", func() {
 
 			dpuCluster := staticDPUClusterObj(defaultDPUClusterName)
 			createObject(dpuCluster)
+			setDPUClusterFamilies(dpuCluster, corev1.IPv4Protocol)
 
 			dpu := dpuObj(defaultDPUName)
 			dpu.Spec.DPUNodeName = dpuNode.Name
@@ -505,6 +511,7 @@ var _ = Describe("Phase Initializing", func() {
 
 			dpuCluster := staticDPUClusterObj(defaultDPUClusterName)
 			createObject(dpuCluster)
+			setDPUClusterFamilies(dpuCluster, corev1.IPv4Protocol)
 
 			dpu := dpuObj(defaultDPUName)
 			dpu.Spec.PCIAddress = ptr.To("0000-00-00")
@@ -534,10 +541,11 @@ var _ = Describe("Phase Initializing", func() {
 
 	})
 
-	Context("identity mode stamp", func() {
+	Context("IP family and identity mode stamps", func() {
 		// newReadyDPU builds the DPUDevice/DPUNode/DPUCluster/DPU set required to reach the
-		// identity-mode stamp (the last step before transitioning to Pending) and returns the
-		// DPU plus the ControllerContext to run Initializing with.
+		// IP family and identity-mode stamps (the last steps before transitioning to Pending)
+		// and returns the DPU plus the ControllerContext to run Initializing with. Its DPU
+		// cluster reports IPv4.
 		newReadyDPU := func() (*provisioningv1.DPU, *dutil.ControllerContext) {
 			dpuDevice := dpuDeviceObj(defaultDPUDeviceName)
 			createObject(dpuDevice)
@@ -563,6 +571,7 @@ var _ = Describe("Phase Initializing", func() {
 
 			dpuCluster := staticDPUClusterObj(defaultDPUClusterName)
 			createObject(dpuCluster)
+			setDPUClusterFamilies(dpuCluster, corev1.IPv4Protocol)
 
 			dpu := dpuObj(defaultDPUName)
 			dpu.Spec.PCIAddress = ptr.To("0000-00-00")
@@ -585,6 +594,63 @@ var _ = Describe("Phase Initializing", func() {
 			}
 			return dpu, ctrlCtx
 		}
+
+		// clusterReports makes the DPU cluster of newReadyDPU report families.
+		clusterReports := func(families ...corev1.IPFamily) {
+			GinkgoHelper()
+			dpuCluster := &provisioningv1.DPUCluster{}
+			key := types.NamespacedName{Namespace: testNS.Name, Name: defaultDPUClusterName}
+			Expect(k8sClient.Get(ctx, key, dpuCluster)).To(Succeed())
+			setDPUClusterFamilies(dpuCluster, families...)
+		}
+
+		DescribeTable("stamps the IP family policy from the DPU cluster's families",
+			func(families []corev1.IPFamily, want provisioningv1.IPFamilyPolicy) {
+				ensureSingleDPFOperatorConfig(false)
+				dpu, ctrlCtx := newReadyDPU()
+				clusterReports(families...)
+
+				status, err := state.Initializing(ctx, dpu, ctrlCtx)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(status.Phase).To(Equal(provisioningv1.DPUPending))
+				Expect(status.IPFamilyPolicy).To(Equal(want))
+			},
+			Entry("IPv4", []corev1.IPFamily{corev1.IPv4Protocol}, provisioningv1.IPFamilyPolicyIPv4),
+			Entry("IPv6", []corev1.IPFamily{corev1.IPv6Protocol}, provisioningv1.IPFamilyPolicyIPv6),
+			Entry("DualStack", []corev1.IPFamily{corev1.IPv6Protocol, corev1.IPv4Protocol}, provisioningv1.IPFamilyPolicyDualStack),
+		)
+
+		DescribeTable("waits in Initializing until the DPU cluster reports supported families",
+			func(families []corev1.IPFamily) {
+				ensureSingleDPFOperatorConfig(false)
+				dpu, ctrlCtx := newReadyDPU()
+				clusterReports(families...)
+
+				status, err := state.Initializing(ctx, dpu, ctrlCtx)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(status.Phase).To(Equal(provisioningv1.DPUInitializing))
+				Expect(status.IPFamilyPolicy).To(BeEmpty())
+				Expect(status.Conditions).To(ContainElement(And(
+					HaveField("Type", provisioningv1.DPUCondInitialized.String()),
+					HaveField("Status", metav1.ConditionFalse),
+					HaveField("Reason", "DPUClusterIPFamiliesUnknown"),
+				)))
+			},
+			Entry("no families reported yet", nil),
+			Entry("IPv4 first, which this release doesn't support", []corev1.IPFamily{corev1.IPv4Protocol, corev1.IPv6Protocol}),
+		)
+
+		It("does not restamp a DPU that already has an IP family policy", func() {
+			ensureSingleDPFOperatorConfig(false)
+			dpu, ctrlCtx := newReadyDPU()
+			clusterReports(corev1.IPv6Protocol)
+			dpu.Status.IPFamilyPolicy = provisioningv1.IPFamilyPolicyIPv4
+
+			status, err := state.Initializing(ctx, dpu, ctrlCtx)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(status.Phase).To(Equal(provisioningv1.DPUPending))
+			Expect(status.IPFamilyPolicy).To(Equal(provisioningv1.IPFamilyPolicyIPv4))
+		})
 
 		It("stamps bootstrap-token when SPIFFE is disabled", func() {
 			ensureSingleDPFOperatorConfig(false)
@@ -1066,6 +1132,7 @@ var _ = Describe("Phase Initializing", func() {
 			By("prepare DPUCluster CR")
 			dpuCluster := staticDPUClusterObj(defaultDPUClusterName)
 			createObject(dpuCluster)
+			setDPUClusterFamilies(dpuCluster, corev1.IPv4Protocol)
 
 			By("prepare DPU CR")
 			dpu := dpuObj(defaultDPUName)

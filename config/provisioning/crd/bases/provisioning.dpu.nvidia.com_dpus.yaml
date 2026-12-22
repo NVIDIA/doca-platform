@@ -560,6 +560,63 @@ spec:
                       started
                     format: date-time
                     type: string
+                  oobNetwork:
+                    description: |-
+                      OOBNetwork reports the addresses and default routes on oob_net0 and
+                      the DPU's DNS servers. The controller uses it to set OOBNetworkReady.
+
+                        - Omitted: no report received. IPv4 allows this for compatibility
+                          with older agents. IPv6 and DualStack require a report.
+                        - {}: the agent has started but its first check is still pending.
+                        - {"addresses": []}: the check found no usable addresses.
+
+                      On agent restart, the last completed report remains in place until
+                      the agent reports new results.
+                    properties:
+                      addresses:
+                        description: |-
+                          Addresses are the global addresses on oob_net0. Temporary (privacy)
+                          addresses, and addresses still in duplicate address detection, are left
+                          out. An omitted list means the check is pending. An empty list means
+                          the agent completed the check and found no usable addresses.
+                        items:
+                          description: OOBAddress is a global address on oob_net0.
+                          properties:
+                            address:
+                              description: Address is the address in canonical text
+                                form.
+                              maxLength: 39
+                              minLength: 1
+                              type: string
+                            defaultRoute:
+                              description: DefaultRoute tells whether oob_net0 has
+                                a default route in this family.
+                              type: boolean
+                            family:
+                              description: Family is the IP family of the address.
+                              enum:
+                              - IPv4
+                              - IPv6
+                              type: string
+                          required:
+                          - address
+                          - defaultRoute
+                          - family
+                          type: object
+                        maxItems: 16
+                        minItems: 0
+                        type: array
+                      dnsServers:
+                        description: DNSServers are the DNS servers the DPU uses,
+                          in canonical text form.
+                        items:
+                          maxLength: 64
+                          minLength: 1
+                          type: string
+                        maxItems: 16
+                        type: array
+                        x-kubernetes-list-type: atomic
+                    type: object
                   preInstall:
                     description: |-
                       PreInstall holds agent-reported status for work done before OS install
@@ -921,6 +978,17 @@ spec:
                 - spiffe
                 - bootstrap-token
                 type: string
+              ipFamilyPolicy:
+                description: |-
+                  IPFamilyPolicy is the IP family this DPU runs with: IPv4, IPv6 or
+                  DualStack. The provisioning controller sets it from the status.ipFamilies
+                  of the DPU's cluster, not from DPFOperatorConfig, once the DPU has a
+                  cluster. It never changes. Empty means IPv4.
+                enum:
+                - IPv4
+                - IPv6
+                - DualStack
+                type: string
               observedGeneration:
                 description: |-
                   ObservedGeneration records the Generation observed on the object
@@ -1158,6 +1226,10 @@ spec:
                 unset to a value'
               rule: '!has(oldSelf.identityMode) || (has(self.identityMode) && self.identityMode
                 == oldSelf.identityMode)'
+            - message: 'ipFamilyPolicy is immutable once set: can only transition
+                from unset to a value'
+              rule: '!has(oldSelf.ipFamilyPolicy) || (has(self.ipFamilyPolicy) &&
+                self.ipFamilyPolicy == oldSelf.ipFamilyPolicy)'
         type: object
     served: true
     storage: true

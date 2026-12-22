@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -686,6 +687,30 @@ var _ = Describe("DPUAgent", func() {
 			Expect(indexOf(names, "Start Kubelet")).To(BeNumerically("<", indexOf(names, "Report Node Labels")))
 			Expect(indexOf(names, "Configure Network")).To(BeNumerically("<", indexOf(names, "Run OVS Script")))
 			Expect(indexOf(names, "Run OVS Script")).To(BeNumerically("<", indexOf(names, "Set Netplan Underlay MTU")))
+		})
+
+		It("registers OOB reporting after network setup and before kubelet configuration except on CMX", func() {
+			want := []string{
+				"Configure Network", "Report Last Startup Time", "Configure DNS", "Check Bridge",
+				"Report IPv4 OOB Network", "Set Kubelet Node IP", "Configure Kubelet",
+			}
+			registered := func(dpuType provisioningv1.DPUType) []string {
+				optCtx := newTestOptCtx(nil)
+				optCtx.Options.ZeroTrustMode = true
+				optCtx.Options.DPUType = string(dpuType)
+				var names []string
+				for _, op := range NewDPUAgent(optCtx).operations {
+					if name := op.Name(); slices.Contains(want, name) {
+						names = append(names, name)
+					}
+				}
+				return names
+			}
+
+			Expect(registered(provisioningv1.DPUTypeBlueField4)).To(Equal(want))
+			Expect(registered(provisioningv1.DPUTypeBlueField4CMX)).To(HaveExactElements(
+				"Configure Network", "Report Last Startup Time", "Configure DNS", "Check Bridge", "Configure Kubelet",
+			))
 		})
 
 		It("should execute operations in order", func() {

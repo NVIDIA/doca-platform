@@ -512,6 +512,48 @@ var _ = Describe("Manager", func() {
 			Expect(status.AppliedFlavorGeneration).To(Equal(int64(99)))
 		})
 
+		It("keeps the last oob_net0 report across a restart until the next check completes", func() {
+			m := New(c, testDPUNamespace, testDPUName, testDPUUID)
+			startManager(m)
+
+			By("publishing the startup placeholder when there is no previous report")
+			m.UpdateLocal(func(s *provisioningv1.AgentStatus) { s.OOBNetwork = &provisioningv1.OOBNetworkStatus{} })
+			Expect(m.UpdateRemote(true)).To(Succeed())
+			Expect(getAgentStatus(c).OOBNetwork).To(Equal(&provisioningv1.OOBNetworkStatus{}))
+
+			By("replacing the placeholder with the first completed report")
+			report := &provisioningv1.OOBNetworkStatus{
+				Addresses:  &[]provisioningv1.OOBAddress{{Address: "fd00::211", Family: "IPv6", DefaultRoute: ptr.To(true)}},
+				DNSServers: []string{"fd00::53"},
+			}
+			m.UpdateLocal(func(s *provisioningv1.AgentStatus) { s.OOBNetwork = report.DeepCopy() })
+			Expect(m.UpdateRemote(true)).To(Succeed())
+			Expect(getAgentStatus(c).OOBNetwork).To(Equal(report))
+
+			By("keeping the report when the restarted agent has no local status yet")
+			restarted := New(c, testDPUNamespace, testDPUName, testDPUUID)
+			startManager(restarted)
+			Expect(restarted.UpdateRemote(true)).To(Succeed())
+			Expect(getAgentStatus(c).OOBNetwork).To(Equal(report))
+
+			By("updating the startup time without overwriting the report with the placeholder")
+			startedAt := metav1.NewTime(time.Unix(1, 0))
+			restarted.UpdateLocal(func(s *provisioningv1.AgentStatus) {
+				s.LastStartupTime = &startedAt
+				s.OOBNetwork = &provisioningv1.OOBNetworkStatus{}
+			})
+			Expect(restarted.UpdateRemote(true)).To(Succeed())
+			status := getAgentStatus(c)
+			Expect(status.LastStartupTime).To(Equal(&startedAt))
+			Expect(status.OOBNetwork).To(Equal(report))
+
+			By("replacing the previous report when the new check finds no usable addresses")
+			empty := &provisioningv1.OOBNetworkStatus{Addresses: &[]provisioningv1.OOBAddress{}}
+			restarted.UpdateLocal(func(s *provisioningv1.AgentStatus) { s.OOBNetwork = empty.DeepCopy() })
+			Expect(restarted.UpdateRemote(true)).To(Succeed())
+			Expect(getAgentStatus(c).OOBNetwork).To(Equal(empty))
+		})
+
 		It("clears hostOSInit when it is nil in memory", func() {
 			m := New(c, testDPUNamespace, testDPUName, testDPUUID)
 			startManager(m)

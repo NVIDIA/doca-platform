@@ -27,6 +27,17 @@ cat << \EOF > {{.Path}}
 {{.Content | trimSuffix "\n"}}
 EOF
 {{end -}}
+{{if .IPFamilyPolicy}}
+# IPv6 and DualStack DPUs get the oob_net0 address from DHCPv6. networkd's
+# default DUID-EN has no MAC and changes with every install, so a DHCPv6
+# reservation by MAC wouldn't match. DUID-LL is built from the interface's MAC,
+# and this file is in place before the first boot.
+mkdir -p /mnt/etc/systemd/networkd.conf.d
+cat << \EOF > /mnt/etc/systemd/networkd.conf.d/50-dpf-dhcpv6-duid.conf
+[DHCPv6]
+DUIDType=link-layer
+EOF
+{{end -}}
 {{if not .OOBNetwork}}
 # BFB images may ship an earlier-sorting 00-tmfifo.network without IPv6, which
 # shadows netplan. Override it so tmfifo_net0 has fe80::2 from first boot, as

@@ -22,6 +22,7 @@ import (
 
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	"github.com/nvidia/doca-platform/internal/provisioning/dpuagent/operations"
+	dpuutil "github.com/nvidia/doca-platform/internal/provisioning/dpuagent/util"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/klog/v2"
@@ -50,6 +51,11 @@ func (r *ReportLastStartupTime) Execute(execCtx context.Context, optCtx *operati
 	now := metav1.Now()
 	optCtx.Status.UpdateLocal(func(s *provisioningv1.AgentStatus) {
 		s.LastStartupTime = &now
+		// Announce OOB reporting with the startup time, before the first check.
+		// Host-trusted and BF4-CMX agents skip OOB reporting.
+		if optCtx.Options.ZeroTrustMode && !dpuutil.IsCMX(optCtx.Options.DPUType) && s.OOBNetwork == nil {
+			s.OOBNetwork = &provisioningv1.OOBNetworkStatus{}
+		}
 	})
 	klog.Infof("Reported LastStartupTime: %s", now.Format(time.RFC3339))
 	return nil

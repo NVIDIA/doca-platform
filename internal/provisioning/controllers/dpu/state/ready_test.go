@@ -199,6 +199,104 @@ var _ = Describe("DPU: Ready", func() {
 		})
 	})
 
+	Context("oob_net0 of an IPv6 DPU", func() {
+		readyIPv6DPU := func() *provisioningv1.DPU {
+			dpu := createBasicDPU(
+				map[string]string{"existing": "label"},
+				provisioningv1.NodeEffect{Action: provisioningv1.Action{NoEffect: ptr.To(true)}},
+			)
+			dpu.Status.IPFamilyPolicy = provisioningv1.IPFamilyPolicyIPv6
+			dpu.Status.Conditions = []metav1.Condition{{
+				Type:   provisioningv1.DPUCondOSInstalled.String(),
+				Status: metav1.ConditionTrue,
+				Reason: "OsInstalled",
+			}}
+			dpu.Status.AgentStatus = &provisioningv1.AgentStatus{
+				OOBNetwork: &provisioningv1.OOBNetworkStatus{
+					Addresses:  &[]provisioningv1.OOBAddress{{Address: "fd00:10:110::211", Family: corev1.IPv6Protocol, DefaultRoute: ptr.To(true)}},
+					DNSServers: []string{"fd00:10:110::53"},
+				},
+			}
+			return dpu
+		}
+
+		It("DPU: Ready: should stay in Ready phase with OOBNetworkReady=False when the Node registered with IPv4", func() {
+			dpu := readyIPv6DPU()
+			createNodeInDPUCluster(dpu,
+				map[string]string{cutil.LastAppliedLabelsOnDPUKey: `{"existing":"label"}`},
+				[]corev1.NodeAddress{{Type: corev1.NodeInternalIP, Address: "10.0.110.211"}},
+			)
+
+			status, err := state.Ready(ctx, dpu, &dutil.ControllerContext{Client: k8sClient})
+			Expect(err).To(Succeed())
+			Expect(status.Phase).To(Equal(provisioningv1.DPUReady))
+			// OOBNetworkReady holds Ready back through the Ready summary that the DPU controller sets.
+			Expect(status.Conditions).Should(ContainElements(
+				And(
+					HaveField("Type", provisioningv1.DPUCondOOBNetworkReady.String()),
+					HaveField("Status", metav1.ConditionFalse),
+					HaveField("Reason", "NodeFamiliesMismatch"),
+					HaveField("Message", "node families are [IPv4], want [IPv6]"),
+					HaveField("ObservedGeneration", dpu.Generation),
+				),
+				And(
+					HaveField("Type", provisioningv1.DPUCondNodeReady.String()),
+					HaveField("Status", metav1.ConditionTrue),
+				),
+			))
+		})
+
+		It("DPU: Ready: should still apply a node label change while OOBNetworkReady is False", func() {
+			dpu := readyIPv6DPU()
+			dpu.Spec.Cluster.NodeLabels = map[string]string{"existing": "label", "new": "label"}
+			createNodeInDPUCluster(dpu,
+				map[string]string{cutil.LastAppliedLabelsOnDPUKey: `{"existing":"label"}`},
+				[]corev1.NodeAddress{{Type: corev1.NodeInternalIP, Address: "10.0.110.211"}},
+			)
+
+			status, err := state.Ready(ctx, dpu, &dutil.ControllerContext{Client: k8sClient})
+			Expect(err).To(Succeed())
+			// A NodeFamiliesMismatch lasts until someone fixes the network, so it must not hold back
+			// the label change: the DPU moves on to apply it.
+			Expect(status.Phase).To(Equal(provisioningv1.DPUClusterConfig))
+			Expect(status.Conditions).Should(ContainElement(
+				And(
+					HaveField("Type", provisioningv1.DPUCondOOBNetworkReady.String()),
+					HaveField("Status", metav1.ConditionFalse),
+					HaveField("Reason", "NodeFamiliesMismatch"),
+				),
+			))
+		})
+
+		It("DPU: Ready: should have OOBNetworkReady=True when the Node registered with IPv6", func() {
+			dpu := readyIPv6DPU()
+			createNodeInDPUCluster(dpu,
+				map[string]string{cutil.LastAppliedLabelsOnDPUKey: `{"existing":"label"}`},
+				[]corev1.NodeAddress{{Type: corev1.NodeInternalIP, Address: "fd00:10:110::211"}},
+			)
+
+			status, err := state.Ready(ctx, dpu, &dutil.ControllerContext{Client: k8sClient})
+			Expect(err).To(Succeed())
+			Expect(status.Phase).To(Equal(provisioningv1.DPUReady))
+			Expect(status.Conditions).Should(ContainElements(
+				And(
+					HaveField("Type", provisioningv1.DPUCondOOBNetworkReady.String()),
+					HaveField("Status", metav1.ConditionTrue),
+					HaveField("Reason", "FamiliesReady"),
+					HaveField("Message", "oob_net0 has IPv6 fd00:10:110::211; node families are [IPv6]"),
+				),
+				And(
+					HaveField("Type", provisioningv1.DPUCondNodeReady.String()),
+					HaveField("Status", metav1.ConditionTrue),
+				),
+				And(
+					HaveField("Type", provisioningv1.DPUCondEWNICsReady.String()),
+					HaveField("Status", metav1.ConditionTrue),
+				),
+			))
+		})
+	})
+
 	Context("Basic Functionality", func() {
 		It("DPU: Ready: should stay in Ready state when no label changes", func() {
 			dpu := createBasicDPU(

@@ -54,6 +54,15 @@ func (g *GetLatestDPU) Execute(execCtx context.Context, optCtx *operations.Conte
 	if string(dpu.UID) != optCtx.Options.DPUUID {
 		return fmt.Errorf("stale DPU object: expected UID %s but got %s", optCtx.Options.DPUUID, dpu.UID)
 	}
+	// The agent configures oob_net0 from the IP family cloud-init passed, before it reads the DPU,
+	// so that family must be the one the DPU is provisioned with. Unset counts as IPv4 on both sides.
+	dpuPolicy := dpu.Status.IPFamilyPolicy
+	if dpuPolicy == "" {
+		dpuPolicy = provisioningv1.IPFamilyPolicyIPv4
+	}
+	if agentPolicy := optCtx.Options.GetIPFamilyPolicy(); agentPolicy != dpuPolicy {
+		return fmt.Errorf("ip-family-policy %s doesn't match the DPU's status.ipFamilyPolicy %s", agentPolicy, dpuPolicy)
+	}
 	optCtx.LatestDPU = dpu
 
 	flavorName := dpu.Spec.DPUFlavor

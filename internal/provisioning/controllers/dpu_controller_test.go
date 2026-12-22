@@ -876,7 +876,7 @@ var _ = Describe("DPU", func() {
 			By("expecting the conditions of this release with Ready still True")
 			Eventually(func(g Gomega) {
 				g.Expect(k8sClient.Get(ctx, getObjKey(objFetched), objFetched)).To(Succeed())
-				for _, conditionType := range provisioningv1.DPUSummaryConditions {
+				for _, conditionType := range provisioningv1.DPUConditions {
 					g.Expect(conditions.IsTrue(objFetched, conditionType)).To(BeTrue(), string(conditionType))
 				}
 				g.Expect(conditions.IsTrue(objFetched, conditions.TypeReady)).To(BeTrue())

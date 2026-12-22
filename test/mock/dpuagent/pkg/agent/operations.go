@@ -33,6 +33,7 @@ import (
 	"github.com/nvidia/doca-platform/internal/provisioning/dpuagent/operations/kubelet"
 	"github.com/nvidia/doca-platform/internal/provisioning/dpuagent/operations/laststartuptime"
 	"github.com/nvidia/doca-platform/internal/provisioning/dpuagent/operations/netplan"
+	"github.com/nvidia/doca-platform/internal/provisioning/dpuagent/operations/nodeip"
 	"github.com/nvidia/doca-platform/internal/provisioning/dpuagent/operations/nvconfig"
 	"github.com/nvidia/doca-platform/internal/provisioning/dpuagent/statestore"
 	"github.com/nvidia/doca-platform/internal/provisioning/dpuagent/statusmanager"
@@ -120,7 +121,7 @@ func alreadyTrue(condType string) func(*operations.Context) bool {
 	}
 }
 
-// buildOperations returns the 28 operations of internal/provisioning/dpuagent NewDPUAgent in the
+// buildOperations returns the operations of internal/provisioning/dpuagent NewDPUAgent in the
 // same order with the same names, condition types, skip rules and status-update rules. They are
 // grouped by the controller gate they hold up, which decides the phase their delay counts against:
 // Report Last Startup Time ends OS Installing or Rebooting, DPU Config waits for the reboot method
@@ -167,6 +168,11 @@ func buildOperations(in *runInputs) []stagedOp {
 			&op{name: "Set Netplan Underlay MTU", condType: "UnderlayNetplanMTUConfigured", skip: never},
 			&op{name: "Check Bridge", condType: "BridgeChecked",
 				skip: func(ctx *operations.Context) bool { return ctx.Options.ZeroTrustMode }},
+			&mockIPv4OOBNetwork{},
+			&op{name: "Set Kubelet Node IP", condType: "KubeletNodeIPSet", updateBefore: true,
+				skip: func(ctx *operations.Context) bool {
+					return !ctx.Options.UsesIPv6() || ctx.Options.SkipConfigureKubelet
+				}},
 			configureKubelet,
 			startKubelet,
 		),
@@ -175,6 +181,20 @@ func buildOperations(in *runInputs) []stagedOp {
 			&op{name: "Release Host OS Init", condType: "ReleaseHostOSInit", skip: never, updateBefore: true, execute: releaseHostOSInit},
 		),
 	)
+}
+
+// mockIPv4OOBNetwork keeps the real operation's skip and status-update rules.
+// The mock pod has no oob_net0, so simulate a healthy link with TEST-NET-1 addresses.
+type mockIPv4OOBNetwork struct{ nodeip.ReportIPv4OOBNetwork }
+
+func (*mockIPv4OOBNetwork) Execute(_ context.Context, optCtx *operations.Context) error {
+	optCtx.Status.UpdateLocal(func(s *provisioningv1.AgentStatus) {
+		s.OOBNetwork = &provisioningv1.OOBNetworkStatus{
+			Addresses:  &[]provisioningv1.OOBAddress{{Address: "192.0.2.10", Family: corev1.IPv4Protocol, DefaultRoute: ptr.To(true)}},
+			DNSServers: []string{"192.0.2.53"},
+		}
+	})
+	return nil
 }
 
 func noKernelParameters(ctx *operations.Context) bool {

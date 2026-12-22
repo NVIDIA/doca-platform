@@ -296,7 +296,7 @@ vm.overcommit_memory=1
 			Expect(os.WriteFile(filepath.Join(operation.etcDirectory, "sysctl.conf"), []byte(existingContent), 0644)).To(Succeed())
 
 			By("append mandatory params")
-			modified, err := operation.appendMandatoryParamsToConf()
+			modified, err := operation.appendMandatoryParamsToConf(mandatoryParams)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(modified).To(BeFalse())
 
@@ -317,7 +317,7 @@ vm.overcommit_memory=1
 			Expect(os.WriteFile(filepath.Join(operation.etcDirectory, "sysctl.conf"), []byte(existingContent), 0644)).To(Succeed())
 
 			By("append mandatory params")
-			modified, err := operation.appendMandatoryParamsToConf()
+			modified, err := operation.appendMandatoryParamsToConf(mandatoryParams)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(modified).To(BeTrue())
 
@@ -345,7 +345,7 @@ vm.overcommit_memory=1
 			Expect(os.IsNotExist(err)).To(BeTrue())
 
 			By("append mandatory params to non-existent sysctl.conf")
-			modified, err := operation.appendMandatoryParamsToConf()
+			modified, err := operation.appendMandatoryParamsToConf(mandatoryParams)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(modified).To(BeTrue())
 
@@ -507,6 +507,42 @@ kernel.panic_on_oops=1
 		})
 	})
 
+	Context("IP family", func() {
+		const ipv6Forwarding = "net.ipv6.conf.all.forwarding"
+
+		It("adds IPv6 forwarding to the mandatory parameters for IPv6 and DualStack only", func() {
+			for _, policy := range []provisioningv1.IPFamilyPolicy{provisioningv1.IPFamilyPolicyIPv6, provisioningv1.IPFamilyPolicyDualStack} {
+				params := mandatoryParamsFor(policy)
+				Expect(params).To(HaveKeyWithValue(ipv6Forwarding, "1"), string(policy))
+				for key, value := range mandatoryParams {
+					Expect(params).To(HaveKeyWithValue(key, value), string(policy))
+				}
+			}
+			Expect(mandatoryParamsFor(provisioningv1.IPFamilyPolicyIPv4)).To(Equal(mandatoryParams))
+			Expect(mandatoryParams).NotTo(HaveKey(ipv6Forwarding))
+		})
+
+		It("rejects a flavor that turns IPv6 forwarding off only when oob_net0 has IPv6", func() {
+			flavorParams := map[string]string{ipv6Forwarding: "0"}
+			Expect(validateNoConflicts(flavorParams, mandatoryParamsFor(provisioningv1.IPFamilyPolicyIPv6))).To(MatchError(ContainSubstring(ipv6Forwarding)))
+			Expect(validateNoConflicts(flavorParams, mandatoryParamsFor(provisioningv1.IPFamilyPolicyIPv4))).To(Succeed())
+		})
+
+		It("writes IPv6 forwarding to sysctl.conf for an IPv6 DPU", func() {
+			operation := &SetParams{
+				etcDirectory: filepath.Join(tempDir, "etc"),
+			}
+			Expect(os.MkdirAll(operation.etcDirectory, 0755)).To(Succeed())
+
+			modified, err := operation.appendMandatoryParamsToConf(mandatoryParamsFor(provisioningv1.IPFamilyPolicyIPv6))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(modified).To(BeTrue())
+			content, err := os.ReadFile(filepath.Join(operation.etcDirectory, "sysctl.conf"))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(content)).To(ContainSubstring(ipv6Forwarding + "=1\n"))
+		})
+	})
+
 	Context("Helpers", func() {
 		It("should return effective params using the last value for duplicate keys", func() {
 			effectiveParams, err := getEffectiveSysctlParams([]string{
@@ -532,7 +568,7 @@ kernel.panic_on_oops=1
 				"net.ipv4.ip_forward=1",
 			})
 			Expect(err).NotTo(HaveOccurred())
-			err = validateNoConflicts(effectiveFlavorParams)
+			err = validateNoConflicts(effectiveFlavorParams, mandatoryParams)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("kernel.panic"))
 			Expect(err.Error()).To(ContainSubstring("flavor requires 0"))
@@ -545,7 +581,7 @@ kernel.panic_on_oops=1
 				"kernel.panic=10",
 			})
 			Expect(err).NotTo(HaveOccurred())
-			err = validateNoConflicts(effectiveFlavorParams)
+			err = validateNoConflicts(effectiveFlavorParams, mandatoryParams)
 			Expect(err).NotTo(HaveOccurred())
 		})
 

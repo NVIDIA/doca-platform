@@ -115,6 +115,52 @@ var _ = Describe("GetLatestDPU Operation", func() {
 		Expect(operationCtx.LatestDPU).To(BeNil())
 	})
 
+	DescribeTable("checks that the agent's IP family is the DPU's",
+		func(agentPolicy string, dpuPolicy provisioningv1.IPFamilyPolicy, wantErr string) {
+			dpu := &provisioningv1.DPU{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-dpu",
+					Namespace: "test-ns",
+					UID:       "test-uid-123",
+				},
+				Spec:   provisioningv1.DPUSpec{DPUFlavor: "test-dpu-flavor"},
+				Status: provisioningv1.DPUStatus{IPFamilyPolicy: dpuPolicy},
+			}
+			flavor := &provisioningv1.DPUFlavor{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-dpu-flavor",
+					Namespace: "test-ns",
+				},
+			}
+			fakeClient := fake.NewClientBuilder().WithScheme(newTestScheme()).WithObjects(dpu, flavor).Build()
+			operationCtx := operations.Context{
+				Options: opts.Options{
+					DPUNamespace:   "test-ns",
+					DPUName:        "test-dpu",
+					DPUUID:         "test-uid-123",
+					IPFamilyPolicy: agentPolicy,
+				},
+				Client: fakeClient,
+			}
+
+			err := (&GetLatestDPU{}).Execute(ctx, &operationCtx)
+			if wantErr == "" {
+				Expect(err).NotTo(HaveOccurred())
+				Expect(operationCtx.LatestDPU).NotTo(BeNil())
+				return
+			}
+			Expect(err).To(MatchError(ContainSubstring(wantErr)))
+			Expect(operationCtx.LatestDPU).To(BeNil())
+		},
+		Entry("IPv4 agent, DPU from before the field", "", provisioningv1.IPFamilyPolicy(""), ""),
+		Entry("IPv4 agent, IPv4 DPU", "", provisioningv1.IPFamilyPolicyIPv4, ""),
+		Entry("IPv6 agent, IPv6 DPU", "IPv6", provisioningv1.IPFamilyPolicyIPv6, ""),
+		Entry("DualStack agent, DualStack DPU", "DualStack", provisioningv1.IPFamilyPolicyDualStack, ""),
+		Entry("IPv4 agent, IPv6 DPU", "", provisioningv1.IPFamilyPolicyIPv6,
+			"ip-family-policy IPv4 doesn't match the DPU's status.ipFamilyPolicy IPv6"),
+		Entry("DualStack agent, IPv6 DPU", "DualStack", provisioningv1.IPFamilyPolicyIPv6, "doesn't match"),
+	)
+
 	It("should return error when client fails", func() {
 		fakeClient := fake.NewClientBuilder().WithScheme(newTestScheme()).Build()
 

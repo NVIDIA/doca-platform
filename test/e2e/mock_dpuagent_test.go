@@ -145,8 +145,7 @@ func reprovisionDeletedMockDPU(ctx context.Context, env *mockDPUEnv, dpuType pro
 		dpu := &provisioningv1.DPU{}
 		g.Expect(env.client.Get(ctx, client.ObjectKeyFromObject(&victim), dpu)).To(Succeed())
 		g.Expect(dpu.UID).NotTo(Equal(oldUID), "DPU %s was not recreated yet", victim.Name)
-		g.Expect(dpu.Status.Phase).NotTo(Equal(provisioningv1.DPUError), "DPU %s entered Error: %s", dpu.Name, dpuConditionsSummary(dpu))
-		g.Expect(dpu.Status.Phase).To(Equal(provisioningv1.DPUReady))
+		expectMockDPUReady(g, dpu)
 		g.Expect(dpu.Status.AgentStatus).NotTo(BeNil())
 		g.Expect(dpu.Status.AgentStatus.LastStartupTime).NotTo(BeNil())
 		g.Expect(dpu.Status.AgentStatus.LastStartupTime.Time).To(BeTemporally(">", oldStartup.Time), "the agent must have run again with the new identity")

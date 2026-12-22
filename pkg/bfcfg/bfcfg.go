@@ -178,6 +178,8 @@ type defaultBFCFGData struct {
 	RedfishInterface bool
 	OOBNetwork       bool
 	CloudInitFiles   []cloudinit.File
+	// IPFamilyPolicy is cloudinit.Params.IPFamilyPolicy: set only for IPv6 and DualStack DPUs.
+	IPFamilyPolicy string
 }
 
 // generateDefault builds a bf.cfg by first rendering cloud-init files through
@@ -199,6 +201,7 @@ func generateDefault(flavor *provisioningv1.DPUFlavor, params cloudinit.Params) 
 		RedfishInterface: params.RedfishInterface,
 		OOBNetwork:       params.OOBNetwork,
 		CloudInitFiles:   []cloudinit.File{networkCfg, userData},
+		IPFamilyPolicy:   params.IPFamilyPolicy,
 	}
 
 	tmpl, err := template.New("").Funcs(sprig.FuncMap()).Parse(string(DefaultBFCFGTemplateData))

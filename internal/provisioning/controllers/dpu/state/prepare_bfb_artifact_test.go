@@ -143,6 +143,36 @@ var _ = Describe("DefaultDPUArtifactGenerator", func() {
 		Expect(artifact.NetworkConfig).To(Equal([]byte(cloudinit.GenerateNetworkCfg().Content)))
 	})
 
+	It("gives an IPv6 BF4 the DHCPv6 DUID setting that bf.cfg gives a BF3", func() {
+		dpfConfig := &operatorv1.DPFOperatorConfig{
+			ObjectMeta: metav1.ObjectMeta{Name: "test-config", Namespace: "test-namespace"},
+			Spec: operatorv1.DPFOperatorConfigSpec{
+				Networking: &operatorv1.Networking{ControlPlaneMTU: ptr.To(1500)},
+				Overrides: &operatorv1.Overrides{
+					KubernetesAPIServerVIPv6: ptr.To("fd00:10:110::10"),
+					KubernetesAPIServerPort:  ptr.To(6443),
+				},
+			},
+		}
+		req.ControllerContext = &dutil.ControllerContext{
+			Client: fake.NewClientBuilder().WithScheme(req.ControllerContext.Client.Scheme()).WithObjects(dpfConfig).Build(),
+			Options: dutil.DPUOptions{
+				DPUInstallInterface:     string(provisioningv1.InstallViaRedFish),
+				BFBRegistryLoadBalancer: "bfb-registry.example.com",
+			},
+		}
+		req.DPU.Status.IPFamilyPolicy = provisioningv1.IPFamilyPolicyIPv6
+
+		artifact, err := generator.GenerateBF4(ctx, req)
+		Expect(err).NotTo(HaveOccurred())
+		parsed := &artifactCloudConfig{}
+		Expect(yaml.Unmarshal(artifact.UserData, parsed)).To(Succeed())
+		Expect(parsed.WriteFiles).To(ContainElement(artifactWriteFile{
+			Path:    "/etc/systemd/networkd.conf.d/50-dpf-dhcpv6-duid.conf",
+			Content: "[DHCPv6]\nDUIDType=link-layer\n",
+		}))
+	})
+
 	It("should return error when CA file is missing", func() {
 		generator.ServiceAccountCAPath = "/does/not/exist"
 		_, err := generator.GenerateBF3(ctx, req)

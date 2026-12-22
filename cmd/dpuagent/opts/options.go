@@ -19,6 +19,7 @@ package opts
 import (
 	"fmt"
 
+	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	provisioningconstants "github.com/nvidia/doca-platform/internal/provisioning/constants"
 )
 
@@ -71,6 +72,22 @@ type Options struct {
 	SkipDPUMode                bool
 	SkipNVConfig               bool
 	SkipReboot                 bool
+	// IPFamilyPolicy is the IP family of oob_net0 that cloud-init passes: IPv6 or DualStack.
+	// Empty means IPv4, for which cloud-init passes nothing.
+	IPFamilyPolicy string
+}
+
+// GetIPFamilyPolicy returns the IP family policy, IPv4 when it is empty.
+func (o Options) GetIPFamilyPolicy() provisioningv1.IPFamilyPolicy {
+	if o.IPFamilyPolicy == "" {
+		return provisioningv1.IPFamilyPolicyIPv4
+	}
+	return provisioningv1.IPFamilyPolicy(o.IPFamilyPolicy)
+}
+
+// UsesIPv6 tells whether oob_net0 has IPv6, which it has with IPv6 and DualStack.
+func (o Options) UsesIPv6() bool {
+	return o.GetIPFamilyPolicy().UsesIPv6()
 }
 
 func (o Options) Validate() error {
@@ -105,6 +122,20 @@ func (o Options) Validate() error {
 	if o.NICDeviceCount < provisioningconstants.MinNICDeviceCount || o.NICDeviceCount > provisioningconstants.MaxNICDeviceCount {
 		return fmt.Errorf("nic device count must be in range [%d, %d]: %d",
 			provisioningconstants.MinNICDeviceCount, provisioningconstants.MaxNICDeviceCount, o.NICDeviceCount)
+	}
+	switch o.GetIPFamilyPolicy() {
+	case provisioningv1.IPFamilyPolicyIPv4:
+	case provisioningv1.IPFamilyPolicyIPv6, provisioningv1.IPFamilyPolicyDualStack:
+		if !o.ZeroTrustMode {
+			return fmt.Errorf("ip-family-policy %s requires zero-trust mode", o.IPFamilyPolicy)
+		}
+		// Set Kubelet Node IP sets kubelet's --node-ip and reports oob_net0. Without it, kubelet
+		// picks its own address and the DPU's OOBNetworkReady never leaves AgentNotReporting.
+		if o.SkipConfigureKubelet {
+			return fmt.Errorf("ip-family-policy %s requires the agent to configure kubelet, which sets its --node-ip", o.IPFamilyPolicy)
+		}
+	default:
+		return fmt.Errorf("ip-family-policy must be IPv4, IPv6 or DualStack: %q", o.IPFamilyPolicy)
 	}
 	return nil
 }

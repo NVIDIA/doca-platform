@@ -19,11 +19,13 @@ package sysctl
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 
+	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	"github.com/nvidia/doca-platform/internal/provisioning/dpuagent/operations"
 	"github.com/nvidia/doca-platform/internal/provisioning/utils/bash"
 
@@ -45,7 +47,23 @@ var (
 		"kernel.panic":         "10",
 		"vm.overcommit_memory": "1",
 	}
+
+	// ipv6MandatoryParams are also mandatory when oob_net0 has IPv6 (IPv6 and DualStack), so that
+	// the DPU forwards IPv6 pod traffic.
+	ipv6MandatoryParams = map[string]string{
+		"net.ipv6.conf.all.forwarding": "1",
+	}
 )
+
+// mandatoryParamsFor returns the mandatory parameters for the DPU's IP family policy.
+func mandatoryParamsFor(policy provisioningv1.IPFamilyPolicy) map[string]string {
+	if !policy.UsesIPv6() {
+		return mandatoryParams
+	}
+	params := maps.Clone(mandatoryParams)
+	maps.Copy(params, ipv6MandatoryParams)
+	return params
+}
 
 type CheckParams struct {
 	kernelParametersDirectory string
@@ -68,18 +86,19 @@ func (s *CheckParams) ShouldUpdateStatusBeforeContinue(ctx *operations.Context) 
 }
 
 func (s *CheckParams) Execute(execCtx context.Context, optCtx *operations.Context) error {
+	mandatory := mandatoryParamsFor(optCtx.Options.GetIPFamilyPolicy())
 	effectiveFlavorParams, err := getEffectiveSysctlParams(optCtx.DPUFlavor.Spec.Sysctl.Parameters)
 	if err != nil {
 		return fmt.Errorf("failed to calculate effective flavor sysctl parameters: %w", err)
 	}
-	if err := validateNoConflicts(effectiveFlavorParams); err != nil {
+	if err := validateNoConflicts(effectiveFlavorParams, mandatory); err != nil {
 		return err
 	}
 
 	if s.kernelParametersDirectory == "" {
 		s.kernelParametersDirectory = defaultKernelParametersDirectory
 	}
-	if err := s.checkParams("Mandatory", mandatoryParams); err != nil {
+	if err := s.checkParams("Mandatory", mandatory); err != nil {
 		return err
 	}
 	if err := s.checkParams("DPUFlavor", effectiveFlavorParams); err != nil {
@@ -126,11 +145,12 @@ func (s *SetParams) ShouldUpdateStatusBeforeContinue(ctx *operations.Context) bo
 }
 
 func (s *SetParams) Execute(execCtx context.Context, optCtx *operations.Context) error {
+	mandatory := mandatoryParamsFor(optCtx.Options.GetIPFamilyPolicy())
 	effectiveFlavorParams, err := getEffectiveSysctlParams(optCtx.DPUFlavor.Spec.Sysctl.Parameters)
 	if err != nil {
 		return fmt.Errorf("failed to calculate effective flavor sysctl parameters: %w", err)
 	}
-	if err := validateNoConflicts(effectiveFlavorParams); err != nil {
+	if err := validateNoConflicts(effectiveFlavorParams, mandatory); err != nil {
 		return err
 	}
 
@@ -141,7 +161,7 @@ func (s *SetParams) Execute(execCtx context.Context, optCtx *operations.Context)
 		s.kernelParametersDirectory = defaultKernelParametersDirectory
 	}
 
-	mandatoryUpdated, err := s.appendMandatoryParamsToConf()
+	mandatoryUpdated, err := s.appendMandatoryParamsToConf(mandatory)
 	if err != nil {
 		return fmt.Errorf("failed to append mandatory params to sysctl.conf: %w", err)
 	}
@@ -152,8 +172,8 @@ func (s *SetParams) Execute(execCtx context.Context, optCtx *operations.Context)
 	// Conflicts were already rejected above, so mandatory and flavor params do
 	// not overwrite each other here. This merge just builds the final expected
 	// runtime params.
-	expectedRuntimeParams := make(map[string]string, len(mandatoryParams)+len(effectiveFlavorParams))
-	for key, value := range mandatoryParams {
+	expectedRuntimeParams := make(map[string]string, len(mandatory)+len(effectiveFlavorParams))
+	for key, value := range mandatory {
 		expectedRuntimeParams[key] = value
 	}
 	for key, value := range effectiveFlavorParams {
@@ -177,7 +197,7 @@ func (s *SetParams) Execute(execCtx context.Context, optCtx *operations.Context)
 	return s.applyParams()
 }
 
-func (s *SetParams) appendMandatoryParamsToConf() (bool, error) {
+func (s *SetParams) appendMandatoryParamsToConf(mandatory map[string]string) (bool, error) {
 	sysctlConfPath := filepath.Join(s.etcDirectory, "sysctl.conf")
 
 	existingContent, err := os.ReadFile(sysctlConfPath)
@@ -206,7 +226,7 @@ func (s *SetParams) appendMandatoryParamsToConf() (bool, error) {
 
 	modified := false
 
-	for key, value := range mandatoryParams {
+	for key, value := range mandatory {
 		param := fmt.Sprintf("%s=%s", key, value)
 		if existingValue, exists := existingParams[key]; exists && existingValue == value {
 			klog.Infof("Skipping %s, already exists in %s", param, sysctlConfPath)
@@ -282,10 +302,10 @@ func getEffectiveSysctlParams(params []string) (map[string]string, error) {
 	return effectiveParams, nil
 }
 
-func validateNoConflicts(flavorParams map[string]string) error {
+func validateNoConflicts(flavorParams, mandatory map[string]string) error {
 	conflicts := []string{}
 	for key, flavorValue := range flavorParams {
-		if mandatoryValue, ok := mandatoryParams[key]; ok && mandatoryValue != flavorValue {
+		if mandatoryValue, ok := mandatory[key]; ok && mandatoryValue != flavorValue {
 			conflicts = append(conflicts, fmt.Sprintf("%s: flavor requires %s, mandatory requires %s", key, flavorValue, mandatoryValue))
 		}
 	}

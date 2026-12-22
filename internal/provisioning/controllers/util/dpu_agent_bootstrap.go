@@ -640,7 +640,9 @@ func defaultKubernetesServicePort() string {
 // for the dpu-agent bootstrap kubeconfig.
 //
 // For zero-trust (redfish) mode both VIP and Port must be configured;
-// otherwise an error is returned.
+// otherwise an error is returned. The VIP is the one in the DPU's family:
+// KubernetesAPIServerVIPv6 for an IPv6 or DualStack DPU (IPv6 is preferred, with no
+// fallback), KubernetesAPIServerVIP otherwise.
 //
 // For trusted-host mode the address is composed with fallbacks:
 //   - host: VIP if configured, else "kubernetes.default.svc"
@@ -648,19 +650,30 @@ func defaultKubernetesServicePort() string {
 //
 // The second return value is the proxy URL: for trusted-host mode it is always
 // the hostagent forward proxy address; for zero-trust mode it is empty.
-func ResolveAPIServerAddress(overrides *operatorv1.Overrides, isZeroTrust bool) (apiServerAddress, proxyURL string, err error) {
+func ResolveAPIServerAddress(overrides *operatorv1.Overrides, isZeroTrust bool, policy provisioningv1.IPFamilyPolicy) (apiServerAddress, proxyURL string, err error) {
 	const (
 		defaultHost     = "kubernetes.default.svc"
 		trustedProxyURL = "http://[fe80::1%25tmfifo_net0]:11030"
 	)
 
 	if isZeroTrust {
-		if overrides == nil || overrides.KubernetesAPIServerVIP == nil || overrides.KubernetesAPIServerPort == nil {
-			return "", "", fmt.Errorf("KubernetesAPIServerVIP and KubernetesAPIServerPort must be set in DPFOperatorConfig for zero-trust mode")
+		field := "KubernetesAPIServerVIP"
+		var vip *string
+		if overrides != nil {
+			vip = overrides.KubernetesAPIServerVIP
 		}
-		u, err := netaddr.HTTPSURL(*overrides.KubernetesAPIServerVIP, *overrides.KubernetesAPIServerPort)
+		if policy.UsesIPv6() {
+			field, vip = "KubernetesAPIServerVIPv6", nil
+			if overrides != nil {
+				vip = overrides.KubernetesAPIServerVIPv6
+			}
+		}
+		if vip == nil || overrides.KubernetesAPIServerPort == nil {
+			return "", "", fmt.Errorf("%s and KubernetesAPIServerPort must be set in DPFOperatorConfig for zero-trust mode", field)
+		}
+		u, err := netaddr.HTTPSURL(*vip, *overrides.KubernetesAPIServerPort)
 		if err != nil {
-			return "", "", fmt.Errorf("KubernetesAPIServerVIP and KubernetesAPIServerPort in DPFOperatorConfig: %w", err)
+			return "", "", fmt.Errorf("%s and KubernetesAPIServerPort in DPFOperatorConfig: %w", field, err)
 		}
 		return u.String(), "", nil
 	}

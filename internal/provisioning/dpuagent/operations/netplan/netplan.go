@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 
+	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	"github.com/nvidia/doca-platform/internal/provisioning/dpuagent/operations"
 	"github.com/nvidia/doca-platform/internal/provisioning/utils/bash"
 	"github.com/nvidia/doca-platform/internal/provisioning/utils/filesystem"
@@ -118,7 +119,7 @@ func (n *ConfigureNetwork) configNetplan(ctx *operations.Context) error {
 	if err := n.remove60Mlx(); err != nil {
 		return fmt.Errorf("failed to remove 60-mlnx.yaml: %w", err)
 	}
-	if err := n.setOOBAndRshimInterface(ctx.Options.ZeroTrustMode, ctx.Options.ControlPlaneMTU); err != nil {
+	if err := n.setOOBAndRshimInterface(ctx.Options.ZeroTrustMode, ctx.Options.ControlPlaneMTU, ctx.Options.GetIPFamilyPolicy()); err != nil {
 		return fmt.Errorf("failed to create 98-oob-tmfifo.yaml: %w", err)
 	}
 	if !ctx.Options.ZeroTrustMode {
@@ -184,13 +185,22 @@ func (n *ConfigureNetwork) remove60Mlx() error {
 	return nil
 }
 
-func (n *ConfigureNetwork) setOOBAndRshimInterface(zeroTrustMode bool, cpMTU int32) error {
+func (n *ConfigureNetwork) setOOBAndRshimInterface(zeroTrustMode bool, cpMTU int32, policy provisioningv1.IPFamilyPolicy) error {
 	name := filepath.Join(n.netplanRoot, "98-oob-tmfifo.yaml")
 	oob := netplan.Ethernet{}
 	if zeroTrustMode {
 		oob.DHCP4 = ptr.To(true)
 		oob.DHCP6 = ptr.To(false)
 		oob.AcceptRA = ptr.To(false)
+		// IPv6 takes the address from stateful DHCPv6 and the default route from the RA. No
+		// temporary (privacy) address, so kubelet's --node-ip stays valid. The cloud-init netplan
+		// renders the same settings.
+		if policy.UsesIPv6() {
+			oob.DHCP4 = ptr.To(policy == provisioningv1.IPFamilyPolicyDualStack)
+			oob.DHCP6 = ptr.To(true)
+			oob.AcceptRA = ptr.To(true)
+			oob.IPv6Privacy = ptr.To(false)
+		}
 		oob.MTU = ptr.To(cpMTU)
 	} else {
 		oob.DHCP4 = ptr.To(false)

@@ -121,6 +121,9 @@ type Params struct {
 	// the DPU OS trust store synced with it for the lifetime of the DPU, so it has to be the same
 	// ConfigMap the operator maintains: a later rotation would otherwise never reach the DPU.
 	CATrustBundleConfigMapName string
+	// IPFamilyPolicy is the DPU's IP family policy when it is IPv6 or DualStack, which only Zero
+	// Trust DPUs can have. It is empty for IPv4, so the IPv4 render doesn't change.
+	IPFamilyPolicy string
 }
 
 // ApplyFlavor populates the flavor-derived fields from the given DPUFlavor.
@@ -205,6 +208,9 @@ func ResolveParams(ctx context.Context, controllerCtx *util.ControllerContext, d
 	params.NICDeviceCount = nicDeviceCount
 
 	if isRedfish {
+		if dpu.Status.IPFamilyPolicy.UsesIPv6() {
+			params.IPFamilyPolicy = string(dpu.Status.IPFamilyPolicy)
+		}
 		if err := resolveRedfishRepoURLs(ctx, controllerCtx, &params); err != nil {
 			return Params{}, operatorv1.DPFOperatorConfig{}, err
 		}

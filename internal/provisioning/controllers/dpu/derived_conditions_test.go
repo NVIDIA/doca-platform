@@ -21,9 +21,11 @@ import (
 	"time"
 
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
+	"github.com/nvidia/doca-platform/internal/provisioning/controllers/dpu/state"
 	"github.com/nvidia/doca-platform/pkg/conditions"
 
 	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
@@ -181,6 +183,63 @@ func TestSetDPUReadySummary(t *testing.T) {
 		expectCondition(g, dpu, provisioningv1.DPUCondProvisioned, metav1.ConditionTrue, "Success")
 		ready := expectCondition(g, dpu, provisioningv1.DPUCondReady, metav1.ConditionFalse, "Pending")
 		g.Expect(ready.Message).To(Equal("The following conditions are not ready:\n* NodeReady"))
+	})
+
+	t.Run("counts OOBNetworkReady for IPv4 once the agent announces OOB reporting", func(t *testing.T) {
+		g := NewWithT(t)
+		dpu := newConditionsTestDPU(provisioningv1.DPUReady, append(healthy(),
+			testCondition(provisioningv1.DPUCondOSInstalled, metav1.ConditionTrue, "OsInstalled", ""))...)
+		dpu.Status.IPFamilyPolicy = provisioningv1.IPFamilyPolicyIPv4
+		dpu.Status.Addresses = []corev1.NodeAddress{{Type: corev1.NodeInternalIP, Address: "10.0.110.211"}}
+		conditions.EnsureConditions(dpu, provisioningv1.DPUConditions)
+		updateReady := func(report *provisioningv1.OOBNetworkStatus) {
+			dpu.Status.AgentStatus = &provisioningv1.AgentStatus{OOBNetwork: report}
+			state.SetOOBNetworkReady(&dpu.Status, dpu.Generation)
+			setDPUReadySummary(dpu)
+		}
+
+		// An older IPv4 agent never reports oob_net0.
+		updateReady(nil)
+		g.Expect(meta.FindStatusCondition(dpu.Status.Conditions, provisioningv1.DPUCondOOBNetworkReady.String())).To(BeNil())
+		expectCondition(g, dpu, provisioningv1.DPUCondReady, metav1.ConditionTrue, "Success")
+
+		updateReady(&provisioningv1.OOBNetworkStatus{})
+		expectCondition(g, dpu, provisioningv1.DPUCondOOBNetworkReady, metav1.ConditionUnknown, "AgentNotReporting")
+		ready := expectCondition(g, dpu, provisioningv1.DPUCondReady, metav1.ConditionFalse, "Pending")
+		g.Expect(ready.Message).To(Equal("The following conditions are not ready:\n* OOBNetworkReady"))
+
+		updateReady(&provisioningv1.OOBNetworkStatus{Addresses: &[]provisioningv1.OOBAddress{}})
+		expectCondition(g, dpu, provisioningv1.DPUCondOOBNetworkReady, metav1.ConditionFalse, "FamilyMissing")
+		expectCondition(g, dpu, provisioningv1.DPUCondReady, metav1.ConditionFalse, "Pending")
+
+		updateReady(&provisioningv1.OOBNetworkStatus{
+			Addresses:  &[]provisioningv1.OOBAddress{{Address: "10.0.110.211", Family: corev1.IPv4Protocol, DefaultRoute: ptr.To(true)}},
+			DNSServers: []string{"10.0.110.53"},
+		})
+		expectCondition(g, dpu, provisioningv1.DPUCondOOBNetworkReady, metav1.ConditionTrue, "FamiliesReady")
+		expectCondition(g, dpu, provisioningv1.DPUCondReady, metav1.ConditionTrue, "Success")
+	})
+
+	t.Run("sets Ready False in the Ready phase when the oob_net0 of an IPv6 DPU is not ready", func(t *testing.T) {
+		g := NewWithT(t)
+		dpu := newConditionsTestDPU(provisioningv1.DPUReady, append(healthy(),
+			testCondition(provisioningv1.DPUCondOOBNetworkReady, metav1.ConditionFalse, "NodeFamiliesMismatch", "node families are [IPv4], want [IPv6]"))...)
+
+		setDPUReadySummary(dpu)
+
+		expectCondition(g, dpu, provisioningv1.DPUCondProvisioned, metav1.ConditionTrue, "Success")
+		ready := expectCondition(g, dpu, provisioningv1.DPUCondReady, metav1.ConditionFalse, "Pending")
+		g.Expect(ready.Message).To(Equal("The following conditions are not ready:\n* OOBNetworkReady"))
+	})
+
+	t.Run("sets Ready True in the Ready phase when the oob_net0 of an IPv6 DPU is ready", func(t *testing.T) {
+		g := NewWithT(t)
+		dpu := newConditionsTestDPU(provisioningv1.DPUReady, append(healthy(),
+			testCondition(provisioningv1.DPUCondOOBNetworkReady, metav1.ConditionTrue, "FamiliesReady", "oob_net0 has IPv6 fd00:10:110::211; node families are [IPv6]"))...)
+
+		setDPUReadySummary(dpu)
+
+		expectCondition(g, dpu, provisioningv1.DPUCondReady, metav1.ConditionTrue, "Success")
 	})
 
 	t.Run("keeps Ready True on a DPU the previous release left Ready and healthy", func(t *testing.T) {

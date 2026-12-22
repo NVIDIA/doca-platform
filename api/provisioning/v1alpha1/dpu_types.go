@@ -17,6 +17,10 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"fmt"
+	"net/netip"
+	"slices"
+
 	"github.com/nvidia/doca-platform/pkg/conditions"
 
 	corev1 "k8s.io/api/core/v1"
@@ -152,6 +156,7 @@ const (
 	DPUCondOSInstalled            DPUConditionType = "OSInstalled"
 	DPUCondRebooted               DPUConditionType = "Rebooted"
 	DPUCondHostNetworkReady       DPUConditionType = "HostNetworkReady"
+	DPUCondOOBNetworkReady        DPUConditionType = "OOBNetworkReady"
 	DPUCondDPUClusterReady        DPUConditionType = "DPUClusterReady"
 	DPUCondDPUConfig              DPUConditionType = "DPUConfig"
 	DPUCondServiceReadiness       DPUConditionType = "ServiceReadiness"
@@ -182,15 +187,20 @@ var (
 		conditions.ConditionType(DPUCondEWNICsReady),
 	}
 
-	// DPUSummaryConditions are the conditions Ready is the summary of.
-	DPUSummaryConditions = append([]conditions.ConditionType{
+	// DPUSummaryConditions lists the conditions that contribute to Ready.
+	// Provisioned and the health conditions are seeded for every DPU.
+	// OOBNetworkReady counts only when present. It is not seeded because
+	// older IPv4 agents do not report agentStatus.oobNetwork.
+	DPUSummaryConditions = append(append([]conditions.ConditionType{
 		conditions.ConditionType(DPUCondProvisioned),
-	}, DPUHealthConditions...)
+	}, DPUHealthConditions...), conditions.ConditionType(DPUCondOOBNetworkReady))
 
-	// DPUConditions are seeded on every DPU.
+	// DPUConditions are seeded on every DPU: Ready, Provisioned and the health
+	// conditions.
 	DPUConditions = append([]conditions.ConditionType{
 		conditions.ConditionType(DPUCondReady),
-	}, DPUSummaryConditions...)
+		conditions.ConditionType(DPUCondProvisioned),
+	}, DPUHealthConditions...)
 
 	// DPUOwnedConditions are all conditions the DPU controller is
 	// authoritative for. The step conditions are owned but not seeded: each
@@ -230,6 +240,7 @@ var (
 		conditions.ConditionType(DPUCondArmForceRestarted),
 		conditions.ConditionType(DPUCondBMCForceRestarted),
 		conditions.ConditionType(DPUCondReconfiguring),
+		conditions.ConditionType(DPUCondOOBNetworkReady),
 	)
 )
 
@@ -497,6 +508,7 @@ type DPUReconfigStatus struct {
 
 // DPUStatus defines the observed state of DPU
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.identityMode) || (has(self.identityMode) && self.identityMode == oldSelf.identityMode)",message="identityMode is immutable once set: can only transition from unset to a value"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.ipFamilyPolicy) || (has(self.ipFamilyPolicy) && self.ipFamilyPolicy == oldSelf.ipFamilyPolicy)",message="ipFamilyPolicy is immutable once set: can only transition from unset to a value"
 type DPUStatus struct {
 	// The current state of DPU.
 	// +kubebuilder:default=Initializing
@@ -561,6 +573,13 @@ type DPUStatus struct {
 	// The DPU node's IP addresses
 	// +optional
 	Addresses []corev1.NodeAddress `json:"addresses,omitempty"`
+
+	// IPFamilyPolicy is the IP family this DPU runs with: IPv4, IPv6 or
+	// DualStack. The provisioning controller sets it from the status.ipFamilies
+	// of the DPU's cluster, not from DPFOperatorConfig, once the DPU has a
+	// cluster. It never changes. Empty means IPv4.
+	// +optional
+	IPFamilyPolicy IPFamilyPolicy `json:"ipFamilyPolicy,omitempty"`
 
 	// the name of the interface which will be used to install the bfb image,
 	// and communicate with DPU, can be one of hostAgent,redfish
@@ -863,7 +882,168 @@ type AgentStatus struct {
 	// Unset means runtime configuration is not required.
 	// +optional
 	EWNICRuntimeConfig *EWNICRuntimeConfigStatus `json:"ewnicRuntimeConfig,omitempty"`
+
+	// OOBNetwork reports the addresses and default routes on oob_net0 and
+	// the DPU's DNS servers. The controller uses it to set OOBNetworkReady.
+	//
+	//   - Omitted: no report received. IPv4 allows this for compatibility
+	//     with older agents. IPv6 and DualStack require a report.
+	//   - {}: the agent has started but its first check is still pending.
+	//   - {"addresses": []}: the check found no usable addresses.
+	//
+	// On agent restart, the last completed report remains in place until
+	// the agent reports new results.
+	// +optional
+	OOBNetwork *OOBNetworkStatus `json:"oobNetwork,omitempty"`
 }
+
+// IPFamilyPolicy is the IP family of a DPU: IPv4, IPv6 or DualStack.
+// +kubebuilder:validation:Enum=IPv4;IPv6;DualStack
+type IPFamilyPolicy string
+
+const (
+	// IPFamilyPolicyIPv4 is IPv4 only.
+	IPFamilyPolicyIPv4 IPFamilyPolicy = "IPv4"
+	// IPFamilyPolicyIPv6 is IPv6 only.
+	IPFamilyPolicyIPv6 IPFamilyPolicy = "IPv6"
+	// IPFamilyPolicyDualStack is IPv6 and IPv4, with IPv6 preferred.
+	IPFamilyPolicyDualStack IPFamilyPolicy = "DualStack"
+)
+
+// IPFamilyPolicyFor returns the policy of a DPU cluster from its families,
+// preferred first: IPv4 for [IPv4], IPv6 for [IPv6] and DualStack for
+// [IPv6, IPv4]. It reports false for an empty or any other list.
+func IPFamilyPolicyFor(families []corev1.IPFamily) (IPFamilyPolicy, bool) {
+	v4, v6 := corev1.IPv4Protocol, corev1.IPv6Protocol
+	switch {
+	case slices.Equal(families, []corev1.IPFamily{v4}):
+		return IPFamilyPolicyIPv4, true
+	case slices.Equal(families, []corev1.IPFamily{v6}):
+		return IPFamilyPolicyIPv6, true
+	case slices.Equal(families, []corev1.IPFamily{v6, v4}):
+		return IPFamilyPolicyDualStack, true
+	}
+	return "", false
+}
+
+// Families returns the IP families of the policy, preferred first: [IPv4],
+// [IPv6] or [IPv6, IPv4]. An empty policy is IPv4.
+func (p IPFamilyPolicy) Families() []corev1.IPFamily {
+	switch p {
+	case IPFamilyPolicyIPv6:
+		return []corev1.IPFamily{corev1.IPv6Protocol}
+	case IPFamilyPolicyDualStack:
+		return []corev1.IPFamily{corev1.IPv6Protocol, corev1.IPv4Protocol}
+	}
+	return []corev1.IPFamily{corev1.IPv4Protocol}
+}
+
+// UsesIPv6 reports whether the policy brings up IPv6 on oob_net0: IPv6 and
+// DualStack do, IPv4 and an empty policy don't.
+func (p IPFamilyPolicy) UsesIPv6() bool {
+	return p == IPFamilyPolicyIPv6 || p == IPFamilyPolicyDualStack
+}
+
+// OOBNetworkStatus is the state of oob_net0 that the DPU agent reports.
+type OOBNetworkStatus struct {
+	// Addresses are the global addresses on oob_net0. Temporary (privacy)
+	// addresses, and addresses still in duplicate address detection, are left
+	// out. An omitted list means the check is pending. An empty list means
+	// the agent completed the check and found no usable addresses.
+	// +kubebuilder:validation:MinItems=0
+	// +kubebuilder:validation:MaxItems=16
+	// +optional
+	Addresses *[]OOBAddress `json:"addresses,omitempty"`
+
+	// DNSServers are the DNS servers the DPU uses, in canonical text form.
+	// +kubebuilder:validation:MaxItems=16
+	// +kubebuilder:validation:items:MinLength=1
+	// +kubebuilder:validation:items:MaxLength=64
+	// +listType=atomic
+	// +optional
+	DNSServers []string `json:"dnsServers,omitempty"`
+}
+
+// Readiness returns AgentNotReporting until the agent completes a check.
+// An explicit empty address list is a completed check and yields FamilyMissing.
+// Each required family needs a global address and a default route. A DNS
+// server in any one of those families is sufficient.
+func (s *OOBNetworkStatus) Readiness(families []corev1.IPFamily) (OOBNetworkReason, string) {
+	if s == nil || s.Addresses == nil {
+		return OOBNetworkAgentNotReporting, "the DPU agent hasn't reported oob_net0 yet"
+	}
+	for _, family := range families {
+		hasAddress, hasRoute := false, false
+		for _, address := range *s.Addresses {
+			if address.Family == family {
+				hasAddress = true
+				hasRoute = hasRoute || (address.DefaultRoute != nil && *address.DefaultRoute)
+			}
+		}
+		switch {
+		case !hasAddress:
+			return OOBNetworkFamilyMissing, fmt.Sprintf("oob_net0 has no usable %s address", family)
+		case !hasRoute:
+			return OOBNetworkNoDefaultRoute, fmt.Sprintf("oob_net0 has no %s default route", family)
+		}
+	}
+	for _, server := range s.DNSServers {
+		if address, err := netip.ParseAddr(server); err == nil && slices.Contains(families, ipFamilyOf(address)) {
+			return OOBNetworkFamiliesReady, ""
+		}
+	}
+	if len(families) == 1 {
+		return OOBNetworkNoDNSServer, fmt.Sprintf("the DPU has no %s DNS server", families[0])
+	}
+	return OOBNetworkNoDNSServer, "the DPU has no DNS server"
+}
+
+// ipFamilyOf returns the IP family of an address.
+func ipFamilyOf(address netip.Addr) corev1.IPFamily {
+	if address.Unmap().Is4() {
+		return corev1.IPv4Protocol
+	}
+	return corev1.IPv6Protocol
+}
+
+// OOBAddress is a global address on oob_net0.
+type OOBAddress struct {
+	// Address is the address in canonical text form.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=39
+	// +required
+	Address string `json:"address,omitempty"`
+
+	// Family is the IP family of the address.
+	// +kubebuilder:validation:Enum=IPv4;IPv6
+	// +required
+	Family corev1.IPFamily `json:"family,omitempty"`
+
+	// DefaultRoute tells whether oob_net0 has a default route in this family.
+	// +required
+	DefaultRoute *bool `json:"defaultRoute,omitempty"`
+}
+
+// OOBNetworkReason is a reason of the DPU's OOBNetworkReady condition that
+// comes from agentStatus.oobNetwork.
+type OOBNetworkReason string
+
+const (
+	// OOBNetworkAgentNotReporting means the agent has not yet reported
+	// the result of an OOB network check.
+	OOBNetworkAgentNotReporting OOBNetworkReason = "AgentNotReporting"
+	// OOBNetworkFamiliesReady means that every family of the policy has a
+	// global address on oob_net0 and a default route, and that DNS is set.
+	OOBNetworkFamiliesReady OOBNetworkReason = "FamiliesReady"
+	// OOBNetworkFamilyMissing means that a family of the policy has no global
+	// address on oob_net0.
+	OOBNetworkFamilyMissing OOBNetworkReason = "FamilyMissing"
+	// OOBNetworkNoDefaultRoute means that a family has an address on oob_net0
+	// but no default route.
+	OOBNetworkNoDefaultRoute OOBNetworkReason = "NoDefaultRoute"
+	// OOBNetworkNoDNSServer means that the DPU has no DNS server.
+	OOBNetworkNoDNSServer OOBNetworkReason = "NoDNSServer"
+)
 
 // EWNICRuntimeConfigStatus reports the result of E/W NIC runtime configuration.
 // configuredDevices + len(failedDevices) < discoveredDevices means the first

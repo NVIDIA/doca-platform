@@ -199,6 +199,46 @@ func TestBFCfgParamsExcludesUbuntuPassword(t *testing.T) {
 	}
 }
 
+// TestDHCPv6LinkLayerDUIDBeforeBoot checks that the generated installer hook makes networkd use
+// DUID-LL for DHCPv6 on IPv6 and DualStack DPUs, and writes nothing for IPv4 DPUs.
+func TestDHCPv6LinkLayerDUIDBeforeBoot(t *testing.T) {
+	const duidPath = "/etc/systemd/networkd.conf.d/50-dpf-dhcpv6-duid.conf"
+	tests := []struct {
+		name   string
+		policy string
+		want   string
+	}{
+		{name: "IPv4", policy: ""},
+		{name: "IPv6", policy: string(provisioningv1.IPFamilyPolicyIPv6), want: "[DHCPv6]\nDUIDType=link-layer\n"},
+		{name: "DualStack", policy: string(provisioningv1.IPFamilyPolicyDualStack), want: "[DHCPv6]\nDUIDType=link-layer\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			root := t.TempDir()
+			for _, path := range []string{cloudinit.DPFCfgPath, cloudinit.UserDataPath} {
+				g.Expect(os.MkdirAll(filepath.Dir(filepath.Join(root, path)), 0755)).To(Succeed())
+			}
+			// IPFamilyPolicy is set only for Zero Trust DPUs, which use oob_net0 and Redfish.
+			cfg, err := generateDefault(&provisioningv1.DPUFlavor{}, cloudinit.Params{OOBNetwork: true, RedfishInterface: true, IPFamilyPolicy: tt.policy})
+			g.Expect(err).NotTo(HaveOccurred())
+			script := "IFS=''\n" + strings.ReplaceAll(string(cfg), "/mnt/", "${TEST_TARGET}/")
+			cmd := exec.Command("bash", "-ec", script+"\nbfb_modify_os\nbfb_modify_os\n")
+			cmd.Env = append(cmd.Environ(), "TEST_TARGET="+root, "CREATE_OVS_BRIDGES=")
+			out, err := cmd.CombinedOutput()
+			g.Expect(err).NotTo(HaveOccurred(), "%s", out)
+			data, err := os.ReadFile(filepath.Join(root, duidPath))
+			if tt.want == "" {
+				g.Expect(os.IsNotExist(err)).To(BeTrue(), "an IPv4 DPU gets no DUID setting: %v", err)
+				g.Expect(string(cfg)).NotTo(ContainSubstring("DUIDType"))
+				return
+			}
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(string(data)).To(Equal(tt.want))
+		})
+	}
+}
+
 // CloudConfig represents the structure of the cloud-init configuration YAML.
 type CloudConfig struct {
 	Debug      DebugConfig  `json:"debug"`       // Debug settings

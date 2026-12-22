@@ -23,13 +23,16 @@ import (
 
 	"github.com/nvidia/doca-platform/cmd/dpuagent/opts"
 	"github.com/nvidia/doca-platform/internal/provisioning/dpuagent/operations"
+	netplancfg "github.com/nvidia/doca-platform/internal/provisioning/utils/netplan"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"gopkg.in/yaml.v3"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	fakediscovery "k8s.io/client-go/discovery/fake"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
+	"k8s.io/utils/ptr"
 )
 
 var _ = Describe("Netplan", func() {
@@ -107,6 +110,50 @@ var _ = Describe("Netplan", func() {
 			Expect(applied).To(BeTrue())
 
 		})
+
+		DescribeTable("[ZeroTrustMode] configures oob_net0 for the IP family",
+			func(policy string, want netplancfg.Ethernet) {
+				operation := &ConfigureNetwork{
+					netplanRoot:        tempDir,
+					systemdNetworkRoot: filepath.Join(tempDir, "systemd-network"),
+					sysctlRoot:         filepath.Join(tempDir, "sysctl.d"),
+					applyNetplanFunc:   func() error { return nil },
+				}
+				Expect(operation.Execute(ctx, &operations.Context{
+					Options: opts.Options{
+						ZeroTrustMode:   true,
+						ControlPlaneMTU: 1500,
+						IPFamilyPolicy:  policy,
+					},
+				})).To(Succeed())
+
+				content, err := os.ReadFile(filepath.Join(tempDir, "98-oob-tmfifo.yaml"))
+				Expect(err).NotTo(HaveOccurred())
+				var config netplancfg.Config
+				Expect(yaml.Unmarshal(content, &config)).To(Succeed())
+				Expect(config.Network.Ethernets).To(HaveKeyWithValue("oob_net0", want))
+			},
+			Entry("IPv4 (no flag): DHCPv4 only, as before", "", netplancfg.Ethernet{
+				DHCP4:    ptr.To(true),
+				DHCP6:    ptr.To(false),
+				AcceptRA: ptr.To(false),
+				MTU:      ptr.To(int32(1500)),
+			}),
+			Entry("IPv6: DHCPv6 address, default route from the RA, no privacy address", "IPv6", netplancfg.Ethernet{
+				DHCP4:       ptr.To(false),
+				DHCP6:       ptr.To(true),
+				AcceptRA:    ptr.To(true),
+				IPv6Privacy: ptr.To(false),
+				MTU:         ptr.To(int32(1500)),
+			}),
+			Entry("DualStack: both families", "DualStack", netplancfg.Ethernet{
+				DHCP4:       ptr.To(true),
+				DHCP6:       ptr.To(true),
+				AcceptRA:    ptr.To(true),
+				IPv6Privacy: ptr.To(false),
+				MTU:         ptr.To(int32(1500)),
+			}),
+		)
 
 		It("[TrustedHost] should create files and apply netplan", func() {
 			mockFile := filepath.Join(tempDir, "60-mlnx.yaml")

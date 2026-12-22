@@ -269,9 +269,11 @@ network:
 		installFile := getWriteFile(parsed, "/opt/dpf/install-dpu-agent.sh")
 		Expect(installFile.Permissions).To(Equal("0700"))
 		Expect(installFile.Content).NotTo(ContainSubstring("networkctl reconfigure oob_net0"))
+		Expect(installFile.Content).NotTo(ContainSubstring("systemctl restart systemd-networkd"))
 		for _, f := range parsed.WriteFiles {
 			Expect(f.Path).NotTo(Equal("/etc/systemd/network/02-oob.network"))
 			Expect(f.Path).NotTo(Equal("/etc/sysctl.d/99-z-dpf-oob-arp.conf"))
+			Expect(f.Path).NotTo(Equal("/etc/systemd/networkd.conf.d/50-dpf-dhcpv6-duid.conf"))
 		}
 
 		Expect(parsed.PreserveHostname).NotTo(BeNil())
@@ -325,6 +327,60 @@ network:
 		kubeconfigFile := getWriteFile(parsed, "/var/lib/dpf/dpuagent/bootstrap-kubeconfig")
 		Expect(kubeconfigFile.Content).To(Equal(sampleKubeconfig))
 	})
+
+	DescribeTable("redfish mode with an IPv6 family: oob_net0 per family and the agent flag",
+		func(policy, expectedOOBNet0 string) {
+			_, parsed := generateAndParse(Params{
+				DPUHostName:            "test-dpu",
+				KubeadmSecretName:      "test-secret",
+				KubeadmSecretNamespace: "default",
+				BootstrapKubeconfig:    sampleKubeconfig,
+				RedfishInterface:       true,
+				OOBNetwork:             true,
+				IPFamilyPolicy:         policy,
+				ControlPlaneMTU:        1500,
+				DPUName:                "dpu-1",
+				DPUNamespace:           "ns-1",
+				DPUAgentRepoURL:        "http://bfb-registry:8080/deb",
+				BFBRegistryURL:         "http://bfb-registry:8080",
+			})
+
+			netplanFile := getWriteFile(parsed, "/etc/netplan/50-dpf-bootstrap.yaml")
+			Expect(netplanFile.Content).To(Equal(skipFirstEmptyLine(`
+network:
+  renderer: networkd
+  version: 2
+  ethernets:
+    oob_net0:
+`) + expectedOOBNet0))
+
+			agentConf := getWriteFile(parsed, "/opt/dpf/dpuagent.conf")
+			Expect(agentConf.Content).To(ContainSubstring(
+				"--control-plane-mtu=1500\n--ip-family-policy=" + policy + "\n--zero-trust-mode=true\n"))
+
+			// DHCPv6 sends a DUID-LL, so that a reservation by MAC matches. A BF4 gets the file only
+			// from cloud-init, so networkd restarts to read it before netplan applies oob_net0.
+			duid := getWriteFile(parsed, "/etc/systemd/networkd.conf.d/50-dpf-dhcpv6-duid.conf")
+			Expect(duid.Permissions).To(Equal("0644"))
+			Expect(duid.Content).To(Equal("[DHCPv6]\nDUIDType=link-layer\n"))
+			installFile := getWriteFile(parsed, "/opt/dpf/install-dpu-agent.sh")
+			Expect(installFile.Content).To(ContainSubstring("systemctl restart systemd-networkd\n\nnetplan apply\n"))
+		},
+		Entry("IPv6: DHCPv6 address, default route from the RA, no IPv4", "IPv6", skipFirstEmptyLine(`
+      dhcp4: false
+      dhcp6: true
+      accept-ra: true
+      ipv6-privacy: false
+      mtu: 1500
+`)),
+		Entry("DualStack: both families", "DualStack", skipFirstEmptyLine(`
+      dhcp4: true
+      dhcp6: true
+      accept-ra: true
+      ipv6-privacy: false
+      mtu: 1500
+`)),
+	)
 
 	It("trusted host mode without bootstrap kubeconfig: tmfifo network, no kubeconfig file", func() {
 		_, parsed := generateAndParse(Params{
@@ -813,6 +869,43 @@ var _ = DescribeTable("ResolveParams NIC device count",
 	Entry("BlueField4CMX with an unset spec.nicDeviceCount uses the generic default", provisioningv1.DPUTypeBlueField4CMX, true, nil, constants.DefaultNICDeviceCount),
 	Entry("BlueField4CMX keeps an explicit spec.nicDeviceCount", provisioningv1.DPUTypeBlueField4CMX, true, ptr.To(1), 1),
 )
+
+var _ = Describe("ResolveParams IP family policy", func() {
+	DescribeTable("passes on only an IPv6 or DualStack policy of a Zero Trust DPU",
+		func(installInterface provisioningv1.DPUInstallInterfaceType, policy provisioningv1.IPFamilyPolicy, want string) {
+			scheme := runtime.NewScheme()
+			Expect(corev1.AddToScheme(scheme)).To(Succeed())
+			Expect(operatorv1.AddToScheme(scheme)).To(Succeed())
+			Expect(provisioningv1.AddToScheme(scheme)).To(Succeed())
+
+			operatorConfig := &operatorv1.DPFOperatorConfig{
+				ObjectMeta: metav1.ObjectMeta{Name: "config", Namespace: "dpf-operator-system"},
+				Spec: operatorv1.DPFOperatorConfigSpec{
+					Networking: &operatorv1.Networking{ControlPlaneMTU: ptr.To(1500)},
+				},
+			}
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(operatorConfig).Build()
+			ctrlCtx := &util.ControllerContext{
+				Client: c,
+				Options: util.DPUOptions{
+					DPUInstallInterface:     string(installInterface),
+					BFBRegistryLoadBalancer: "bfb-registry.example.com",
+				},
+			}
+			dpu := &provisioningv1.DPU{ObjectMeta: metav1.ObjectMeta{Name: "dpu-1", Namespace: "default"}}
+			dpu.Status.IPFamilyPolicy = policy
+
+			params, _, err := ResolveParams(context.Background(), ctrlCtx, dpu, &provisioningv1.DPUFlavor{})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(params.IPFamilyPolicy).To(Equal(want))
+		},
+		Entry("Zero Trust, IPv6", provisioningv1.InstallViaRedFish, provisioningv1.IPFamilyPolicyIPv6, "IPv6"),
+		Entry("Zero Trust, DualStack", provisioningv1.InstallViaRedFish, provisioningv1.IPFamilyPolicyDualStack, "DualStack"),
+		Entry("Zero Trust, IPv4: nothing, so the IPv4 render doesn't change", provisioningv1.InstallViaRedFish, provisioningv1.IPFamilyPolicyIPv4, ""),
+		Entry("Zero Trust, not stamped yet", provisioningv1.InstallViaRedFish, provisioningv1.IPFamilyPolicy(""), ""),
+		Entry("Host-Trusted has no oob_net0 family", provisioningv1.InstallViaHostAgent, provisioningv1.IPFamilyPolicyIPv6, ""),
+	)
+})
 
 var _ = Describe("ExtractUbuntuPassword", func() {
 	It("should return empty string when no parameters exist", func() {

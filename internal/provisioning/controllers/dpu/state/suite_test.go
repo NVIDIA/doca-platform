@@ -228,6 +228,15 @@ func staticDPUClusterObj(name string) *provisioningv1.DPUCluster {
 	return dpuCluster
 }
 
+// setDPUClusterFamilies sets status.ipFamilies of a created DPUCluster, as the DPUCluster
+// controller does, so that Initializing can stamp the DPU's IP family and advance.
+func setDPUClusterFamilies(dpuCluster *provisioningv1.DPUCluster, families ...corev1.IPFamily) {
+	GinkgoHelper()
+	patch := client.MergeFrom(dpuCluster.DeepCopy())
+	dpuCluster.Status.IPFamilies = families
+	Expect(k8sClient.Status().Patch(ctx, dpuCluster, patch)).To(Succeed())
+}
+
 func bfbObj(name string) *provisioningv1.BFB {
 	bfb := &provisioningv1.BFB{
 		ObjectMeta: metav1.ObjectMeta{

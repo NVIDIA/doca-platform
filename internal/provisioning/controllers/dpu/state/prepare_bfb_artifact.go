@@ -25,6 +25,7 @@ import (
 	"strconv"
 
 	operatorv1 "github.com/nvidia/doca-platform/api/operator/v1alpha1"
+	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	"github.com/nvidia/doca-platform/internal/provisioning/constants"
 	"github.com/nvidia/doca-platform/internal/provisioning/controllers/dpu/cloudinit"
 	dutil "github.com/nvidia/doca-platform/internal/provisioning/controllers/dpu/util"
@@ -84,7 +85,8 @@ func (g *DefaultDPUArtifactGenerator) resolveParamsWithBootstrapKubeconfig(ctx c
 		return params, dpfOperatorConfig, nil
 	}
 
-	apiServerAddress, proxyURL, err := cutil.ResolveAPIServerAddress(dpfOperatorConfig.Spec.Overrides, params.RedfishInterface)
+	apiServerAddress, proxyURL, err := cutil.ResolveAPIServerAddress(dpfOperatorConfig.Spec.Overrides, params.RedfishInterface,
+		req.DPU.Status.IPFamilyPolicy)
 	if err != nil {
 		return cloudinit.Params{}, operatorv1.DPFOperatorConfig{}, fmt.Errorf("resolving API server address: %w", err)
 	}
@@ -128,7 +130,7 @@ func (g *DefaultDPUArtifactGenerator) applySpiffeParams(ctx context.Context, req
 	if err != nil {
 		return fmt.Errorf("parsing SPIRE server port %q: %w", portStr, err)
 	}
-	kubeconfigData, err := g.generateSpiffeKubeconfig(cfg, params.RedfishInterface)
+	kubeconfigData, err := g.generateSpiffeKubeconfig(cfg, params.RedfishInterface, req.DPU.Status.IPFamilyPolicy)
 	if err != nil {
 		return err
 	}
@@ -175,8 +177,9 @@ func (g *DefaultDPUArtifactGenerator) readTrustBundle(ctx context.Context, req d
 	return bundle, nil
 }
 
-func (g *DefaultDPUArtifactGenerator) generateSpiffeKubeconfig(cfg *operatorv1.DPFOperatorConfig, redfishInterface bool) ([]byte, error) {
-	apiServerAddress, proxyURL, err := cutil.ResolveAPIServerAddress(cfg.Spec.Overrides, redfishInterface)
+func (g *DefaultDPUArtifactGenerator) generateSpiffeKubeconfig(cfg *operatorv1.DPFOperatorConfig, redfishInterface bool,
+	policy provisioningv1.IPFamilyPolicy) ([]byte, error) {
+	apiServerAddress, proxyURL, err := cutil.ResolveAPIServerAddress(cfg.Spec.Overrides, redfishInterface, policy)
 	if err != nil {
 		return nil, fmt.Errorf("resolving API server address for SPIFFE kubeconfig: %w", err)
 	}

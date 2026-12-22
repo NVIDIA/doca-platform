@@ -75,3 +75,66 @@ var _ = Describe("Options.Validate SPIFFE mode", func() {
 		Expect(o.ZeroTrustMode).To(BeTrue())
 	})
 })
+
+var _ = Describe("Options IP family policy", func() {
+	// validZeroTrust returns Options that pass Validate in zero-trust mode.
+	validZeroTrust := func() Options {
+		return Options{
+			ZeroTrustMode:       true,
+			BootstrapKubeconfig: "/var/lib/dpf/dpuagent/bootstrap-kubeconfig",
+			CertDir:             "/var/lib/dpf/dpuagent/certs",
+			DPUName:             "dpu",
+			DPUUID:              "uid",
+			KubeadmSecretName:   "secret",
+			NICDeviceCount:      DefaultNICDeviceCount,
+		}
+	}
+
+	DescribeTable("validates --ip-family-policy",
+		func(zeroTrust bool, policy, wantErr string) {
+			o := validZeroTrust()
+			o.ZeroTrustMode = zeroTrust
+			o.IPFamilyPolicy = policy
+			if wantErr == "" {
+				Expect(o.Validate()).To(Succeed())
+				return
+			}
+			Expect(o.Validate()).To(MatchError(ContainSubstring(wantErr)))
+		},
+		Entry("unset, as cloud-init leaves it for IPv4", true, "", ""),
+		Entry("IPv4", true, "IPv4", ""),
+		Entry("IPv6 in zero-trust mode", true, "IPv6", ""),
+		Entry("DualStack in zero-trust mode", true, "DualStack", ""),
+		Entry("IPv6 outside zero-trust mode", false, "IPv6", "requires zero-trust mode"),
+		Entry("an unknown value", true, "IPv5", "must be IPv4, IPv6 or DualStack"),
+		Entry("a lowercase value", true, "ipv6", "must be IPv4, IPv6 or DualStack"),
+	)
+
+	DescribeTable("lets only IPv4 skip kubelet configuration",
+		func(policy, wantErr string) {
+			o := validZeroTrust()
+			o.IPFamilyPolicy = policy
+			o.SkipConfigureKubelet = true
+			if wantErr == "" {
+				Expect(o.Validate()).To(Succeed())
+				return
+			}
+			Expect(o.Validate()).To(MatchError(ContainSubstring(wantErr)))
+		},
+		Entry("IPv4", "IPv4", ""),
+		Entry("IPv6", "IPv6", "requires the agent to configure kubelet"),
+		Entry("DualStack", "DualStack", "requires the agent to configure kubelet"),
+	)
+
+	DescribeTable("reports the policy, IPv4 when unset, and whether oob_net0 has IPv6",
+		func(policy, wantPolicy string, wantIPv6 bool) {
+			o := Options{IPFamilyPolicy: policy}
+			Expect(string(o.GetIPFamilyPolicy())).To(Equal(wantPolicy))
+			Expect(o.UsesIPv6()).To(Equal(wantIPv6))
+		},
+		Entry("unset", "", "IPv4", false),
+		Entry("IPv4", "IPv4", "IPv4", false),
+		Entry("IPv6", "IPv6", "IPv6", true),
+		Entry("DualStack", "DualStack", "DualStack", true),
+	)
+})

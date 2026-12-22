@@ -95,6 +95,15 @@ func Ready(ctx context.Context, dpu *provisioningv1.DPU, ctrlCtx *dutil.Controll
 	}
 	conditions.AddTrue(health, nodeReady)
 
+	// Evaluate OOBNetworkReady using the Node's current addresses. A False or Unknown
+	// OOBNetworkReady makes the Ready summary False but does not itself change the DPU
+	// phase. Network issues may require manual intervention, so they must not block
+	// cluster metadata updates.
+	SetOOBNetworkReady(state, dpu.Generation)
+	if _, cond := cutil.GetDPUCondition(state, provisioningv1.DPUCondOOBNetworkReady.String()); cond != nil && cond.Status == metav1.ConditionFalse {
+		logger.Info("oob_net0 is not ready", "dpu", dpu.Name, "namespace", dpu.Namespace, "reason", cond.Reason)
+	}
+
 	if !ewNICsConfigured {
 		return *state, nil
 	}

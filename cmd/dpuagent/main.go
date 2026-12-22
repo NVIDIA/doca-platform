@@ -82,6 +82,7 @@ func main() {
 	pflag.BoolVar(&options.ZeroTrustMode, "zero-trust-mode", false, "Enable zero trust mode")
 	pflag.BoolVar(&options.SpiffeMode, "spiffe-mode", false, "Enable SPIFFE JWT-SVID authentication via tokenFile kubeconfig")
 	pflag.Int32Var(&options.ControlPlaneMTU, "control-plane-mtu", 1500, "Control plane MTU")
+	pflag.StringVar(&options.IPFamilyPolicy, "ip-family-policy", "", "IP family of oob_net0: IPv4, IPv6 or DualStack; empty means IPv4")
 	pflag.StringVar(&options.Kubeconfig, "kubeconfig", opts.DefaultKubeconfig, "Path to the kubeconfig file")
 	pflag.StringVar(&options.BootstrapKubeconfig, "bootstrap-kubeconfig", "", "Path to the bootstrap kubeconfig file (contains bootstrap token for TLS bootstrapping)")
 	pflag.StringVar(&options.TokenFilePath, "token-file-path", constants.SpiffeTokenPath, "Path to the SPIFFE JWT token file (SPIFFE mode only)")

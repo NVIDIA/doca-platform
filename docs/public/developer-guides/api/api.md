@@ -2032,6 +2032,7 @@ _Appears in:_
 | `spiffe` _[SpiffeStatus](#spiffestatus)_ | Spiffe contains the SPIFFE heartbeat status reported by the DPU Agent<br />when running in SPIFFE identity mode. |  | Optional: \{\} <br /> |
 | `hostOSInit` _[HostOSInitStatus](#hostosinitstatus)_ | hostOSInit reports terminal host OS init release status from the DPU<br />agent. Unset while the agent is polling or has not<br />reached ReleaseHostOSInit. |  | Optional: \{\} <br /> |
 | `ewnicRuntimeConfig` _[EWNICRuntimeConfigStatus](#ewnicruntimeconfigstatus)_ | ewnicRuntimeConfig reports E/W NIC runtime configuration on this boot.<br />The DPU agent sets it when NIC provisioning starts; when set, the<br />controller waits for runtime configuration before leaving DPU Config.<br />Unset means runtime configuration is not required. |  | Optional: \{\} <br /> |
+| `oobNetwork` _[OOBNetworkStatus](#oobnetworkstatus)_ | OOBNetwork reports the addresses and default routes on oob_net0 and<br />the DPU's DNS servers. The controller uses it to set OOBNetworkReady.<br />  - Omitted: no report received. IPv4 allows this for compatibility<br />    with older agents. IPv6 and DualStack require a report.<br />  - \{\}: the agent has started but its first check is still pending.<br />  - \{"addresses": []\}: the check found no usable addresses.<br />On agent restart, the last completed report remains in place until<br />the agent reports new results. |  | Optional: \{\} <br /> |
 
 
 #### BFB
@@ -3612,6 +3613,7 @@ _Appears in:_
 | `requiredReset` _boolean_ | whether require reset of DPU |  | Optional: \{\} <br /> |
 | `firmware` _[Firmware](#firmware)_ | the firmware information of DPU |  | Optional: \{\} <br /> |
 | `addresses` _[NodeAddress](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.34/#nodeaddress-v1-core) array_ | The DPU node's IP addresses |  | Optional: \{\} <br /> |
+| `ipFamilyPolicy` _[IPFamilyPolicy](#ipfamilypolicy)_ | IPFamilyPolicy is the IP family this DPU runs with: IPv4, IPv6 or<br />DualStack. The provisioning controller sets it from the status.ipFamilies<br />of the DPU's cluster, not from DPFOperatorConfig, once the DPU has a<br />cluster. It never changes. Empty means IPv4. |  | Enum: [IPv4 IPv6 DualStack] <br />Optional: \{\} <br /> |
 | `dpuInstallInterface` _string_ | the name of the interface which will be used to install the bfb image,<br />and communicate with DPU, can be one of hostAgent,redfish |  | Enum: [gNOI hostAgent redfish] <br />Optional: \{\} <br /> |
 | `postProvisioningNodeEffect` _boolean_ | Indicates that node effect was triggered by<br />post-provisioning label changes |  | Optional: \{\} <br /> |
 | `postProvisioningDPUConfig` _boolean_ | PostProvisioningDPUConfig must be set before entering Node Effect for an<br />in-place flavor reconfig, so Node Effect exits to DPU Config instead of<br />Initialize Interface. The DPU controller owns this field. If both this<br />and PostProvisioningNodeEffect would be set, only this one is set. |  | Optional: \{\} <br /> |
@@ -3938,6 +3940,25 @@ _Appears in:_
 | `lastPatchTime` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.34/#time-v1-meta)_ | LastPatchTime is when the last accepted HostPrivilegeConfig PATCH was<br />sent. The controller waits before reading the pending value back,<br />because the BMC samples the NIC only every 30 seconds. |  | Optional: \{\} <br /> |
 
 
+#### IPFamilyPolicy
+
+_Underlying type:_ _string_
+
+IPFamilyPolicy is the IP family of a DPU: IPv4, IPv6 or DualStack.
+
+_Validation:_
+- Enum: [IPv4 IPv6 DualStack]
+
+_Appears in:_
+- [DPUStatus](#dpustatus)
+
+| Field | Description |
+| --- | --- |
+| `IPv4` | IPFamilyPolicyIPv4 is IPv4 only.<br /> |
+| `IPv6` | IPFamilyPolicyIPv6 is IPv6 only.<br /> |
+| `DualStack` | IPFamilyPolicyDualStack is IPv6 and IPv4, with IPv6 preferred.<br /> |
+
+
 #### IPRange
 
 
@@ -4237,6 +4258,43 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `name` _string_ | Name of the arbitrary nvconfig parameter |  | MaxLength: 64 <br />Required: \{\} <br /> |
 | `value` _string_ | Value of the arbitrary nvconfig parameter |  | MaxLength: 128 <br />Required: \{\} <br /> |
+
+
+#### OOBAddress
+
+
+
+OOBAddress is a global address on oob_net0.
+
+
+
+_Appears in:_
+- [OOBNetworkStatus](#oobnetworkstatus)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `address` _string_ | Address is the address in canonical text form. |  | MaxLength: 39 <br />MinLength: 1 <br />Required: \{\} <br /> |
+| `family` _[IPFamily](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.34/#ipfamily-v1-core)_ | Family is the IP family of the address. |  | Enum: [IPv4 IPv6] <br />Required: \{\} <br /> |
+| `defaultRoute` _boolean_ | DefaultRoute tells whether oob_net0 has a default route in this family. |  | Required: \{\} <br /> |
+
+
+
+
+#### OOBNetworkStatus
+
+
+
+OOBNetworkStatus is the state of oob_net0 that the DPU agent reports.
+
+
+
+_Appears in:_
+- [AgentStatus](#agentstatus)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `addresses` _[OOBAddress](#oobaddress)_ | Addresses are the global addresses on oob_net0. Temporary (privacy)<br />addresses, and addresses still in duplicate address detection, are left<br />out. An omitted list means the check is pending. An empty list means<br />the agent completed the check and found no usable addresses. |  | MaxItems: 16 <br />MinItems: 0 <br />Optional: \{\} <br /> |
+| `dnsServers` _string array_ | DNSServers are the DNS servers the DPU uses, in canonical text form. |  | MaxItems: 16 <br />items:MaxLength: 64 <br />items:MinLength: 1 <br />Optional: \{\} <br /> |
 
 
 #### ObservedSecretKeyRef

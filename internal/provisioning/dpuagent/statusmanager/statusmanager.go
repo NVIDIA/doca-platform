@@ -276,6 +276,11 @@ func mergeAgentStatus(dst, s *provisioningv1.AgentStatus) {
 	if s.EWNICRuntimeConfig != nil {
 		dst.EWNICRuntimeConfig = s.EWNICRuntimeConfig.DeepCopy()
 	}
+	// Publish the startup placeholder only if there is no previous report.
+	// A completed check replaces the previous report even if it found no addresses.
+	if s.OOBNetwork != nil && (dst.OOBNetwork == nil || s.OOBNetwork.Addresses != nil) {
+		dst.OOBNetwork = s.OOBNetwork.DeepCopy()
+	}
 	for _, condition := range s.Conditions {
 		meta.SetStatusCondition(&dst.Conditions, condition)
 	}

@@ -194,7 +194,7 @@ var _ = Describe("DNS", func() {
 			resolvConf := filepath.Join(tempDir, resolvConfPath)
 			linkTarget, err := os.Readlink(resolvConf)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(linkTarget).To(Equal(resolvConfTarget))
+			Expect(linkTarget).To(Equal(ResolvConfTarget))
 
 			By("checking /etc/hosts contains 127.0.0.1 localhost")
 			hostsContent, err := os.ReadFile(filepath.Join(tempDir, hostsPath))

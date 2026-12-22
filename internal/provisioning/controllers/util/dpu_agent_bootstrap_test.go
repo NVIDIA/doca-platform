@@ -905,7 +905,7 @@ var _ = Describe("ZT Bootstrap", func() {
 		const testVIP = "10.0.0.1"
 
 		It("zero trust requires VIP and Port", func() {
-			_, _, err := ResolveAPIServerAddress(nil, true)
+			_, _, err := ResolveAPIServerAddress(nil, true, "")
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("KubernetesAPIServerVIP"))
 		})
@@ -917,7 +917,7 @@ var _ = Describe("ZT Bootstrap", func() {
 				KubernetesAPIServerVIP:  &vip,
 				KubernetesAPIServerPort: &port,
 			}
-			addr, proxyURL, err := ResolveAPIServerAddress(overrides, true)
+			addr, proxyURL, err := ResolveAPIServerAddress(overrides, true, "")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(addr).To(Equal("https://10.0.0.1:6443"))
 			Expect(proxyURL).To(BeEmpty())
@@ -930,7 +930,7 @@ var _ = Describe("ZT Bootstrap", func() {
 				KubernetesAPIServerVIP:  &vip,
 				KubernetesAPIServerPort: &port,
 			}
-			addr, proxyURL, err := ResolveAPIServerAddress(overrides, true)
+			addr, proxyURL, err := ResolveAPIServerAddress(overrides, true, "")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(addr).To(Equal("https://[fd00:10:110::10]:6443"))
 			Expect(proxyURL).To(BeEmpty())
@@ -943,9 +943,38 @@ var _ = Describe("ZT Bootstrap", func() {
 				KubernetesAPIServerVIP:  &vip,
 				KubernetesAPIServerPort: &port,
 			}
-			addr, _, err := ResolveAPIServerAddress(overrides, true)
+			addr, _, err := ResolveAPIServerAddress(overrides, true, "")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(addr).To(Equal("https://api.example.com:6443"))
+		})
+
+		DescribeTable("zero trust uses the VIP in the DPU's family",
+			func(policy provisioningv1.IPFamilyPolicy, want string) {
+				vip, vipv6, port := testVIP, "fd00:10:110::10", 6443
+				overrides := &operatorv1.Overrides{
+					KubernetesAPIServerVIP:   &vip,
+					KubernetesAPIServerVIPv6: &vipv6,
+					KubernetesAPIServerPort:  &port,
+				}
+				addr, proxyURL, err := ResolveAPIServerAddress(overrides, true, policy)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(addr).To(Equal(want))
+				Expect(proxyURL).To(BeEmpty())
+			},
+			Entry("unset, as for a DPU from before the field", provisioningv1.IPFamilyPolicy(""), "https://10.0.0.1:6443"),
+			Entry("IPv4", provisioningv1.IPFamilyPolicyIPv4, "https://10.0.0.1:6443"),
+			Entry("IPv6", provisioningv1.IPFamilyPolicyIPv6, "https://[fd00:10:110::10]:6443"),
+			Entry("DualStack, which prefers IPv6", provisioningv1.IPFamilyPolicyDualStack, "https://[fd00:10:110::10]:6443"),
+		)
+
+		It("zero trust requires kubernetesAPIServerVIPv6 for an IPv6 DPU", func() {
+			vip, port := testVIP, 6443
+			overrides := &operatorv1.Overrides{
+				KubernetesAPIServerVIP:  &vip,
+				KubernetesAPIServerPort: &port,
+			}
+			_, _, err := ResolveAPIServerAddress(overrides, true, provisioningv1.IPFamilyPolicyIPv6)
+			Expect(err).To(MatchError(ContainSubstring("KubernetesAPIServerVIPv6 and KubernetesAPIServerPort must be set")))
 		})
 
 		It("zero trust rejects a VIP that can't be a URL host", func() {
@@ -955,7 +984,7 @@ var _ = Describe("ZT Bootstrap", func() {
 				KubernetesAPIServerVIP:  &vip,
 				KubernetesAPIServerPort: &port,
 			}
-			_, _, err := ResolveAPIServerAddress(overrides, true)
+			_, _, err := ResolveAPIServerAddress(overrides, true, "")
 			Expect(err).To(HaveOccurred())
 		})
 
@@ -966,7 +995,7 @@ var _ = Describe("ZT Bootstrap", func() {
 				KubernetesAPIServerVIP:  &vip,
 				KubernetesAPIServerPort: &port,
 			}
-			addr, proxyURL, err := ResolveAPIServerAddress(overrides, false)
+			addr, proxyURL, err := ResolveAPIServerAddress(overrides, false, "")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(addr).To(Equal("https://10.0.0.1:6443"))
 			Expect(proxyURL).To(Equal("http://[fe80::1%25tmfifo_net0]:11030"))
@@ -978,7 +1007,7 @@ var _ = Describe("ZT Bootstrap", func() {
 			overrides := &operatorv1.Overrides{
 				KubernetesAPIServerVIP: &vip,
 			}
-			addr, proxyURL, err := ResolveAPIServerAddress(overrides, false)
+			addr, proxyURL, err := ResolveAPIServerAddress(overrides, false, "")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(addr).To(Equal("https://10.0.0.1:6443"))
 			Expect(proxyURL).To(Equal("http://[fe80::1%25tmfifo_net0]:11030"))
@@ -989,7 +1018,7 @@ var _ = Describe("ZT Bootstrap", func() {
 			overrides := &operatorv1.Overrides{
 				KubernetesAPIServerPort: &port,
 			}
-			addr, proxyURL, err := ResolveAPIServerAddress(overrides, false)
+			addr, proxyURL, err := ResolveAPIServerAddress(overrides, false, "")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(addr).To(Equal("https://kubernetes.default.svc:6443"))
 			Expect(proxyURL).To(Equal("http://[fe80::1%25tmfifo_net0]:11030"))
@@ -997,7 +1026,7 @@ var _ = Describe("ZT Bootstrap", func() {
 
 		It("trusted host with no overrides uses defaults", func() {
 			GinkgoT().Setenv("KUBERNETES_SERVICE_PORT", "443")
-			addr, proxyURL, err := ResolveAPIServerAddress(nil, false)
+			addr, proxyURL, err := ResolveAPIServerAddress(nil, false, "")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(addr).To(Equal("https://kubernetes.default.svc:443"))
 			Expect(proxyURL).To(Equal("http://[fe80::1%25tmfifo_net0]:11030"))
@@ -1005,7 +1034,7 @@ var _ = Describe("ZT Bootstrap", func() {
 
 		It("trusted host with no port anywhere falls back to 443", func() {
 			GinkgoT().Setenv("KUBERNETES_SERVICE_PORT", "")
-			addr, proxyURL, err := ResolveAPIServerAddress(nil, false)
+			addr, proxyURL, err := ResolveAPIServerAddress(nil, false, "")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(addr).To(Equal("https://kubernetes.default.svc:443"))
 			Expect(proxyURL).To(Equal("http://[fe80::1%25tmfifo_net0]:11030"))

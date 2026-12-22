@@ -45,6 +45,7 @@ import (
 	"github.com/nvidia/doca-platform/internal/provisioning/dpuagent/operations/laststartuptime"
 	"github.com/nvidia/doca-platform/internal/provisioning/dpuagent/operations/netplan"
 	"github.com/nvidia/doca-platform/internal/provisioning/dpuagent/operations/nicprovisioning"
+	"github.com/nvidia/doca-platform/internal/provisioning/dpuagent/operations/nodeip"
 	"github.com/nvidia/doca-platform/internal/provisioning/dpuagent/operations/nodelabels"
 	"github.com/nvidia/doca-platform/internal/provisioning/dpuagent/operations/nvconfig"
 	"github.com/nvidia/doca-platform/internal/provisioning/dpuagent/operations/ovsscript"
@@ -165,6 +166,8 @@ func NewDPUAgent(optCtx *operations.Context) *DPUAgent {
 			&ovsscript.RunOVSScript{},
 			&underlaymtu.SetNetplanUnderlayMTU{},
 			&checkbridge.CheckBridge{},
+			&nodeip.ReportIPv4OOBNetwork{},
+			&nodeip.SetNodeIP{},
 			&kubelet.ConfigureKubelet{},
 			&devicepluginregistry.CleanPluginRegistry{},
 			&kubelet.StartKubelet{},

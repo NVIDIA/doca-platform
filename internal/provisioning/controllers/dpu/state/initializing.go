@@ -167,6 +167,21 @@ func Initializing(ctx context.Context, dpu *provisioningv1.DPU, ctrlCtx *dutil.C
 		return *state, err
 	}
 
+	// Stamp the DPU's IP family once, from its DPU cluster, before advancing: cloud-init and the
+	// DPU agent configure oob_net0 from it, and it can't change afterwards. Until the DPUCluster
+	// controller has reported the cluster's families, the DPU waits here.
+	if state.IPFamilyPolicy == "" {
+		policy, ok := provisioningv1.IPFamilyPolicyFor(obj.Status.IPFamilies)
+		if !ok {
+			err := fmt.Errorf("DPUCluster %s/%s reports IP families %v; waiting for [IPv4], [IPv6] or [IPv6 IPv4]",
+				obj.Namespace, obj.Name, obj.Status.IPFamilies)
+			cutil.SetDPUCondition(state, cutil.NewCondition(provisioningv1.DPUCondInitialized.String(), err, "DPUClusterIPFamiliesUnknown", err.Error()))
+			return *state, nil
+		}
+		state.IPFamilyPolicy = policy
+		logger.V(2).Info("stamped DPU IP family policy", "ipFamilyPolicy", policy)
+	}
+
 	// Stamp the DPU Agent identity mode exactly once, before advancing to Pending.
 	// The mode is derived from the cluster DPFOperatorConfig and is immutable thereafter.
 	if state.IdentityMode == nil {

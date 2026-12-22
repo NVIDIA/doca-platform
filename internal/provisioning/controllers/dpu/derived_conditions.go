@@ -47,8 +47,9 @@ func seedDPUHealthConditions(dpu *provisioningv1.DPU) {
 	}
 }
 
-// setDPUReadySummary sets Provisioned from the phase and Ready as the summary of Provisioned and
-// the health conditions. The step conditions report on their own and do not feed Ready.
+// setDPUReadySummary derives Provisioned from the DPU phase. Ready summarizes
+// Provisioned, the health conditions, and OOBNetworkReady when present.
+// Step conditions are reported separately and do not contribute to Ready.
 //
 // The health conditions are the verdict of the Ready handler. Outside the Ready phase nothing
 // evaluates them, so they are set to Unknown: a DPU that returns to the Ready phase is not Ready

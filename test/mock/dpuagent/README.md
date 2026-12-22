@@ -6,8 +6,12 @@ call (DPUDevice discovery and initialization, Initialize Interface, Config FW Pa
 Update Firmware, OS Installing, Rebooting) and, once the controllers have installed an OS on it,
 impersonates the `dpu-agent` of that DPU: it takes the identity from the install artifact (bf.cfg on
 BF3, seed.iso on BF4), performs the real bootstrap token to client certificate exchange against
-the management cluster, runs the 28 agent operations as no-ops that write the same
-`DPU.status.agentStatus` fields, and joins the DPU cluster as a Ready Node.
+the management cluster, simulates the agent operations that update `DPU.status.agentStatus`,
+and joins the DPU cluster as a Ready Node.
+
+For IPv4 BF3 and BF4 DPUs, the mock announces OOB reporting at startup and then reports
+`192.0.2.10` with a default route and DNS server `192.0.2.53` during DPU Cluster Config.
+These are simulated addresses, not the pod's BMC address. BF4-CMX skips OOB reporting.
 
 No product code is changed; everything lives under `test/mock/dpuagent/`.
 
@@ -102,13 +106,14 @@ Redfish flow except `Error` and the trusted-host-only `Host Network Configuratio
 | BMC Force Restart (BF4 only) | `Manager.Reset ForceRestart` on the mock BMC, whose Manager resource then answers 503 for 20 s and comes back with a new `LastResetTime`. |
 | Prepare BFB, OS Installing | BF3: BFB with `bf.cfg` appended. BF4: OS ISO plus the cloud-init `seed.iso`. Both by `SimpleUpdate` from `bfb-registry`. |
 | Rebooting | The agent reports `SLR` on its first run and `PowerCycle` on the second; the mock reboot controller performs both external reboots. |
-| DPU Config, DPU Cluster Config | The agent runs its 28 operations, joins the DPU kind cluster as a Node; the controller labels the Node and revokes the join Secret and both bootstrap tokens. |
+| DPU Config, DPU Cluster Config | The agent reports its IPv4 OOB network and joins the DPU kind cluster as a Node; the controller labels the Node and revokes the join Secret and both bootstrap tokens. |
 | Service Readiness, Node Effect Removal, Ready | Host OS init release (reported as skipped by the flavor), then Ready. |
 | Deleting | One DPU is deleted; the DPUSet recreates it and it goes through the flow again with a fresh agent identity. Its mock BMC still has Secure Boot enabled, so this time Perform ARM Force Restart is skipped. |
 
-The suite asserts the agent conditions, `kubeletVersion`, `hostOSInit` and `secureBoot` in the DPU
-status, the approved CSRs in both clusters, a Ready Node with a fresh Lease in the DPU cluster,
-and that the join Secret and bootstrap tokens were revoked.
+The suite checks the agent conditions, `oobNetwork`, `kubeletVersion`, `hostOSInit` and
+`secureBoot` in the DPU status. It requires both `OOBNetworkReady` and `Ready` to be True for
+the current generation. It also checks the approved CSRs in both clusters, a Ready Node with a
+fresh Lease in the DPU cluster, and that the join Secret and bootstrap tokens were revoked.
 
 `MOCK_DPUAGENT_SKIP_SECURE_BOOT=true` leaves Secure Boot unset on the DPUSet, which removes the
 Perform ARM Force Restart row and its 100 s per case.
@@ -408,7 +413,7 @@ three times, so DPU Config gets its range three times and Rebooting twice.
 | | boot after the host reboot or `SOC.ForceReset` | 0.60 |
 | | agent start of the run after the reboot (after the phase on an external reboot, see below) | 0.20, split over 4 operations |
 | DPU Config | agent operations Get Latest DPU to Handle Reboot | 1.00, split over 14 operations |
-| DPU Cluster Config | agent operations Check Kernel Cmd Line to Start Kubelet | 1.00, split over 8 operations |
+| DPU Cluster Config | agent operations Check Kernel Cmd Line to Start Kubelet | 1.00, split over 10 operations |
 | Service Readiness | Report Node Labels and Release Host OS Init | 1.00, split over 2 operations |
 
 The agent operations are grouped by the controller gate they hold up: DPU Config waits for the
