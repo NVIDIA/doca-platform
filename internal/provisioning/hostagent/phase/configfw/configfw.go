@@ -28,6 +28,8 @@ import (
 	hostutil "github.com/nvidia/doca-platform/internal/provisioning/hostagent/util"
 
 	"github.com/fluxcd/pkg/runtime/patch"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -35,6 +37,8 @@ import (
 
 const (
 	condition = string(provisioningv1.DPUCondFWConfigured)
+	// unsupportedFWVersionReason is the reason reported when the NIC firmware is too old to be configured.
+	unsupportedFWVersionReason = "UnsupportedFWVersion"
 )
 
 type Handler struct {
@@ -84,8 +88,15 @@ func (h *Handler) Handle(ctx context.Context, dpu *provisioningv1.DPU) (provisio
 	}
 	if !valid {
 		err = fmt.Errorf("NIC FW release version which is lower than April 2024 is not supported")
-		hostutil.NewCondition(condition).Failure(err, "UnsupportedFWVersion").Set(&dpu.Status.Conditions)
-		dpu.Status.Phase = provisioningv1.DPUError
+		hostutil.NewCondition(condition).Failure(err, unsupportedFWVersionReason).Set(&dpu.Status.Conditions)
+		// The DPU controller owns the phase. The failure cannot be recovered, so it is reported on the Error
+		// condition, and the controller moves the DPU to the Error phase.
+		meta.SetStatusCondition(&dpu.Status.Conditions, metav1.Condition{
+			Type:    string(provisioningv1.DPUCondError),
+			Status:  metav1.ConditionTrue,
+			Reason:  unsupportedFWVersionReason,
+			Message: err.Error(),
+		})
 		return dpu.Status, ctrl.Result{}, err
 	}
 
