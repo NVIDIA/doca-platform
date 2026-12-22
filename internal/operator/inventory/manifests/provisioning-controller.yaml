@@ -233,15 +233,6 @@ rules:
   - list
   - patch
 - apiGroups:
-  - apps
-  resources:
-  - daemonsets
-  verbs:
-  - delete
-  - get
-  - list
-  - watch
-- apiGroups:
   - authentication.k8s.io
   resources:
   - tokenreviews

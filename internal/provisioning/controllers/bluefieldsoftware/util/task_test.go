@@ -95,7 +95,11 @@ func TestPldmFwBundles(t *testing.T) {
 
 func TestComponentDownloadFilename(t *testing.T) {
 	bfs := &provisioningv1.BlueFieldSoftware{
-		ObjectMeta: metav1.ObjectMeta{Name: "bf4", Namespace: "dpf-operator-system"},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "bf4",
+			Namespace: "dpf-operator-system",
+			UID:       "4db129be-45ed-4bee-a065-3f7c424500c1",
+		},
 	}
 	url := "https://nbu-nfs.example.com/ISO/bf4-os-doca-bundle-3.3.0-321_26.01_ubuntu-24.04_64k.iso"
 	wantISO := "dpf-operator-system-bf4-bf4-os-doca-bundle-3.3.0-321_26.01_ubuntu-24.04_64k.iso"

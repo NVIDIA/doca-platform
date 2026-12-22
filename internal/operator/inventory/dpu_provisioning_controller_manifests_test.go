@@ -207,7 +207,8 @@ func TestProvisioningControllerObjects_GenerateManifests(t *testing.T) {
 			}
 			switch ObjectKind(obj.GetObjectKind().GroupVersionKind().Kind) {
 			// Skip unnamespaced objects that don't have nested namespaces.
-			case NamespaceKind, ClusterRoleKind, CustomResourceDefinitionKind:
+			case NamespaceKind, ClusterRoleKind, CustomResourceDefinitionKind,
+				ValidatingAdmissionPolicyKind, ValidatingAdmissionPolicyBindingKind:
 				continue
 			case ClusterRoleBindingKind:
 				crb := &v1.ClusterRoleBinding{}
@@ -248,10 +249,11 @@ func TestProvisioningControllerObjects_GenerateManifests(t *testing.T) {
 				g.Expect(obj.GetNamespace()).To(Equal(testNS))
 				uns, ok := obj.(*unstructured.Unstructured)
 				g.Expect(ok).To(BeTrue())
-				// A CA certificate such as the platform intermediate serves no hostname and carries no
-				// dnsNames, so there is nothing to rewrite the namespace into.
+				// A CA certificate such as the platform intermediate, or a client certificate, serves no
+				// hostname and carries no dnsNames, so there is nothing to rewrite the namespace into.
 				certs, ok, _ := unstructured.NestedSlice(uns.UnstructuredContent(), "spec", "dnsNames")
-				g.Expect(ok || obj.GetName() == operatorv1.PlatformIntermediateCAName).To(BeTrue())
+				g.Expect(ok || obj.GetName() == operatorv1.PlatformIntermediateCAName ||
+					obj.GetName() == bfbregistry.ClientCertName).To(BeTrue(), obj.GetName())
 				if obj.GetName() == "bfb-registry-server-cert" {
 					// The SANs are set from the variables, and include the short Service name.
 					g.Expect(certs).To(ContainElement("bfb-registry." + testNS + ".svc"))
@@ -301,12 +303,11 @@ func TestProvisioningControllerObjects_GenerateManifests(t *testing.T) {
 		// The platform intermediate CA and the issuer over it are added by GenerateManifests rather
 		// than read from the embedded manifest, so they are not part of the parsed originals. The
 		// legacy provisioning CA chain goes the other way: it is in the embedded manifest, and
-		// GenerateManifests drops it unless a migration still needs it.
-		// The registry Deployment is only emitted when the BFB PVC is ReadWriteMany, which these
-		// variables are not.
+		// GenerateManifests drops it unless a migration still needs it. These variables select the
+		// node-local layout, which emits every object of the bfb-registry manifest.
 		g.Expect(generatedObjs).To(HaveLen(
 			len(originalObjs) - legacyProvisioningCAObjectCount +
-				len(originalBFBRegistryObjs) - 1 + len(originalPlatformCAObjs)))
+				len(originalBFBRegistryObjs) + len(originalPlatformCAObjs)))
 
 		// Expect the namespaces for the namespace scoped objects to equal the namespace in variables.
 		for _, obj := range generatedObjs {
@@ -340,8 +341,9 @@ func TestProvisioningControllerObjects_GenerateManifests(t *testing.T) {
 		g.Expect(gotDeployment.Spec.Template.Spec.ImagePullSecrets).To(HaveLen(2))
 		g.Expect(gotDeployment.Spec.Template.Spec.ImagePullSecrets[0].Name).To(Equal(expectedImagePullSecret1))
 		g.Expect(gotDeployment.Spec.Template.Spec.ImagePullSecrets[1].Name).To(Equal(expectedImagePullSecret2))
-		// * check bfb pvc (no init container when using PVC)
-		g.Expect(gotDeployment.Spec.Template.Spec.Volumes).To(HaveLen(6))
+		// * check bfb pvc (no init container when using PVC), and the client certificate of the
+		// node-local layout
+		g.Expect(gotDeployment.Spec.Template.Spec.Volumes).To(HaveLen(8))
 		g.Expect(gotDeployment.Spec.Template.Spec.Volumes[1].PersistentVolumeClaim).NotTo(BeNil())
 		g.Expect(gotDeployment.Spec.Template.Spec.Volumes[1].PersistentVolumeClaim.ClaimName).To(Equal(expectedPVC))
 		g.Expect(gotDeployment.Spec.Template.Spec.InitContainers).To(BeEmpty(), "no init container when BFB PVC is set")
@@ -367,6 +369,8 @@ func TestProvisioningControllerObjects_GenerateManifests(t *testing.T) {
 			fmt.Sprintf("--dms-pod-envs=KUBERNETES_SERVICE_HOST=%s,KUBERNETES_SERVICE_PORT=%d", expectedKubernetesAPIServerVIP, expectedKubernetesAPIServerPort),
 			fmt.Sprintf("--multi-dpu-operations-sync-wait-time=%s", expectedMultiDPUOperationsSyncWaitTime),
 			"--bfb-registry-load-balancer-address=",
+			"--bfb-registry-node-local=true",
+			"--bfb-registry-client-cert-dir=" + bfbregistry.DefaultClientCertDir,
 			fmt.Sprintf("--ca-issuer-name=%s", operatorv1.PlatformIssuerName),
 			fmt.Sprintf("--ca-issuer-kind=%s", operatorv1.CertManagerIssuerKind),
 			fmt.Sprintf("--ca-issuer-group=%s", operatorv1.CertManagerGroup),
@@ -675,15 +679,20 @@ func TestProvisioningControllerObjects_GenerateManifests(t *testing.T) {
 		}
 		g.Expect(managerC).NotTo(BeNil())
 		g.Expect(managerC.Args).To(ContainElement("--bfb-pvc="), "hostPath mode must set --bfb-pvc= (empty)")
-		var hasNodeName bool
+		var hasPodName, hasPodNamespace bool
 		for _, e := range managerC.Env {
-			if e.Name == "NODE_NAME" && e.ValueFrom != nil {
-				hasNodeName = true
+			if e.Name == "POD_NAME" && e.ValueFrom != nil {
+				hasPodName = true
 			}
-			// Nothing reads the node IP since the Operator owns the server certificate.
-			g.Expect(e.Name).NotTo(Equal("NODE_IP"))
+			if e.Name == "POD_NAMESPACE" && e.ValueFrom != nil {
+				hasPodNamespace = true
+			}
+			// Only the registry Pod the leader used to create read these. The Operator runs the
+			// registry Pods and owns the server certificate now.
+			g.Expect(e.Name).NotTo(BeElementOf("NODE_IP", "NODE_NAME", "BFB_REGISTRY_IMAGE"))
 		}
-		g.Expect(hasNodeName).To(BeTrue())
+		g.Expect(hasPodName).To(BeTrue())
+		g.Expect(hasPodNamespace).To(BeTrue())
 	})
 
 	t.Run("test adding a custom bfb cfg configmap", func(t *testing.T) {
@@ -1615,7 +1624,7 @@ func TestDPFProvisioningControllerObjects_GenerateBFBRegistry(t *testing.T) {
 		vars.DPFProvisioningController = DPFProvisioningVariables{
 			BFBPersistentVolumeClaimName: ptr.To(TestPVC),
 			DeploymentMode:               operatorv1.DeploymentModeHostTrusted,
-			BFBRegistryLayout:            BFBRegistryLayoutSpread,
+			BFBRegistryLayout:            BFBRegistryLayoutSharedVolume,
 			BFBRegistryVolumeClaim:       TestPVC,
 			Registry: &operatorv1.RegistryConfiguration{
 				LoadBalancerAddress: ptr.To("https://lb.example.com:8443"),
@@ -1633,49 +1642,20 @@ func TestDPFProvisioningControllerObjects_GenerateBFBRegistry(t *testing.T) {
 		}
 		return nil
 	}
+	indexByKindName := func(objs []client.Object, kind, name string) int {
+		t.Helper()
+		for i, obj := range objs {
+			if obj.GetObjectKind().GroupVersionKind().Kind == kind && obj.GetName() == name {
+				return i
+			}
+		}
+		return -1
+	}
 
-	t.Run("spread layout emits Deployment without nodeName", func(t *testing.T) {
+	t.Run("the Service and the server certificate cover the addresses the clients use", func(t *testing.T) {
 		g := NewGomegaWithT(t)
-		vars := newVars()
-		generatedObjs, err := provCtrl.GenerateManifests(context.Background(), vars)
+		generatedObjs, err := provCtrl.GenerateManifests(context.Background(), newVars())
 		g.Expect(err).NotTo(HaveOccurred())
-
-		deployUn := findByKindName(generatedObjs, string(DeploymentKind), "bfb-registry")
-		g.Expect(deployUn).NotTo(BeNil())
-		deploy := &appsv1.Deployment{}
-		g.Expect(runtime.DefaultUnstructuredConverter.FromUnstructured(deployUn.(*unstructured.Unstructured).UnstructuredContent(), deploy)).To(Succeed())
-		g.Expect(deploy.Spec.Replicas).To(Equal(ptr.To(int32(1))))
-		g.Expect(deploy.Spec.Template.Spec.NodeName).To(BeEmpty())
-		g.Expect(*deploy.Spec.Template.Spec.Affinity.NodeAffinity).To(Equal(controlPlaneNodeAffinity))
-		g.Expect(deploy.Spec.Template.Spec.Affinity.PodAntiAffinity).NotTo(BeNil())
-		g.Expect(deploy.Spec.Template.Spec.Tolerations).To(Equal(controlPlaneTolerations))
-		var bfbVol *corev1.Volume
-		for i := range deploy.Spec.Template.Spec.Volumes {
-			if deploy.Spec.Template.Spec.Volumes[i].Name == "bfb" {
-				bfbVol = &deploy.Spec.Template.Spec.Volumes[i]
-			}
-		}
-		g.Expect(bfbVol).NotTo(BeNil())
-		g.Expect(bfbVol.PersistentVolumeClaim).NotTo(BeNil())
-		g.Expect(bfbVol.PersistentVolumeClaim.ClaimName).To(Equal(TestPVC))
-		g.Expect(bfbVol.PersistentVolumeClaim.ReadOnly).To(BeTrue())
-		nginx := deploy.Spec.Template.Spec.Containers[0]
-		g.Expect(nginx.Name).To(Equal("bfb-registry"))
-		var certMount *corev1.VolumeMount
-		for i := range nginx.VolumeMounts {
-			if nginx.VolumeMounts[i].Name == "server-cert" {
-				certMount = &nginx.VolumeMounts[i]
-			}
-		}
-		g.Expect(certMount).NotTo(BeNil())
-		g.Expect(certMount.SubPath).To(BeEmpty())
-
-		mgr := findProvisioningManager(t, generatedObjs)
-		g.Expect(mgr.Spec.Template.Spec.Containers[0].Args).To(ContainElement("--bfb-registry-managed-by-operator=true"))
-		g.Expect(mgr.Spec.Template.Spec.Containers[0].Args).To(ContainElement("--bfb-pvc=" + TestPVC))
-		g.Expect(deploy.Spec.Strategy.Type).To(Equal(appsv1.RollingUpdateDeploymentStrategyType))
-		g.Expect(deploy.Spec.Strategy.RollingUpdate.MaxSurge).To(Equal(ptr.To(intstr.FromString("25%"))))
-		g.Expect(deploy.Spec.Strategy.RollingUpdate.MaxUnavailable).To(Equal(ptr.To(intstr.FromString("25%"))))
 
 		certUn := findByKindName(generatedObjs, string(CertificateKind), "bfb-registry-server-cert")
 		g.Expect(certUn).NotTo(BeNil())
@@ -1705,49 +1685,216 @@ func TestDPFProvisioningControllerObjects_GenerateBFBRegistry(t *testing.T) {
 		}))
 		g.Expect(svc.Spec.Ports).To(HaveLen(1))
 		g.Expect(svc.Spec.Ports[0].NodePort).To(BeZero())
-
-		anti := deploy.Spec.Template.Spec.Affinity.PodAntiAffinity.PreferredDuringSchedulingIgnoredDuringExecution
-		g.Expect(anti).NotTo(BeEmpty())
-		g.Expect(anti[0].PodAffinityTerm.LabelSelector.MatchLabels).To(HaveKeyWithValue("app.kubernetes.io/part-of", "bfb-registry"))
 	})
 
-	t.Run("uses configured replicas", func(t *testing.T) {
+	t.Run("shared-volume layout emits the DaemonSet with the PVC", func(t *testing.T) {
 		g := NewGomegaWithT(t)
 		vars := newVars()
-		vars.DPFProvisioningController.Registry.Replicas = 2
+		vars.ImagePullSecrets = []string{"pull-secret"}
 		generatedObjs, err := provCtrl.GenerateManifests(context.Background(), vars)
 		g.Expect(err).NotTo(HaveOccurred())
-		deployUn := findByKindName(generatedObjs, string(DeploymentKind), "bfb-registry")
-		deploy := &appsv1.Deployment{}
-		g.Expect(runtime.DefaultUnstructuredConverter.FromUnstructured(deployUn.(*unstructured.Unstructured).UnstructuredContent(), deploy)).To(Succeed())
-		g.Expect(deploy.Spec.Replicas).To(Equal(ptr.To(int32(2))))
+
+		ds := registryDaemonSet(t, findByKindName(generatedObjs, string(DaemonSetKind), "bfb-registry"))
+		expectDaemonSetPlacement(g, ds)
+		podSpec := ds.Spec.Template.Spec
+		g.Expect(podSpec.ImagePullSecrets).To(Equal([]corev1.LocalObjectReference{{Name: "pull-secret"}}))
+		g.Expect(podSpec.ServiceAccountName).To(Equal("default"))
+		g.Expect(podSpec.InitContainers).To(BeEmpty())
+		g.Expect(containerNames(podSpec.Containers)).To(Equal([]string{"bfb-registry", "cert-reloader"}))
+		for _, c := range podSpec.Containers {
+			g.Expect(c.Image).To(Equal("registry-image:latest"))
+			g.Expect(c.Command).NotTo(ContainElement("-ca-dir"), c.Name)
+			for _, m := range c.VolumeMounts {
+				g.Expect(m.Name).NotTo(Equal("ca-trust-bundle"), c.Name)
+				g.Expect(m.MountPath).NotTo(Equal("/nginx/upload.conf.template"), c.Name)
+				if m.Name == "bfb" {
+					g.Expect(m.ReadOnly).To(BeTrue(), c.Name)
+				}
+			}
+		}
+		nginx := podSpec.Containers[0]
+		g.Expect(nginx.Ports).To(Equal([]corev1.ContainerPort{{Name: "https", ContainerPort: bfbregistry.HTTPSContainerPort}}))
+		g.Expect(nginx.Env).To(Equal([]corev1.EnvVar{{Name: "NGINX_HTTPS_PORT", Value: "8443"}}))
+		g.Expect(volumeNames(podSpec.Volumes)).To(ConsistOf("config", "nginx-tmp", "server-cert", "bfb"))
+		bfbVol := findVolume(podSpec.Volumes, "bfb")
+		g.Expect(bfbVol.PersistentVolumeClaim).To(Equal(&corev1.PersistentVolumeClaimVolumeSource{ClaimName: TestPVC, ReadOnly: true}))
+		g.Expect(bfbVol.HostPath).To(BeNil())
+
+		g.Expect(findByKindName(generatedObjs, string(ServiceAccountKind), "bfb-registry")).To(BeNil())
+		g.Expect(findByKindName(generatedObjs, string(ValidatingAdmissionPolicyKind), "dpf-bfb-registry-agent")).To(BeNil())
+		g.Expect(findByKindName(generatedObjs, string(ValidatingAdmissionPolicyBindingKind), "dpf-bfb-registry-agent")).To(BeNil())
+		g.Expect(findByKindName(generatedObjs, string(CertificateKind), bfbregistry.ClientCertName)).To(BeNil())
+		args := findProvisioningManager(t, generatedObjs).Spec.Template.Spec.Containers[0].Args
+		g.Expect(args).To(ContainElement("--bfb-pvc=" + TestPVC))
+		for _, arg := range args {
+			g.Expect(arg).NotTo(HavePrefix("--bfb-registry-node-local"))
+		}
 	})
 
-	t.Run("provisioning controller keeps the registry when layout is unset", func(t *testing.T) {
+	t.Run("node-local layout emits the DaemonSet with the agent, the upload server and its identity", func(t *testing.T) {
 		g := NewGomegaWithT(t)
 		vars := newVars()
-		vars.DPFProvisioningController.BFBRegistryLayout = BFBRegistryLayoutProvisioningController
+		vars.DPFProvisioningController.BFBRegistryLayout = BFBRegistryLayoutNodeLocal
 		vars.DPFProvisioningController.BFBRegistryVolumeClaim = ""
-		vars.DPFProvisioningController.Registry = &operatorv1.RegistryConfiguration{Replicas: 3}
+		vars.CATrustBundleConfigMapName = "custom-trust-bundle"
 		generatedObjs, err := provCtrl.GenerateManifests(context.Background(), vars)
 		g.Expect(err).NotTo(HaveOccurred())
-		g.Expect(findByKindName(generatedObjs, string(DeploymentKind), "bfb-registry")).To(BeNil(),
-			"the provisioning controller creates the registry Pod")
-		g.Expect(findByKindName(generatedObjs, string(ServiceKind), "bfb-registry")).NotTo(BeNil(),
-			"the Operator owns the Service whoever runs the registry")
-		g.Expect(findByKindName(generatedObjs, string(CertificateKind), "bfb-registry-server-cert")).NotTo(BeNil(),
-			"the Operator owns the server certificate whoever runs the registry")
-		g.Expect(findByKindName(generatedObjs, "ConfigMap", "bfb-registry-config")).NotTo(BeNil(),
-			"the nginx config is shared by both owners")
+
+		ds := registryDaemonSet(t, findByKindName(generatedObjs, string(DaemonSetKind), "bfb-registry"))
+		expectDaemonSetPlacement(g, ds)
+		podSpec := ds.Spec.Template.Spec
+		g.Expect(podSpec.ServiceAccountName).To(Equal("bfb-registry"))
+		g.Expect(podSpec.InitContainers).To(HaveLen(1))
+		g.Expect(podSpec.InitContainers[0].Image).To(Equal("registry-image:latest"))
+		g.Expect(podSpec.InitContainers[0].Command).To(ContainElement("chown -R 65532:65532 /bfb"))
+		g.Expect(containerNames(podSpec.Containers)).To(Equal([]string{"bfb-registry", "cert-reloader", "registry-agent"}))
+		for _, c := range podSpec.Containers {
+			g.Expect(c.Image).To(Equal("registry-image:latest"))
+		}
+
+		bfbVol := findVolume(podSpec.Volumes, "bfb")
+		g.Expect(bfbVol.HostPath).NotTo(BeNil())
+		g.Expect(bfbVol.HostPath.Path).To(Equal(bfbregistry.BFBHostPath))
+		g.Expect(bfbVol.PersistentVolumeClaim).To(BeNil())
+		caVol := findVolume(podSpec.Volumes, "ca-trust-bundle")
+		g.Expect(caVol.ConfigMap.Name).To(Equal("custom-trust-bundle"))
+		g.Expect(caVol.ConfigMap.Items).To(Equal([]corev1.KeyToPath{{Key: operatorv1.CATrustBundleKey, Path: "ca.crt"}}))
+
+		nginx := podSpec.Containers[0]
+		g.Expect(nginx.Ports).To(ContainElement(corev1.ContainerPort{Name: "upload", ContainerPort: bfbregistry.UploadContainerPort}))
+		g.Expect(nginx.Env).To(ContainElement(corev1.EnvVar{Name: "NGINX_UPLOAD_PORT", Value: "8444"}))
+		g.Expect(nginx.Command[2]).To(ContainSubstring("/nginx/conf.d/upload.conf"))
+		g.Expect(mountPaths(nginx.VolumeMounts)).To(ContainElements("/nginx/upload.conf.template", "/etc/bfb-registry/ca"))
+		for _, m := range nginx.VolumeMounts {
+			if m.Name == "bfb" {
+				g.Expect(m.ReadOnly).To(BeFalse(), "nginx writes the uploads")
+			}
+		}
+		g.Expect(podSpec.Containers[1].Command).To(ContainElements("-ca-dir", "/etc/bfb-registry/ca"))
+		agent := podSpec.Containers[2]
+		g.Expect(agent.Command).To(Equal([]string{"/usr/local/bin/registryagent"}))
+		g.Expect(agent.ReadinessProbe.HTTPGet.Path).To(Equal("/readyz"))
+		g.Expect(agent.ReadinessProbe.PeriodSeconds).To(Equal(int32(5)))
+		g.Expect(agent.ReadinessProbe.FailureThreshold).To(Equal(int32(3)))
+		g.Expect(mountPaths(agent.VolumeMounts)).To(Equal([]string{"/bfb"}))
+
+		g.Expect(findByKindName(generatedObjs, string(ServiceAccountKind), "bfb-registry")).NotTo(BeNil())
+		g.Expect(findByKindName(generatedObjs, string(RoleKind), "bfb-registry-agent")).NotTo(BeNil())
+		g.Expect(findByKindName(generatedObjs, string(RoleBindingKind), "bfb-registry-agent")).NotTo(BeNil())
+		clusterRole := findByKindName(generatedObjs, string(ClusterRoleKind), "dpf-bfb-registry-agent")
+		g.Expect(clusterRole).NotTo(BeNil())
+		g.Expect(clusterRole.GetNamespace()).To(BeEmpty())
+		clusterRoleObj := &v1.ClusterRole{}
+		g.Expect(runtime.DefaultUnstructuredConverter.FromUnstructured(
+			clusterRole.(*unstructured.Unstructured).UnstructuredContent(), clusterRoleObj)).To(Succeed())
+		g.Expect(clusterRoleObj.Rules).To(Equal([]v1.PolicyRule{{
+			APIGroups: []string{"provisioning.dpu.nvidia.com"},
+			Resources: []string{"bfbs", "bluefieldsoftwares"},
+			Verbs:     []string{"get", "list", "watch"},
+		}}))
+		bindingUn := findByKindName(generatedObjs, string(ClusterRoleBindingKind), "dpf-bfb-registry-agent")
+		g.Expect(bindingUn).NotTo(BeNil())
+		binding := &v1.ClusterRoleBinding{}
+		g.Expect(runtime.DefaultUnstructuredConverter.FromUnstructured(bindingUn.(*unstructured.Unstructured).UnstructuredContent(), binding)).To(Succeed())
+		g.Expect(binding.Subjects).To(Equal([]v1.Subject{{Kind: "ServiceAccount", Name: "bfb-registry", Namespace: "dpf-operator-system"}}))
+		admissionPolicy := findByKindName(generatedObjs, string(ValidatingAdmissionPolicyKind), "dpf-bfb-registry-agent")
+		g.Expect(admissionPolicy).NotTo(BeNil())
+		g.Expect(admissionPolicy.GetNamespace()).To(BeEmpty())
+		policyContent := admissionPolicy.(*unstructured.Unstructured).UnstructuredContent()
+		failurePolicy, _, err := unstructured.NestedString(policyContent, "spec", "failurePolicy")
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(failurePolicy).To(Equal("Fail"))
+		validations, _, err := unstructured.NestedSlice(policyContent, "spec", "validations")
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(validations).To(HaveLen(4))
+		admissionBinding := findByKindName(generatedObjs, string(ValidatingAdmissionPolicyBindingKind), "dpf-bfb-registry-agent")
+		g.Expect(admissionBinding).NotTo(BeNil())
+		g.Expect(admissionBinding.GetNamespace()).To(BeEmpty())
+		actions, _, err := unstructured.NestedStringSlice(
+			admissionBinding.(*unstructured.Unstructured).UnstructuredContent(),
+			"spec", "validationActions")
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(actions).To(Equal([]string{"Deny"}))
+		policyIndex := indexByKindName(generatedObjs, string(ValidatingAdmissionPolicyKind), "dpf-bfb-registry-agent")
+		bindingIndex := indexByKindName(generatedObjs, string(ValidatingAdmissionPolicyBindingKind), "dpf-bfb-registry-agent")
+		roleBindingIndex := indexByKindName(generatedObjs, string(RoleBindingKind), "bfb-registry-agent")
+		daemonSetIndex := indexByKindName(generatedObjs, string(DaemonSetKind), "bfb-registry")
+		g.Expect(policyIndex).To(BeNumerically("<", bindingIndex))
+		g.Expect(bindingIndex).To(BeNumerically("<", roleBindingIndex))
+		g.Expect(bindingIndex).To(BeNumerically("<", daemonSetIndex))
+
+		certUn := findByKindName(generatedObjs, string(CertificateKind), bfbregistry.ClientCertName)
+		g.Expect(certUn).NotTo(BeNil())
+		content := certUn.(*unstructured.Unstructured).UnstructuredContent()
+		cn, _, _ := unstructured.NestedString(content, "spec", "commonName")
+		g.Expect(cn).To(Equal(bfbregistry.ClientCertCommonName))
+		secretName, _, _ := unstructured.NestedString(content, "spec", "secretName")
+		g.Expect(secretName).To(Equal(bfbregistry.ClientCertSecretName))
+		usages, _, _ := unstructured.NestedStringSlice(content, "spec", "usages")
+		g.Expect(usages).To(ContainElement("client auth"))
+		g.Expect(usages).NotTo(ContainElement("server auth"))
+
 		mgr := findProvisioningManager(t, generatedObjs)
-		g.Expect(mgr.Spec.Template.Spec.Containers[0].Args).To(ContainElement("--bfb-pvc=" + TestPVC))
-		for _, arg := range mgr.Spec.Template.Spec.Containers[0].Args {
-			g.Expect(arg).NotTo(HavePrefix("--bfb-registry-managed-by-operator"))
+		args := mgr.Spec.Template.Spec.Containers[0].Args
+		g.Expect(args).To(ContainElements(
+			"--bfb-registry-node-local=true",
+			"--bfb-registry-client-cert-dir="+bfbregistry.DefaultClientCertDir,
+		))
+		g.Expect(mgr.Spec.Template.Spec.Containers[0].VolumeMounts).To(ContainElement(corev1.VolumeMount{
+			Name: "registry-client-cert", MountPath: bfbregistry.DefaultClientCertDir, ReadOnly: true,
+		}))
+		g.Expect(mgr.Spec.Template.Spec.Containers[0].VolumeMounts).To(ContainElement(corev1.VolumeMount{
+			Name: "registry-ca-trust-bundle", MountPath: bfbregistry.DefaultCATrustBundleDir, ReadOnly: true,
+		}))
+		certVol := findVolume(mgr.Spec.Template.Spec.Volumes, "registry-client-cert")
+		g.Expect(certVol).NotTo(BeNil())
+		g.Expect(certVol.Secret.SecretName).To(Equal(bfbregistry.ClientCertSecretName))
+		registryCAVol := findVolume(mgr.Spec.Template.Spec.Volumes, "registry-ca-trust-bundle")
+		g.Expect(registryCAVol).NotTo(BeNil())
+		g.Expect(registryCAVol.ConfigMap.Name).To(Equal("custom-trust-bundle"))
+		g.Expect(registryCAVol.ConfigMap.Items).To(ConsistOf(corev1.KeyToPath{
+			Key: operatorv1.CATrustBundleKey, Path: "ca.crt",
+		}))
+	})
+
+	t.Run("node-local client certificate follows the issuer the CA migration holds the leaves on", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		vars := newVars()
+		vars.DPFProvisioningController.BFBRegistryLayout = BFBRegistryLayoutNodeLocal
+		vars.RetainLegacyProvisioningCA = true
+		vars.HoldLeavesOnLegacyProvisioningIssuer = true
+		generatedObjs, err := provCtrl.GenerateManifests(context.Background(), vars)
+		g.Expect(err).NotTo(HaveOccurred())
+		issuer, _, err := unstructured.NestedString(
+			findByKindName(generatedObjs, string(CertificateKind), bfbregistry.ClientCertName).(*unstructured.Unstructured).UnstructuredContent(),
+			"spec", "issuerRef", "name")
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(issuer).To(Equal(operatorv1.LegacyProvisioningIssuerName))
+	})
+
+	t.Run("disabled registry runs no registry Pod in either layout", func(t *testing.T) {
+		for _, layout := range []BFBRegistryLayout{BFBRegistryLayoutSharedVolume, BFBRegistryLayoutNodeLocal} {
+			g := NewGomegaWithT(t)
+			vars := newVars()
+			vars.DPFProvisioningController.BFBRegistryLayout = layout
+			vars.DisableSystemComponents[operatorv1.BFBRegistryName] = true
+			generatedObjs, err := provCtrl.GenerateManifests(context.Background(), vars)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(findByKindName(generatedObjs, string(DaemonSetKind), "bfb-registry")).To(BeNil(), "layout %q", layout)
+			g.Expect(findByKindName(generatedObjs, string(ServiceAccountKind), "bfb-registry")).To(BeNil(), "layout %q", layout)
+			g.Expect(findByKindName(generatedObjs, string(ValidatingAdmissionPolicyKind), "dpf-bfb-registry-agent")).To(BeNil(), "layout %q", layout)
+			g.Expect(findByKindName(generatedObjs, string(CertificateKind), bfbregistry.ClientCertName)).To(BeNil(), "layout %q", layout)
+			g.Expect(findByKindName(generatedObjs, string(ServiceKind), "bfb-registry")).NotTo(BeNil(), "layout %q", layout)
+			g.Expect(findByKindName(generatedObjs, string(CertificateKind), bfbregistry.ServerCertSecretName)).NotTo(BeNil(), "layout %q", layout)
+			args := findProvisioningManager(t, generatedObjs).Spec.Template.Spec.Containers[0].Args
+			for _, arg := range args {
+				g.Expect(arg).NotTo(HavePrefix("--bfb-registry-node-local"), "layout %q", layout)
+			}
 		}
 	})
 
 	t.Run("pins the NodePort carried over from a previous release in every layout", func(t *testing.T) {
-		for _, layout := range []BFBRegistryLayout{BFBRegistryLayoutSpread, BFBRegistryLayoutProvisioningController} {
+		for _, layout := range []BFBRegistryLayout{BFBRegistryLayoutSharedVolume, BFBRegistryLayoutNodeLocal} {
 			g := NewGomegaWithT(t)
 			vars := newVars()
 			vars.DPFProvisioningController.BFBRegistryLayout = layout
@@ -1799,31 +1946,72 @@ func TestDPFProvisioningControllerObjects_GenerateBFBRegistry(t *testing.T) {
 		g.Expect(secretName).To(Equal(bfbregistry.ServerCertSecretName))
 
 		g.Expect(findByKindName(generatedObjs, string(ServiceKind), bfbregistry.PodName)).NotTo(BeNil())
-		deploy := &appsv1.Deployment{}
-		g.Expect(runtime.DefaultUnstructuredConverter.FromUnstructured(
-			findByKindName(generatedObjs, string(DeploymentKind), bfbregistry.PodName).(*unstructured.Unstructured).UnstructuredContent(), deploy)).To(Succeed())
-		g.Expect(deploy.Spec.Selector.MatchLabels).To(Equal(bfbregistry.RegistryPodLabels()),
-			"the Service selects the Pods of both owners by these labels")
-		for k, v := range bfbregistry.RegistryPodLabels() {
-			g.Expect(deploy.Spec.Template.Labels).To(HaveKeyWithValue(k, v))
-		}
+		ds := registryDaemonSet(t, findByKindName(generatedObjs, string(DaemonSetKind), bfbregistry.PodName))
+		g.Expect(ds.Spec.Selector.MatchLabels).To(Equal(bfbregistry.RegistryPodLabels()),
+			"the Service and ListReplicas select the registry Pods by these labels")
 	})
 
-	t.Run("disabled registry emits no Deployment but keeps the Service and Certificate", func(t *testing.T) {
-		g := NewGomegaWithT(t)
-		vars := newVars()
-		vars.DisableSystemComponents[operatorv1.BFBRegistryName] = true
-		generatedObjs, err := provCtrl.GenerateManifests(context.Background(), vars)
-		g.Expect(err).NotTo(HaveOccurred())
-		g.Expect(findByKindName(generatedObjs, string(DeploymentKind), "bfb-registry")).To(BeNil())
-		// The provisioning controller still creates the registry Pod, which needs both.
-		g.Expect(findByKindName(generatedObjs, string(ServiceKind), "bfb-registry")).NotTo(BeNil())
-		g.Expect(findByKindName(generatedObjs, string(CertificateKind), "bfb-registry-server-cert")).NotTo(BeNil())
-		mgr := findProvisioningManager(t, generatedObjs)
-		for _, arg := range mgr.Spec.Template.Spec.Containers[0].Args {
-			g.Expect(arg).NotTo(HavePrefix("--bfb-registry-managed-by-operator"))
+}
+
+func registryDaemonSet(t *testing.T, obj client.Object) *appsv1.DaemonSet {
+	t.Helper()
+	if obj == nil {
+		t.Fatal("bfb-registry DaemonSet not found")
+	}
+	ds := &appsv1.DaemonSet{}
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(obj.(*unstructured.Unstructured).UnstructuredContent(), ds); err != nil {
+		t.Fatalf("convert bfb-registry DaemonSet: %v", err)
+	}
+	return ds
+}
+
+// expectDaemonSetPlacement checks what the registry DaemonSet has in both layouts.
+func expectDaemonSetPlacement(g Gomega, ds *appsv1.DaemonSet) {
+	g.Expect(ds.Spec.Selector.MatchLabels).To(Equal(bfbregistry.RegistryPodLabels()))
+	for k, v := range bfbregistry.RegistryPodLabels() {
+		g.Expect(ds.Spec.Template.Labels).To(HaveKeyWithValue(k, v))
+	}
+	g.Expect(ds.Spec.UpdateStrategy.Type).To(Equal(appsv1.RollingUpdateDaemonSetStrategyType))
+	g.Expect(ds.Spec.UpdateStrategy.RollingUpdate.MaxUnavailable).To(Equal(ptr.To(intstr.FromInt32(1))))
+	g.Expect(ds.Spec.UpdateStrategy.RollingUpdate.MaxSurge).To(Equal(ptr.To(intstr.FromInt32(0))))
+	g.Expect(*ds.Spec.Template.Spec.Affinity.NodeAffinity).To(Equal(controlPlaneNodeAffinity))
+	g.Expect(ds.Spec.Template.Spec.Affinity.PodAntiAffinity).To(BeNil())
+	g.Expect(ds.Spec.Template.Spec.Tolerations).To(Equal(controlPlaneTolerations))
+	g.Expect(ds.Spec.Template.Spec.NodeName).To(BeEmpty())
+	g.Expect(ds.Spec.Template.Spec.ShareProcessNamespace).To(Equal(ptr.To(true)))
+}
+
+func containerNames(containers []corev1.Container) []string {
+	names := make([]string, 0, len(containers))
+	for _, c := range containers {
+		names = append(names, c.Name)
+	}
+	return names
+}
+
+func volumeNames(volumes []corev1.Volume) []string {
+	names := make([]string, 0, len(volumes))
+	for _, v := range volumes {
+		names = append(names, v.Name)
+	}
+	return names
+}
+
+func mountPaths(mounts []corev1.VolumeMount) []string {
+	paths := make([]string, 0, len(mounts))
+	for _, m := range mounts {
+		paths = append(paths, m.MountPath)
+	}
+	return paths
+}
+
+func findVolume(volumes []corev1.Volume, name string) *corev1.Volume {
+	for i := range volumes {
+		if volumes[i].Name == name {
+			return &volumes[i]
 		}
-	})
+	}
+	return nil
 }
 
 func findProvisioningManager(t *testing.T, objs []client.Object) *appsv1.Deployment {
@@ -1845,7 +2033,7 @@ func findProvisioningManager(t *testing.T, objs []client.Object) *appsv1.Deploym
 	return nil
 }
 
-func TestDPFProvisioningControllerObjects_IsReadyChecksBFBRegistryDeployment(t *testing.T) {
+func TestDPFProvisioningControllerObjects_IsReadyChecksBFBRegistry(t *testing.T) {
 	g := NewGomegaWithT(t)
 	const ns = "dpf-operator-system"
 
@@ -1864,38 +2052,59 @@ func TestDPFProvisioningControllerObjects_IsReadyChecksBFBRegistryDeployment(t *
 			Status:     appsv1.DeploymentStatus{Replicas: replicas, ReadyReplicas: ready},
 		}
 	}
+	daemonSet := func(available, desired int32) *appsv1.DaemonSet {
+		return &appsv1.DaemonSet{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "bfb-registry"},
+			Status: appsv1.DaemonSetStatus{
+				DesiredNumberScheduled: desired, UpdatedNumberScheduled: desired, NumberAvailable: available,
+			},
+		}
+	}
 	controller := deployment(DPFProvisioningControllerName, 1, 1)
 	config := &operatorv1.DPFOperatorConfig{ObjectMeta: metav1.ObjectMeta{Namespace: ns}}
 
 	tests := []struct {
-		name    string
-		objs    []client.Object
-		wantErr string
+		name            string
+		registryEnabled bool
+		objs            []client.Object
+		wantErrs        []string
 	}{
-		{name: "no registry Deployment, the provisioning controller runs the registry Pod", objs: []client.Object{controller}},
-		{name: "registry Deployment ready", objs: []client.Object{controller, deployment("bfb-registry", 2, 2)}},
-		{name: "registry Deployment not ready", objs: []client.Object{controller, deployment("bfb-registry", 0, 2)},
-			wantErr: "Deployment dpf-operator-system/bfb-registry has 0 readyReplicas, want 2"},
-		{name: "registry Deployment without replicas", objs: []client.Object{controller, deployment("bfb-registry", 0, 0)},
-			wantErr: "Deployment dpf-operator-system/bfb-registry has no replicas"},
-		{name: "provisioning controller not ready is still reported", objs: []client.Object{deployment(DPFProvisioningControllerName, 0, 1)},
-			wantErr: "has 0 readyReplicas, want 1"},
-		{name: "both are reported", objs: []client.Object{deployment(DPFProvisioningControllerName, 0, 1), deployment("bfb-registry", 0, 2)},
-			wantErr: "bfb-registry has 0 readyReplicas, want 2"},
+		{name: "no registry DaemonSet while the registry is disabled", registryEnabled: false, objs: []client.Object{controller}},
+		{name: "missing registry DaemonSet while enabled", registryEnabled: true, objs: []client.Object{controller},
+			wantErrs: []string{`daemonsets.apps "bfb-registry" not found`}},
+		{name: "registry DaemonSet ready", registryEnabled: true, objs: []client.Object{controller, daemonSet(3, 3)}},
+		{name: "registry DaemonSet has no scheduled Pods", registryEnabled: true, objs: []client.Object{controller, daemonSet(0, 0)},
+			wantErrs: []string{"has no scheduled pods"}},
+		{name: "registry DaemonSet not ready", registryEnabled: true, objs: []client.Object{controller, daemonSet(1, 3)},
+			wantErrs: []string{"DaemonSet dpf-operator-system/bfb-registry has 1 available and 3 up-to-date, want 3"}},
+		{name: "provisioning controller not ready is still reported", registryEnabled: true, objs: []client.Object{deployment(DPFProvisioningControllerName, 0, 1)},
+			wantErrs: []string{
+				"has 0 readyReplicas, want 1",
+				`daemonsets.apps "bfb-registry" not found`,
+			}},
+		{name: "both are reported", registryEnabled: true, objs: []client.Object{deployment(DPFProvisioningControllerName, 0, 1), daemonSet(1, 3)},
+			wantErrs: []string{
+				"has 0 readyReplicas, want 1",
+				"bfb-registry has 1 available",
+			}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			g := NewGomegaWithT(t)
 			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(tt.objs...).Build()
+			provCtrl.bfbRegistryEnabled = tt.registryEnabled
 			for name, err := range map[string]error{
 				"IsReady":           provCtrl.IsReady(context.Background(), c, ns),
 				"IsReadyForUpgrade": provCtrl.IsReadyForUpgrade(context.Background(), c, config),
 			} {
-				if tt.wantErr == "" {
+				if len(tt.wantErrs) == 0 {
 					g.Expect(err).NotTo(HaveOccurred(), name)
 					continue
 				}
-				g.Expect(err).To(MatchError(ContainSubstring(tt.wantErr)), name)
+				g.Expect(err).To(HaveOccurred(), name)
+				for _, wantErr := range tt.wantErrs {
+					g.Expect(err.Error()).To(ContainSubstring(wantErr), name)
+				}
 			}
 		})
 	}

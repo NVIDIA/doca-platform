@@ -55,10 +55,15 @@ func Deleting(ctx context.Context, dpu *provisioningv1.DPU, ctrlCtx *dutil.Contr
 		return *state, err
 	}
 
-	// Make sure this DPU leaves no artifacts behind on the shared BFB volume.
-	if err := RemoveArtifacts(dpu); err != nil {
-		cutil.SetDPUCondition(state, cutil.NewCondition(provisioningv1.DPUCondDeleting.String(), err, "DeleteBFBArtifactsError", err.Error()))
-		return *state, err
+	var artifactErr error
+	if ctrlCtx.Options.BFBRegistryNodeLocal {
+		artifactErr = removeRegistryArtifact(ctx, dpu, ctrlCtx)
+	} else {
+		artifactErr = RemoveArtifacts(dpu)
+	}
+	if artifactErr != nil {
+		cutil.SetDPUCondition(state, cutil.NewCondition(provisioningv1.DPUCondDeleting.String(), artifactErr, "DeleteBFBArtifactsError", artifactErr.Error()))
+		return *state, artifactErr
 	}
 
 	certificate := &unstructured.Unstructured{}

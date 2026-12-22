@@ -40,23 +40,25 @@ func (o ObjectKind) String() string {
 }
 
 const (
-	NamespaceKind                      ObjectKind = "Namespace"
-	CustomResourceDefinitionKind       ObjectKind = "CustomResourceDefinition"
-	ClusterRoleKind                    ObjectKind = "ClusterRole"
-	RoleBindingKind                    ObjectKind = "RoleBinding"
-	ClusterRoleBindingKind             ObjectKind = "ClusterRoleBinding"
-	MutatingWebhookConfigurationKind   ObjectKind = "MutatingWebhookConfiguration"
-	ValidatingWebhookConfigurationKind ObjectKind = "ValidatingWebhookConfiguration"
-	DeploymentKind                     ObjectKind = "Deployment"
-	StatefulSetKind                    ObjectKind = "StatefulSet"
-	DaemonSetKind                      ObjectKind = "DaemonSet"
-	CertificateKind                    ObjectKind = "Certificate"
-	IssuerKind                         ObjectKind = "Issuer"
-	RoleKind                           ObjectKind = "Role"
-	ServiceAccountKind                 ObjectKind = "ServiceAccount"
-	ServiceKind                        ObjectKind = "Service"
-	DPUServiceKind                     ObjectKind = "DPUService"
-	DaemonsetKind                      ObjectKind = "DaemonSet"
+	NamespaceKind                        ObjectKind = "Namespace"
+	CustomResourceDefinitionKind         ObjectKind = "CustomResourceDefinition"
+	ClusterRoleKind                      ObjectKind = "ClusterRole"
+	RoleBindingKind                      ObjectKind = "RoleBinding"
+	ClusterRoleBindingKind               ObjectKind = "ClusterRoleBinding"
+	MutatingWebhookConfigurationKind     ObjectKind = "MutatingWebhookConfiguration"
+	ValidatingWebhookConfigurationKind   ObjectKind = "ValidatingWebhookConfiguration"
+	ValidatingAdmissionPolicyKind        ObjectKind = "ValidatingAdmissionPolicy"
+	ValidatingAdmissionPolicyBindingKind ObjectKind = "ValidatingAdmissionPolicyBinding"
+	DeploymentKind                       ObjectKind = "Deployment"
+	StatefulSetKind                      ObjectKind = "StatefulSet"
+	DaemonSetKind                        ObjectKind = "DaemonSet"
+	CertificateKind                      ObjectKind = "Certificate"
+	IssuerKind                           ObjectKind = "Issuer"
+	RoleKind                             ObjectKind = "Role"
+	ServiceAccountKind                   ObjectKind = "ServiceAccount"
+	ServiceKind                          ObjectKind = "Service"
+	DPUServiceKind                       ObjectKind = "DPUService"
+	DaemonsetKind                        ObjectKind = "DaemonSet"
 
 	kubernetesNodeRoleMaster       = "node-role.kubernetes.io/master"
 	kubernetesNodeRoleControlPlane = "node-role.kubernetes.io/control-plane"
@@ -165,10 +167,12 @@ func deploymentReadyCheck(ctx context.Context, c client.Client, namespace string
 
 func isClusterScoped(kind string) bool {
 	clusterScopedKinds := map[string]interface{}{
-		string(ClusterRoleKind):                    nil,
-		string(ClusterRoleBindingKind):             nil,
-		string(MutatingWebhookConfigurationKind):   nil,
-		string(ValidatingWebhookConfigurationKind): nil,
+		string(ClusterRoleKind):                      nil,
+		string(ClusterRoleBindingKind):               nil,
+		string(MutatingWebhookConfigurationKind):     nil,
+		string(ValidatingWebhookConfigurationKind):   nil,
+		string(ValidatingAdmissionPolicyKind):        nil,
+		string(ValidatingAdmissionPolicyBindingKind): nil,
 	}
 	_, ok := clusterScopedKinds[kind]
 	return ok

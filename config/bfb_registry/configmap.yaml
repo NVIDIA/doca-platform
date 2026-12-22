@@ -38,6 +38,10 @@ data:
         sendfile        on;
         keepalive_timeout  65;
 
+        # Servers that only some registry Pods run, for example upload.conf below. A Pod that
+        # renders none of them leaves the directory empty or missing, which nginx accepts.
+        include /nginx/conf.d/*.conf;
+
         server {
             listen       ${NGINX_HTTPS_PORT} ssl;
             server_name  _;
@@ -61,6 +65,11 @@ data:
                 return 404;
             }
 
+            # Registry-agent state is stored on the artifact hostPath but is not downloadable.
+            location ^~ /bfb/.registry-agent/ {
+                return 404;
+            }
+
             location /bfb {
                 # BFB downloads are the only requests served to a BMC, whose TLS client
                 # is not otherwise observable; log the negotiated protocol and suite here.
@@ -69,7 +78,7 @@ data:
                 # A concat request names its files in the query string, which the location
                 # above does not see. The names are decoded before the files are opened, so a
                 # query string with a percent sign is refused too: no served file needs one.
-                if ($args ~ "bmc-diagnostics/|%") {
+                if ($args ~ "bmc-diagnostics/|\.registry-agent/|%") {
                     return 404;
                 }
                 concat on;
@@ -100,5 +109,62 @@ data:
                     application/gzip                    gz;
                 }
             }
+        }
+    }
+  # The upload server of the node-local layout, through which the provisioning-controller writes
+  # the per-DPU files to each registry Pod by Pod IP. Only the node-local Pods render it into
+  # /nginx/conf.d with NGINX_UPLOAD_PORT, and mount the CA bundle at /etc/bfb-registry/ca. The
+  # port is not part of the Service, so BMCs and hostagents cannot reach it.
+  upload.conf: |
+    # Match the complete RFC 2253 subject. Matching a CN between comma separators is unsafe because
+    # an escaped comma in another RDN value could make a different subject contain the same text.
+    map $ssl_client_s_dn $bfb_registry_upload_client {
+        default                                0;
+        "CN=dpf-provisioning-controller"       1;
+    }
+
+    server {
+        listen       ${NGINX_UPLOAD_PORT} ssl;
+        server_name  _;
+
+        ssl_certificate     /etc/bfb-registry/tls/tls.crt;
+        ssl_certificate_key /etc/bfb-registry/tls/tls.key;
+        ssl_protocols       TLSv1.2 TLSv1.3;
+        ssl_ciphers         ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-RSA-CHACHA20-POLY1305;
+        ssl_prefer_server_ciphers on;
+
+        ssl_client_certificate /etc/bfb-registry/ca/ca.crt;
+        ssl_verify_client      on;
+        # The client certificate is issued by an intermediate CA below the root in the bundle.
+        ssl_verify_depth       3;
+
+        # A bf.cfg and a seed.iso are far smaller than this.
+        client_max_body_size 16m;
+
+        access_log /dev/stdout tls;
+
+        # nginx writes the body to client_body_temp_path and renames it to the target, or copies
+        # it next to the target and renames the copy when the two are on different file systems,
+        # so a reader of the target sees either no file or a complete file.
+        location /bfb/bfcfg/ {
+            if ($bfb_registry_upload_client = 0) { return 403; }
+            limit_except PUT DELETE { deny all; }
+            root /;
+            dav_methods PUT DELETE;
+            dav_access  user:rw group:r all:r;
+            create_full_put_path on;
+        }
+
+        location /bfb/user-data/ {
+            if ($bfb_registry_upload_client = 0) { return 403; }
+            limit_except PUT DELETE { deny all; }
+            root /;
+            dav_methods PUT DELETE;
+            dav_access  user:rw group:r all:r;
+            create_full_put_path on;
+        }
+
+        location / {
+            return 404;
         }
     }

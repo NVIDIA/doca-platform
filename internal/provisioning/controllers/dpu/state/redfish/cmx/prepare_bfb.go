@@ -24,6 +24,7 @@ import (
 
 	operatorv1 "github.com/nvidia/doca-platform/api/operator/v1alpha1"
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
+	dpustate "github.com/nvidia/doca-platform/internal/provisioning/controllers/dpu/state"
 	dutil "github.com/nvidia/doca-platform/internal/provisioning/controllers/dpu/util"
 	cutil "github.com/nvidia/doca-platform/internal/provisioning/controllers/util"
 
@@ -111,6 +112,21 @@ func prepareBF4ISO(ctx context.Context, dpu *provisioningv1.DPU, artifact dutil.
 	}
 
 	return createdPath, nil
+}
+
+// prepareBF4Artifact stores the CMX seed ISO according to the registry layout. A node-local
+// registry needs a copy on every replica before the BMC can safely fetch it through the Service.
+func prepareBF4Artifact(
+	ctx context.Context,
+	dpu *provisioningv1.DPU,
+	artifact dutil.BF4Artifact,
+	state *provisioningv1.DPUStatus,
+	ctrlCtx *dutil.ControllerContext,
+) (string, error) {
+	if ctrlCtx.Options.BFBRegistryNodeLocal {
+		return dpustate.PrepareBF4RegistryArtifact(ctx, dpu, artifact, state, ctrlCtx)
+	}
+	return prepareBF4ISO(ctx, dpu, artifact, state)
 }
 
 // ensureRBAC creates the per-DPU Role and RoleBinding for the DPU agent and returns
@@ -239,7 +255,7 @@ func PrepareBFB(ctx context.Context, dpu *provisioningv1.DPU, ctrlCtx *dutil.Con
 		cutil.SetDPUCondition(state, cutil.NewCondition(provisioningv1.DPUCondBFBPrepared.String(), err, "FailedToGenerateBF4Artifact", err.Error()))
 		return *state, err
 	}
-	artifactPath, prepErr := prepareBF4ISO(ctx, dpu, artifact, state)
+	artifactPath, prepErr := prepareBF4Artifact(ctx, dpu, artifact, state, ctrlCtx)
 	if prepErr != nil {
 		return *state, prepErr
 	}

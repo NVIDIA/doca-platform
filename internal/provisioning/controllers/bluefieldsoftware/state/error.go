@@ -27,7 +27,6 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
 const (
@@ -40,14 +39,20 @@ const (
 )
 
 type blueFieldSoftwareErrorState struct {
-	bfs *provisioningv1.BlueFieldSoftware
+	bfs       *provisioningv1.BlueFieldSoftware
+	nodeLocal bool
 }
 
 func (st *blueFieldSoftwareErrorState) Handle(ctx context.Context, _ client.Client) error {
-	cleanupErr := cleanupInFlightComponentArtifacts(st.bfs)
+	var cleanupErr error
+	if st.nodeLocal {
+		cleanupErr = cleanupNodeLocalInFlightComponentArtifacts(st.bfs)
+	} else {
+		cleanupErr = cleanupInFlightComponentArtifacts(st.bfs)
+	}
 	if isDeleting(st.bfs) {
 		if cleanupErr != nil {
-			log.FromContext(ctx).Error(cleanupErr, "failed to cleanup in-flight component artifacts during deletion")
+			return fmt.Errorf("cleanup in-flight component artifacts during deletion: %w", cleanupErr)
 		}
 		st.bfs.Status.Phase = provisioningv1.BlueFieldSoftwareDeleting
 		conditions.AddFalse(st.bfs, provisioningv1.BlueFieldSoftwareCondDownloaded,
@@ -61,8 +66,6 @@ func (st *blueFieldSoftwareErrorState) Handle(ctx context.Context, _ client.Clie
 	case retryNow:
 		if cleanupErr == nil {
 			st.bfs.Status.Phase = provisioningv1.BlueFieldSoftwareDownloading
-			conditions.AddFalse(st.bfs, provisioningv1.BlueFieldSoftwareCondDownloaded,
-				conditions.ReasonPending, "Retrying download after transient error")
 			return nil
 		}
 	case terminal:
@@ -74,9 +77,16 @@ func (st *blueFieldSoftwareErrorState) Handle(ctx context.Context, _ client.Clie
 				conditions.ReasonFailure, msg)
 		}
 		// In the terminal state a re-download cannot be forced without deleting the
-		// object, so nothing will reuse the downloaded components. Reclaim storage by
-		// removing all of them.
-		cleanupErr = errors.Join(cleanupErr, cleanupCompletedComponentFiles(st.bfs))
+		// object, so reclaim the files owned by this controller. Registry-agent files
+		// remain on their nodes until deletion enters ReleasingFiles.
+		if st.nodeLocal {
+			cleanupErr = errors.Join(
+				cleanupErr,
+				cleanupCompletedComponentFilesForUnits(st.bfs, dpuPLDMComponentUnits(st.bfs)),
+			)
+		} else {
+			cleanupErr = errors.Join(cleanupErr, cleanupCompletedComponentFiles(st.bfs))
+		}
 	case retryLater:
 	}
 

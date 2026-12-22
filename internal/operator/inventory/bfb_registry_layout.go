@@ -20,25 +20,22 @@ import (
 	"slices"
 
 	operatorv1 "github.com/nvidia/doca-platform/api/operator/v1alpha1"
-	"github.com/nvidia/doca-platform/internal/provisioning/bfbregistry"
 
 	corev1 "k8s.io/api/core/v1"
 )
 
-// BFBRegistryLayout is who runs bfb-registry and how its replicas are placed.
+// BFBRegistryLayout is where the replicas of the bfb-registry DaemonSet keep
+// the files.
 type BFBRegistryLayout string
 
 const (
-	// BFBRegistryLayoutProvisioningController is the layout where the
-	// provisioning-controller leader creates a single bfb-registry Pod. It is
-	// used with hostPath, or with a PVC that is not ReadWriteMany. This is the
-	// zero value. The Operator still owns the ConfigMap, the Service and the
-	// server Certificate.
-	BFBRegistryLayoutProvisioningController BFBRegistryLayout = ""
-	// BFBRegistryLayoutSpread is the layout where the Operator also runs the
-	// registry, as a Deployment. It mounts a ReadWriteMany PVC read-only and
-	// spreads replicas across control-plane nodes.
-	BFBRegistryLayoutSpread BFBRegistryLayout = "spread"
+	// BFBRegistryLayoutNodeLocal is the layout where every registry Pod keeps
+	// its own copy of the files in a hostPath on its node. It is used without
+	// a ReadWriteMany BFB PVC. This is the zero value.
+	BFBRegistryLayoutNodeLocal BFBRegistryLayout = ""
+	// BFBRegistryLayoutSharedVolume is the layout where every registry Pod mounts
+	// the ReadWriteMany BFB PVC read-only.
+	BFBRegistryLayoutSharedVolume BFBRegistryLayout = "shared-volume"
 )
 
 // pvcHasReadWriteMany reports whether spec.accessModes contains ReadWriteMany.
@@ -48,37 +45,20 @@ func pvcHasReadWriteMany(pvc *corev1.PersistentVolumeClaim) bool {
 }
 
 // ClassifyBFBRegistryLayout selects the layout from the named BFB PVC. Only a
-// live claim with ReadWriteMany selects spread; pvc is nil when no PVC is
-// configured or the configured one does not exist. volumeClaim is the PVC name
-// the registry Deployment mounts, and is empty unless the layout is spread.
+// live claim with ReadWriteMany selects the shared-volume layout; pvc is nil
+// when no PVC is configured or the configured one does not exist. Any other
+// case selects the node-local layout. volumeClaim is the PVC name the registry
+// mounts, and is empty unless the layout is shared-volume.
 func ClassifyBFBRegistryLayout(pvcName *string, pvc *corev1.PersistentVolumeClaim) (layout BFBRegistryLayout, volumeClaim string) {
-	if pvcName == nil || *pvcName == "" || pvc == nil || !pvcHasReadWriteMany(pvc) {
-		return BFBRegistryLayoutProvisioningController, ""
+	if pvcName != nil && *pvcName != "" && pvc != nil && pvcHasReadWriteMany(pvc) {
+		return BFBRegistryLayoutSharedVolume, *pvcName
 	}
-	return BFBRegistryLayoutSpread, *pvcName
+	return BFBRegistryLayoutNodeLocal, ""
 }
 
-// BFBRegistryReplicasConfigured is spec.provisioningController.registry.replicas,
-// or 0 when the field is unset.
-func BFBRegistryReplicasConfigured(vars Variables) int32 {
-	if vars.DPFProvisioningController.Registry == nil {
-		return 0
-	}
-	return vars.DPFProvisioningController.Registry.Replicas
-}
-
-// bfbRegistryReplicas is the replica count for the Operator-owned registry
-// Deployment. A configured value wins; otherwise the default is used.
-func bfbRegistryReplicas(vars Variables) int32 {
-	if n := BFBRegistryReplicasConfigured(vars); n > 0 {
-		return n
-	}
-	return bfbregistry.DefaultBFBRegistryReplicas
-}
-
-// BFBRegistryDisabled reports whether the bfb-registry is disabled. The Operator then does not run
-// the registry Deployment. It still emits the ConfigMap, the Service and the server Certificate,
-// because the provisioning controller still creates the registry Pod, which needs them.
+// BFBRegistryDisabled reports whether the bfb-registry is disabled. No registry Pod runs then:
+// the Operator does not emit the DaemonSet, and the provisioning controller does not create a
+// registry Pod either.
 func BFBRegistryDisabled(vars Variables) bool {
 	if vars.DisableSystemComponents[operatorv1.BFBRegistryName] {
 		return true
@@ -90,11 +70,9 @@ func BFBRegistryDisabled(vars Variables) bool {
 	return false
 }
 
-// BFBRegistryManagedByOperator reports whether the Operator runs the registry
-// Pods, as a Deployment (spread layout, registry enabled). Otherwise the
-// provisioning controller creates a single registry Pod. It does not decide who
-// owns the ConfigMap, the Service and the server Certificate: the Operator
-// always does.
-func BFBRegistryManagedByOperator(vars Variables) bool {
-	return vars.DPFProvisioningController.BFBRegistryLayout == BFBRegistryLayoutSpread && !BFBRegistryDisabled(vars)
+// BFBRegistryNodeLocal reports whether the Operator runs the registry DaemonSet
+// in the node-local layout. The provisioning controller then gets
+// --bfb-registry-node-local=true.
+func BFBRegistryNodeLocal(vars Variables) bool {
+	return vars.DPFProvisioningController.BFBRegistryLayout == BFBRegistryLayoutNodeLocal && !BFBRegistryDisabled(vars)
 }

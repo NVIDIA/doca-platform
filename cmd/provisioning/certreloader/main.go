@@ -20,6 +20,9 @@ limitations under the License.
 // kubelet syncs the non-subPath Secret volume -> certreloader reloads nginx, so
 // the certificate rotates with no dropped connections.
 //
+// With -ca-dir it also watches the CA bundle that nginx verifies client
+// certificates against, so that a CA rotation takes effect without a restart.
+//
 // kubelet updates the mounted directory by atomically swapping the `..data`
 // symlink, so we watch the directory (not a single file) and debounce the burst
 // of events that one swap produces.
@@ -28,9 +31,12 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
+	"encoding/pem"
 	"flag"
 	"fmt"
 	"log"
+	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
@@ -50,10 +56,12 @@ const (
 
 	certFileName = "tls.crt"
 	keyFileName  = "tls.key"
+	caFileName   = "ca.crt"
 )
 
 type config struct {
 	certDir   string
+	caDir     string
 	nginxBin  string
 	nginxConf string
 	debounce  time.Duration
@@ -62,6 +70,7 @@ type config struct {
 func parseFlags() *config {
 	cfg := &config{}
 	flag.StringVar(&cfg.certDir, "cert-dir", defaultCertDir, "directory containing tls.crt and tls.key to watch")
+	flag.StringVar(&cfg.caDir, "ca-dir", "", "optional directory containing the client CA bundle ca.crt to watch")
 	flag.StringVar(&cfg.nginxBin, "nginx-bin", defaultNginxBin, "path to the nginx binary")
 	flag.StringVar(&cfg.nginxConf, "nginx-conf", defaultNginxConf, "path to the nginx configuration file")
 	flag.DurationVar(&cfg.debounce, "debounce", defaultDebounce, "coalesce filesystem events within this window before reloading")
@@ -99,13 +108,15 @@ func run(ctx context.Context, cfg *config, onChange func()) error {
 		}
 	}()
 
-	// Watch the directory rather than the individual files: kubelet refreshes the
-	// Secret mount by atomically swapping the `..data` symlink, so the leaf files'
-	// own inodes never receive write events.
-	if err := watcher.Add(cfg.certDir); err != nil {
-		return fmt.Errorf("watch %q: %w", cfg.certDir, err)
+	// Watch the directories rather than the individual files: kubelet refreshes
+	// Secret and ConfigMap mounts by atomically swapping the `..data` symlink, so
+	// the leaf files' own inodes never receive write events.
+	for _, dir := range cfg.watchedDirs() {
+		if err := watcher.Add(dir); err != nil {
+			return fmt.Errorf("watch %q: %w", dir, err)
+		}
+		log.Printf("watching %s for certificate changes (debounce=%s)", dir, cfg.debounce)
 	}
-	log.Printf("watching %s for certificate changes (debounce=%s)", cfg.certDir, cfg.debounce)
 
 	var mu sync.Mutex
 	var timer *time.Timer
@@ -146,14 +157,26 @@ func run(ctx context.Context, cfg *config, onChange func()) error {
 	}
 }
 
-// reloadNginx validates the certificate keypair and, only if it parses, sends a
-// graceful reload to the running nginx master. Validating first avoids reloading
-// onto a half-written certificate (e.g. observed mid-swap).
+func (cfg *config) watchedDirs() []string {
+	if cfg.caDir == "" {
+		return []string{cfg.certDir}
+	}
+	return []string{cfg.certDir, cfg.caDir}
+}
+
+// reloadNginx validates the certificate keypair and the CA bundle and, only if
+// they parse, sends a graceful reload to the running nginx master. Validating
+// first avoids reloading onto a half-written file (e.g. observed mid-swap).
 func reloadNginx(cfg *config) error {
 	certPath := filepath.Join(cfg.certDir, certFileName)
 	keyPath := filepath.Join(cfg.certDir, keyFileName)
 	if _, err := tls.LoadX509KeyPair(certPath, keyPath); err != nil {
 		return fmt.Errorf("validate keypair: %w", err)
+	}
+	if cfg.caDir != "" {
+		if err := validateCABundle(filepath.Join(cfg.caDir, caFileName)); err != nil {
+			return fmt.Errorf("validate CA bundle: %w", err)
+		}
 	}
 
 	cmd := exec.Command(cfg.nginxBin, "-c", cfg.nginxConf, "-s", "reload")
@@ -162,5 +185,33 @@ func reloadNginx(cfg *config) error {
 		return fmt.Errorf("nginx -s reload: %w (output: %s)", err, strings.TrimSpace(string(out)))
 	}
 	log.Printf("nginx reloaded successfully after certificate change")
+	return nil
+}
+
+// validateCABundle checks that path holds at least one PEM certificate and
+// nothing that fails to parse as one.
+func validateCABundle(path string) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	count := 0
+	for rest := data; ; {
+		var block *pem.Block
+		block, rest = pem.Decode(rest)
+		if block == nil {
+			break
+		}
+		if block.Type != "CERTIFICATE" {
+			continue
+		}
+		if _, err := x509.ParseCertificate(block.Bytes); err != nil {
+			return fmt.Errorf("parse certificate in %s: %w", path, err)
+		}
+		count++
+	}
+	if count == 0 {
+		return fmt.Errorf("no certificate in %s", path)
+	}
 	return nil
 }

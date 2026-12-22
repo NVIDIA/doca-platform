@@ -129,7 +129,8 @@ type cliFlags struct {
 	dmsImage                           string
 	imagePullSecrets                   string
 	bfbPVC                             string
-	bfbRegistryManagedByOperator       bool
+	bfbRegistryNodeLocal               bool
+	bfbRegistryClientCertDir           string
 	dmsTimeout                         int
 	dmsPodTimeout                      time.Duration
 	syncPeriod                         time.Duration
@@ -190,7 +191,8 @@ func parseFlags() *cliFlags {
 	fs.StringVar(&flags.dmsImage, "dms-image", "", "The image for DMS pod.")
 	fs.StringVar(&flags.imagePullSecrets, "image-pull-secrets", "", "The image pull secrets for pods deployed by this controller.")
 	fs.StringVar(&flags.bfbPVC, "bfb-pvc", "", "The pvc to storage bfb.")
-	fs.BoolVar(&flags.bfbRegistryManagedByOperator, "bfb-registry-managed-by-operator", false, "The DPF Operator runs the bfb-registry Pods as a Deployment (set when the BFB PVC is ReadWriteMany), so this controller does not create the bfb-registry Pod. The Service and the server Certificate are the Operator's either way.")
+	fs.BoolVar(&flags.bfbRegistryNodeLocal, "bfb-registry-node-local", false, "The DPF Operator runs bfb-registry in the node-local layout: every registry Pod keeps its own copy of the files.")
+	fs.StringVar(&flags.bfbRegistryClientCertDir, "bfb-registry-client-cert-dir", bfbregistry.DefaultClientCertDir, "Directory holding the mounted client key pair (tls.crt/tls.key) for the upload server of the node-local bfb-registry Pods.")
 	fs.IntVar(&flags.dmsTimeout, "dms-timeout", 900, "The max timeout execution in seconds of a command if not responding, 0 is unlimited.")
 	fs.DurationVar(&flags.dmsPodTimeout, "dms-pod-timeout", 5*time.Minute, "Timeout for DMS pods")
 	fs.DurationVar(&flags.syncPeriod, "sync-period", 10*time.Minute, "The minimum interval at which watched resources are reconciled.")
@@ -330,7 +332,9 @@ func setupControllers(ctx context.Context, mgr ctrl.Manager, flags *cliFlags, bf
 		BFCFGTemplateFile:                  flags.bfCFGTemplateFile,
 		BFBRegistry:                        bfbRegistry,
 		BFBPVC:                             flags.bfbPVC,
-		BFBRegistryManagedByOperator:       flags.bfbRegistryManagedByOperator,
+		BFBRegistryNodeLocal:               flags.bfbRegistryNodeLocal,
+		BFBRegistryNamespace:               os.Getenv("POD_NAMESPACE"),
+		BFBRegistryClientCertDir:           flags.bfbRegistryClientCertDir,
 		BFBRegistryLoadBalancer:            flags.bfbRegistryLoadBalancerAddress,
 		CustomCASecretName:                 flags.customCASecretName,
 		CATrustBundleConfigMapName:         flags.caTrustBundleConfigMapName,
@@ -363,17 +367,21 @@ func setupControllers(ctx context.Context, mgr ctrl.Manager, flags *cliFlags, bf
 		os.Exit(1)
 	}
 	if err := (&bfb.BFBReconciler{
-		Client:   mgr.GetClient(),
-		Scheme:   mgr.GetScheme(),
-		Recorder: mgr.GetEventRecorderFor(bfb.BFBControllerName),
+		Client:               mgr.GetClient(),
+		Scheme:               mgr.GetScheme(),
+		Recorder:             mgr.GetEventRecorderFor(bfb.BFBControllerName),
+		BFBRegistryNodeLocal: flags.bfbRegistryNodeLocal,
+		BFBRegistryNamespace: os.Getenv("POD_NAMESPACE"),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "BFB")
 		os.Exit(1)
 	}
 	if err := (&bluefieldsoftware.BlueFieldSoftwareReconciler{
-		Client:   mgr.GetClient(),
-		Scheme:   mgr.GetScheme(),
-		Recorder: mgr.GetEventRecorderFor(bluefieldsoftware.BlueFieldSoftwareControllerName),
+		Client:               mgr.GetClient(),
+		Scheme:               mgr.GetScheme(),
+		Recorder:             mgr.GetEventRecorderFor(bluefieldsoftware.BlueFieldSoftwareControllerName),
+		BFBRegistryNodeLocal: flags.bfbRegistryNodeLocal,
+		BFBRegistryNamespace: os.Getenv("POD_NAMESPACE"),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "BlueFieldSoftware")
 		os.Exit(1)
@@ -627,20 +635,6 @@ func main() {
 
 	setupHealthChecks(mgr, ctx)
 	setupInitRunnable(mgr, dpuMap)
-
-	// With a ReadWriteMany BFB PVC the Operator runs the registry as a Deployment;
-	// otherwise the leader creates the registry Pod. The Service and the server
-	// Certificate belong to the Operator in either case.
-	if flags.bfbRegistryManagedByOperator {
-		setupLog.Info("bfb-registry is managed by the DPF Operator; not creating the bfb-registry Pod")
-	} else if err := mgr.Add(&bfbregistry.BFBRegistryRunnable{
-		Client:           mgr.GetClient(),
-		BFBPVC:           flags.bfbPVC,
-		ImagePullSecrets: imagePullSecretsReferences,
-	}); err != nil {
-		setupLog.Error(err, "unable to register bfb-registry runnable")
-		os.Exit(1)
-	}
 
 	setupLog.Info("starting manager")
 	if err := mgr.Start(ctx); err != nil {

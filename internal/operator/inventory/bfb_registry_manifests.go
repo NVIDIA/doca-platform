@@ -19,35 +19,36 @@ package inventory
 import (
 	"fmt"
 	"maps"
+	"slices"
 
 	operatorv1 "github.com/nvidia/doca-platform/api/operator/v1alpha1"
 	"github.com/nvidia/doca-platform/internal/provisioning/bfbregistry"
 
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 const (
-	bfbRegistryContainerName    = "bfb-registry"
-	bfbRegistryCertReloaderName = "cert-reloader"
-	bfbRegistryBFBVolumeName    = "bfb"
-	bfbRegistryHTTPSPortName    = "https"
+	bfbRegistryAgentName      = "registry-agent"
+	bfbRegistryBFBVolumeName  = "bfb"
+	bfbRegistryCAVolumeName   = "ca-trust-bundle"
+	bfbRegistryHTTPSPortName  = "https"
+	bfbRegistryUploadPortName = "upload"
+	bfbRegistryUploadPortEnv  = "NGINX_UPLOAD_PORT"
+	bfbRegistryUploadConfPath = "/nginx/upload.conf.template"
+	bfbRegistryCADirFlag      = "-ca-dir"
 )
 
 // editRegistryObjs returns the bfb-registry objects of the embedded manifest with the edits of the
 // Operator applied.
 //
 // The Operator owns the ConfigMap, the Service and the server Certificate in every mode, so that
-// they do not depend on which Pod serves the registry. The Deployment is only emitted when the BFB
-// PVC is ReadWriteMany and the registry is not disabled; otherwise the provisioning controller
-// creates the registry Pod itself.
-//
-// Disabling the registry does not remove the Service and the Certificate. The provisioning
-// controller still creates the registry Pod then, as it always did (nothing but the Operator
-// layout reads the setting), and that Pod needs the server certificate and the Service to be
-// usable.
+// they do not depend on which Pod serves the registry. The registry Pods are a DaemonSet in both
+// layouts, which is not emitted while the registry is disabled. The ServiceAccount, its RBAC and
+// the client Certificate of the provisioning controller are only emitted for the node-local
+// layout.
 func (p *provisioningControllerObjects) editRegistryObjs(vars Variables, labelsToAdd map[string]string) ([]*unstructured.Unstructured, error) {
 	objs := make([]*unstructured.Unstructured, 0, len(p.bfbRegistryObjects))
 	for i := range p.bfbRegistryObjects {
@@ -62,11 +63,11 @@ func (p *provisioningControllerObjects) editRegistryObjs(vars Variables, labelsT
 		AddForAll(NamespaceEdit(vars.Namespace), LabelsEdit(maps.Clone(labelsToAdd))).
 		AddForKind(ServiceKind, bfbRegistryServiceEdit(vars)).
 		AddForKind(CertificateKind, bfbRegistryCertificateEdit(vars), p.holdLeafIssuerEdit(vars)).
-		AddForKindS(DeploymentKind,
-			ImagePullSecretsEditForDeploymentEdit(vars.ImagePullSecrets...),
+		AddForKindS(DaemonSetKind,
+			ImagePullSecretsEditForDaemonSetEdit(vars.ImagePullSecrets...),
 			NodeAffinityEdit(&controlPlaneNodeAffinity),
 			TolerationsEdit(controlPlaneTolerations),
-			bfbRegistryDeploymentEdit(vars)).
+			bfbRegistryDaemonSetEdit(vars)).
 		Apply(objs)
 	if err != nil {
 		return nil, err
@@ -78,8 +79,13 @@ func (p *provisioningControllerObjects) editRegistryObjs(vars Variables, labelsT
 // inventory for vars.
 func bfbRegistryObjectEmitted(obj *unstructured.Unstructured, vars Variables) bool {
 	switch ObjectKind(obj.GetKind()) {
-	case DeploymentKind:
-		return BFBRegistryManagedByOperator(vars)
+	case DaemonSetKind:
+		return !BFBRegistryDisabled(vars)
+	case ServiceAccountKind, ClusterRoleKind, ClusterRoleBindingKind, RoleKind, RoleBindingKind,
+		ValidatingAdmissionPolicyKind, ValidatingAdmissionPolicyBindingKind:
+		return BFBRegistryNodeLocal(vars)
+	case CertificateKind:
+		return obj.GetName() != bfbregistry.ClientCertName || BFBRegistryNodeLocal(vars)
 	default:
 		return true
 	}
@@ -143,34 +149,76 @@ func bfbRegistryCertificateEdit(vars Variables) UnstructuredEdit {
 	}
 }
 
-// bfbRegistryDeploymentEdit sets the replica count, the images and the BFB PVC on the registry
-// Deployment.
-func bfbRegistryDeploymentEdit(vars Variables) StructuredEdit {
+// bfbRegistryDaemonSetEdit sets the images on the registry DaemonSet. The manifest is the
+// node-local layout, which also gets the name of the CA trust bundle ConfigMap. The shared-volume
+// layout only mounts the BFB PVC read-only, without the registry-agent, the upload server and the
+// identity they need.
+func bfbRegistryDaemonSetEdit(vars Variables) StructuredEdit {
 	return func(obj client.Object) error {
-		deploy, ok := obj.(*appsv1.Deployment)
+		ds, ok := obj.(*appsv1.DaemonSet)
 		if !ok {
-			return fmt.Errorf("unexpected object %s. expected Deployment", obj.GetObjectKind().GroupVersionKind())
+			return fmt.Errorf("unexpected object %s. expected DaemonSet", obj.GetObjectKind().GroupVersionKind())
 		}
 		image := vars.Images[operatorv1.BFBRegistryName.String()]
 		if image == "" {
 			return fmt.Errorf("image for %q not found in variables", operatorv1.BFBRegistryName)
 		}
-		deploy.Spec.Replicas = ptr.To(bfbRegistryReplicas(vars))
-
-		podSpec := &deploy.Spec.Template.Spec
-		for i := range podSpec.Containers {
-			switch podSpec.Containers[i].Name {
-			case bfbRegistryContainerName, bfbRegistryCertReloaderName:
-				podSpec.Containers[i].Image = image
-			}
+		podSpec := &ds.Spec.Template.Spec
+		for i := range podSpec.InitContainers {
+			podSpec.InitContainers[i].Image = image
 		}
+		for i := range podSpec.Containers {
+			podSpec.Containers[i].Image = image
+		}
+
+		if vars.DPFProvisioningController.BFBRegistryLayout != BFBRegistryLayoutSharedVolume {
+			name := vars.CATrustBundleConfigMapName
+			if name == "" {
+				name = operatorv1.DefaultCATrustBundleConfigMapName
+			}
+			for i := range podSpec.Volumes {
+				if podSpec.Volumes[i].Name == bfbRegistryCAVolumeName && podSpec.Volumes[i].ConfigMap != nil {
+					podSpec.Volumes[i].ConfigMap.Name = name
+				}
+			}
+			return nil
+		}
+
 		claim := vars.DPFProvisioningController.BFBRegistryVolumeClaim
 		if claim == "" {
-			return fmt.Errorf("the registry Deployment needs the name of the BFB PVC")
+			return fmt.Errorf("the registry DaemonSet needs the name of the BFB PVC")
 		}
+		// Set rather than cleared: the API server keeps the deprecated serviceAccount field of a
+		// node-local DaemonSet and copies it back into an empty serviceAccountName.
+		podSpec.ServiceAccountName = "default"
+		podSpec.InitContainers = nil
+		podSpec.Containers = slices.DeleteFunc(podSpec.Containers, func(c corev1.Container) bool {
+			return c.Name == bfbRegistryAgentName
+		})
+		for i := range podSpec.Containers {
+			c := &podSpec.Containers[i]
+			c.Env = slices.DeleteFunc(c.Env, func(e corev1.EnvVar) bool { return e.Name == bfbRegistryUploadPortEnv })
+			c.Ports = slices.DeleteFunc(c.Ports, func(p corev1.ContainerPort) bool { return p.Name == bfbRegistryUploadPortName })
+			c.VolumeMounts = slices.DeleteFunc(c.VolumeMounts, func(m corev1.VolumeMount) bool {
+				return m.Name == bfbRegistryCAVolumeName || m.MountPath == bfbRegistryUploadConfPath
+			})
+			for j := range c.VolumeMounts {
+				if c.VolumeMounts[j].Name == bfbRegistryBFBVolumeName {
+					c.VolumeMounts[j].ReadOnly = true
+				}
+			}
+			if k := slices.Index(c.Command, bfbRegistryCADirFlag); k >= 0 && k+1 < len(c.Command) {
+				c.Command = slices.Delete(c.Command, k, k+2)
+			}
+		}
+		podSpec.Volumes = slices.DeleteFunc(podSpec.Volumes, func(v corev1.Volume) bool {
+			return v.Name == bfbRegistryCAVolumeName
+		})
 		for i := range podSpec.Volumes {
-			if podSpec.Volumes[i].Name == bfbRegistryBFBVolumeName && podSpec.Volumes[i].PersistentVolumeClaim != nil {
-				podSpec.Volumes[i].PersistentVolumeClaim.ClaimName = claim
+			if podSpec.Volumes[i].Name == bfbRegistryBFBVolumeName {
+				podSpec.Volumes[i].VolumeSource = corev1.VolumeSource{
+					PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: claim, ReadOnly: true},
+				}
 			}
 		}
 		return nil

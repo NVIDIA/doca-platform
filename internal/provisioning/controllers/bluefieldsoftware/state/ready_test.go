@@ -18,9 +18,12 @@ package state
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
+	butil "github.com/nvidia/doca-platform/internal/provisioning/controllers/bluefieldsoftware/util"
 	"github.com/nvidia/doca-platform/pkg/conditions"
 
 	"github.com/stretchr/testify/assert"
@@ -103,6 +106,33 @@ func TestBlueFieldSoftwareReadyState_MissingFileReopensDownloadAndExtract(t *tes
 	assert.Equal(t, string(conditions.ReasonPending), extracted.Reason)
 	assert.True(t, conditions.IsTrue(bfs, provisioningv1.BlueFieldSoftwareCondInitialized))
 	assert.Nil(t, conditions.Get(bfs, provisioningv1.BlueFieldSoftwareCondReady))
+}
+
+// TestBlueFieldSoftwareReadyState_URLPathMismatchReopensDownloadAndExtract checks that switching
+// from node-local storage back to a shared PVC does not retain the node-local UID-scoped status
+// path merely because the shared-layout destination file still exists on the PVC.
+func TestBlueFieldSoftwareReadyState_URLPathMismatchReopensDownloadAndExtract(t *testing.T) {
+	t.Cleanup(withTestBFBBaseDir(t))
+
+	bfs := bfsInReadyPhase()
+	writeCompletedFwBundle(t, bfs)
+	bfs.Spec.OsIso = testBF4OsIsoURL
+	osISO := componentInfo{URL: bfs.Spec.OsIso, ComponentType: butil.ComponentTypeOSISO}
+	expectedPath := componentDestinationPath(osISO.ComponentType, componentFileName(bfs, osISO))
+	require.NoError(t, os.MkdirAll(filepath.Dir(expectedPath), 0755))
+	require.NoError(t, os.WriteFile(expectedPath, []byte("legacy shared ISO"), 0644))
+	bfs.Status.DownloadedComponents.OsIso = "/bfb/node-local-uid-scoped.iso"
+
+	st := &blueFieldSoftwareReadyState{
+		bfs:      bfs,
+		recorder: record.NewFakeRecorder(5),
+	}
+	require.NoError(t, st.Handle(context.Background(), nil))
+
+	assert.Equal(t, provisioningv1.BlueFieldSoftwareDownloading, bfs.Status.Phase)
+	assert.Empty(t, bfs.Status.DownloadedComponents.OsIso)
+	_, err := os.Stat(expectedPath)
+	require.NoError(t, err, "the existing shared-layout ISO should be reused on the next reconcile")
 }
 
 // TestBlueFieldSoftwareReadyState_DeletionReopensMilestones checks that a deletion seen in the

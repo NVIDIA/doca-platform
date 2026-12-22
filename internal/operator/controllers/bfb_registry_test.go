@@ -29,9 +29,15 @@ import (
 	"github.com/nvidia/doca-platform/pkg/certmanager"
 
 	. "github.com/onsi/gomega"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -74,11 +80,11 @@ func TestResolveBFBRegistryLayout(t *testing.T) {
 		wantLayout inventory.BFBRegistryLayout
 		wantClaim  string
 	}{
-		{name: "unset name uses hostPath under the provisioning controller", pvcName: nil, wantLayout: inventory.BFBRegistryLayoutProvisioningController},
-		{name: "missing pvc stays with the provisioning controller", pvcName: ptr.To("bfb-pvc"), wantLayout: inventory.BFBRegistryLayoutProvisioningController},
-		{name: "RWX pending", pvcName: ptr.To("bfb-pvc"), objs: []client.Object{rwx}, wantLayout: inventory.BFBRegistryLayoutSpread, wantClaim: "bfb-pvc"},
-		{name: "RWX+ROX mix", pvcName: ptr.To("bfb-pvc"), objs: []client.Object{rwxRox}, wantLayout: inventory.BFBRegistryLayoutSpread, wantClaim: "bfb-pvc"},
-		{name: "RWO stays with the provisioning controller", pvcName: ptr.To("bfb-rwo"), objs: []client.Object{rwo}, wantLayout: inventory.BFBRegistryLayoutProvisioningController},
+		{name: "unset name uses the node-local layout", pvcName: nil, wantLayout: inventory.BFBRegistryLayoutNodeLocal},
+		{name: "missing pvc uses the node-local layout", pvcName: ptr.To("bfb-pvc"), wantLayout: inventory.BFBRegistryLayoutNodeLocal},
+		{name: "RWX pending", pvcName: ptr.To("bfb-pvc"), objs: []client.Object{rwx}, wantLayout: inventory.BFBRegistryLayoutSharedVolume, wantClaim: "bfb-pvc"},
+		{name: "RWX+ROX mix", pvcName: ptr.To("bfb-pvc"), objs: []client.Object{rwxRox}, wantLayout: inventory.BFBRegistryLayoutSharedVolume, wantClaim: "bfb-pvc"},
+		{name: "RWO uses the node-local layout", pvcName: ptr.To("bfb-rwo"), objs: []client.Object{rwo}, wantLayout: inventory.BFBRegistryLayoutNodeLocal},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -109,25 +115,6 @@ func TestResolveBFBRegistryLayout(t *testing.T) {
 		}
 		g.Expect(r.resolveBFBRegistryLayout(context.Background(), ns, vars)).To(MatchError(ContainSubstring("get BFB PVC dpf-operator-system/bfb-pvc")))
 	})
-}
-
-func TestLogIgnoredBFBRegistryReplicas(t *testing.T) {
-	g := NewWithT(t)
-	r := &DPFOperatorConfigReconciler{}
-	withReplicas := func(n int32) *inventory.Variables {
-		return &inventory.Variables{DPFProvisioningController: inventory.DPFProvisioningVariables{
-			Registry: &operatorv1.RegistryConfiguration{Replicas: n},
-		}}
-	}
-
-	r.logIgnoredBFBRegistryReplicas(context.Background(), withReplicas(1))
-	g.Expect(r.bfbRegistryReplicasIgnoredLogged).To(BeFalse(), "one replica is what the provisioning controller runs anyway")
-
-	r.logIgnoredBFBRegistryReplicas(context.Background(), withReplicas(3))
-	g.Expect(r.bfbRegistryReplicasIgnoredLogged).To(BeTrue())
-
-	r.logIgnoredBFBRegistryReplicas(context.Background(), withReplicas(0))
-	g.Expect(r.bfbRegistryReplicasIgnoredLogged).To(BeFalse(), "logs again if the setting is changed back")
 }
 
 func TestBFBPVCPredicate(t *testing.T) {
@@ -251,7 +238,7 @@ func testOperatorConfigWithDisabledBFBRegistry() *operatorv1.DPFOperatorConfig {
 
 func TestReconcileSystemComponentsAppliesWhenRegistryDisabledAndBFBPVCReadFails(t *testing.T) {
 	g := NewWithT(t)
-	// Only the PVC read fails: the Operator runs no registry Deployment then, so the layout does not
+	// Only the PVC read fails: the Operator runs no registry DaemonSet then, so the layout does not
 	// matter, but the Service is still rendered and its NodePort is still read from the ConfigMap.
 	c := failingGetClient(g, &corev1.PersistentVolumeClaim{})
 	generated := false
@@ -508,4 +495,165 @@ func TestReconcileSystemComponentsSkipsProvisioningApplyWhenNodePortConfigMapRea
 	err := r.reconcileSystemComponents(context.Background(), testOperatorConfig(), nil, certmanager.IssuerReference{Name: operatorv1.PlatformIssuerName}, certmanagement.MigrationState{})
 	g.Expect(err).To(MatchError(ContainSubstring("get bfb-registry-nodeport ConfigMap")))
 	g.Expect(generated).To(BeFalse(), "a Service rendered without its pinned port would get a new NodePort")
+}
+
+// TestBFBRegistryLayoutTransitions applies the provisioning component to the envtest API server
+// while the BFB PVC changes, and checks that the objects of the previous layout are removed. It
+// starts from the registry Deployment of an earlier release. It creates no DPFOperatorConfig, so the
+// reconciler of the suite leaves the namespace alone.
+func TestBFBRegistryLayoutTransitions(t *testing.T) {
+	g := NewWithT(t)
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "bfb-registry-layout-"}}
+	g.Expect(testClient.Create(ctx, ns)).To(Succeed())
+	for name, mode := range map[string]corev1.PersistentVolumeAccessMode{
+		"bfb-rwx": corev1.ReadWriteMany,
+		"bfb-rwo": corev1.ReadWriteOnce,
+	} {
+		g.Expect(testClient.Create(ctx, &corev1.PersistentVolumeClaim{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns.Name},
+			Spec: corev1.PersistentVolumeClaimSpec{
+				AccessModes: []corev1.PersistentVolumeAccessMode{mode},
+				Resources: corev1.VolumeResourceRequirements{
+					Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")},
+				},
+			},
+		})).To(Succeed())
+	}
+
+	r := &DPFOperatorConfigReconciler{
+		Client:   testClient,
+		Settings: &DPFOperatorConfigReconcilerSettings{SkipWebhook: true},
+	}
+	apply := func(pvc string, registryDisabled bool) {
+		t.Helper()
+		cfg := &operatorv1.DPFOperatorConfig{
+			ObjectMeta: metav1.ObjectMeta{Name: "config", Namespace: ns.Name},
+			Spec: operatorv1.DPFOperatorConfigSpec{
+				DeploymentMode: operatorv1.DeploymentModeHostTrusted,
+				ProvisioningController: &operatorv1.ProvisioningControllerConfiguration{
+					BFBPersistentVolumeClaimName: ptr.To(pvc),
+				},
+			},
+		}
+		vars := inventory.VariablesFromDPFOperatorConfig(reconciler.Defaults, cfg, nil)
+		vars.PlatformCAIssuerRef = certmanager.IssuerReference{Name: operatorv1.PlatformIssuerName}
+		if registryDisabled {
+			if vars.DisableSystemComponents == nil {
+				vars.DisableSystemComponents = map[operatorv1.ComponentName]bool{}
+			}
+			vars.DisableSystemComponents[operatorv1.BFBRegistryName] = true
+		}
+		g.Expect(r.prepareBFBRegistry(ctx, ns.Name, &vars)).To(Succeed())
+		g.Expect(r.generateAndPatchObjects(ctx, reconciler.Inventory.DPFProvisioning, vars)).To(Succeed())
+	}
+	exists := func(obj client.Object, name string) bool {
+		t.Helper()
+		key := client.ObjectKey{Name: name}
+		if _, ok := obj.(*rbacv1.ClusterRole); !ok {
+			if _, ok := obj.(*rbacv1.ClusterRoleBinding); !ok {
+				key.Namespace = ns.Name
+			}
+		}
+		err := testClient.Get(ctx, key, obj)
+		if apierrors.IsNotFound(err) {
+			return false
+		}
+		g.Expect(err).NotTo(HaveOccurred())
+		return true
+	}
+	clientCert := func() client.Object {
+		u := &unstructured.Unstructured{}
+		u.SetGroupVersionKind(schema.GroupVersionKind{Group: "cert-manager.io", Version: "v1", Kind: "Certificate"})
+		return u
+	}
+	expectNodeLocalObjects := func(want bool) {
+		t.Helper()
+		g.Expect(exists(&corev1.ServiceAccount{}, bfbregistry.PodName)).To(Equal(want))
+		g.Expect(exists(&rbacv1.Role{}, "bfb-registry-agent")).To(Equal(want))
+		g.Expect(exists(&rbacv1.RoleBinding{}, "bfb-registry-agent")).To(Equal(want))
+		g.Expect(exists(&rbacv1.ClusterRole{}, "dpf-bfb-registry-agent")).To(Equal(want))
+		g.Expect(exists(&rbacv1.ClusterRoleBinding{}, "dpf-bfb-registry-agent")).To(Equal(want))
+		g.Expect(exists(clientCert(), bfbregistry.ClientCertName)).To(Equal(want))
+	}
+	provisioningArgs := func() []string {
+		t.Helper()
+		d := &appsv1.Deployment{}
+		g.Expect(exists(d, "dpf-provisioning-controller-manager")).To(BeTrue())
+		return d.Spec.Template.Spec.Containers[0].Args
+	}
+	bfbVolume := func(ds *appsv1.DaemonSet) corev1.Volume {
+		t.Helper()
+		for _, v := range ds.Spec.Template.Spec.Volumes {
+			if v.Name == "bfb" {
+				return v
+			}
+		}
+		t.Fatalf("DaemonSet has no bfb volume")
+		return corev1.Volume{}
+	}
+
+	t.Run("an earlier release ran the registry Deployment for a ReadWriteMany PVC", func(t *testing.T) {
+		labels := bfbregistry.RegistryPodLabels()
+		deploy := &appsv1.Deployment{
+			TypeMeta:   metav1.TypeMeta{APIVersion: "apps/v1", Kind: "Deployment"},
+			ObjectMeta: metav1.ObjectMeta{Name: bfbregistry.PodName, Namespace: ns.Name},
+			Spec: appsv1.DeploymentSpec{
+				Selector: &metav1.LabelSelector{MatchLabels: labels},
+				Template: corev1.PodTemplateSpec{
+					ObjectMeta: metav1.ObjectMeta{Labels: labels},
+					Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "bfb-registry", Image: "bfb-registry:old"}}},
+				},
+			},
+		}
+		content, err := runtime.DefaultUnstructuredConverter.ToUnstructured(deploy)
+		g.Expect(err).NotTo(HaveOccurred())
+		previous := inventory.StubComponentWithObjs(operatorv1.ProvisioningControllerName,
+			[]*unstructured.Unstructured{{Object: content}})
+		g.Expect(r.generateAndPatchObjects(ctx, previous, inventory.Variables{Namespace: ns.Name})).To(Succeed())
+		g.Expect(exists(&appsv1.Deployment{}, bfbregistry.PodName)).To(BeTrue())
+	})
+
+	t.Run("the upgrade replaces the Deployment with a DaemonSet on the PVC", func(t *testing.T) {
+		apply("bfb-rwx", false)
+		g.Expect(exists(&appsv1.Deployment{}, bfbregistry.PodName)).To(BeFalse())
+		ds := &appsv1.DaemonSet{}
+		g.Expect(exists(ds, bfbregistry.PodName)).To(BeTrue())
+		g.Expect(bfbVolume(ds).PersistentVolumeClaim).NotTo(BeNil())
+		g.Expect(bfbVolume(ds).PersistentVolumeClaim.ClaimName).To(Equal("bfb-rwx"))
+		expectNodeLocalObjects(false)
+		g.Expect(provisioningArgs()).NotTo(ContainElement("--bfb-registry-node-local=true"))
+	})
+
+	t.Run("a PVC without ReadWriteMany switches the DaemonSet to node-local", func(t *testing.T) {
+		apply("bfb-rwo", false)
+		ds := &appsv1.DaemonSet{}
+		g.Expect(exists(ds, bfbregistry.PodName)).To(BeTrue())
+		g.Expect(bfbVolume(ds).HostPath).NotTo(BeNil())
+		g.Expect(bfbVolume(ds).PersistentVolumeClaim).To(BeNil())
+		g.Expect(ds.Spec.Template.Spec.ServiceAccountName).To(Equal(bfbregistry.PodName))
+		expectNodeLocalObjects(true)
+		g.Expect(provisioningArgs()).To(ContainElement("--bfb-registry-node-local=true"))
+	})
+
+	t.Run("a ReadWriteMany PVC switches the DaemonSet back to the PVC", func(t *testing.T) {
+		apply("bfb-rwx", false)
+		ds := &appsv1.DaemonSet{}
+		g.Expect(exists(ds, bfbregistry.PodName)).To(BeTrue())
+		g.Expect(bfbVolume(ds).HostPath).To(BeNil())
+		g.Expect(bfbVolume(ds).PersistentVolumeClaim).NotTo(BeNil())
+		g.Expect(ds.Spec.Template.Spec.ServiceAccountName).To(Equal("default"))
+		g.Expect(ds.Spec.Template.Spec.InitContainers).To(BeEmpty())
+		g.Expect(ds.Spec.Template.Spec.Containers).NotTo(ContainElement(
+			HaveField("Name", "registry-agent")))
+		expectNodeLocalObjects(false)
+		g.Expect(provisioningArgs()).NotTo(ContainElement("--bfb-registry-node-local=true"))
+	})
+
+	t.Run("disabling the registry removes the DaemonSet and keeps the Service", func(t *testing.T) {
+		apply("bfb-rwo", true)
+		g.Expect(exists(&appsv1.DaemonSet{}, bfbregistry.PodName)).To(BeFalse())
+		expectNodeLocalObjects(false)
+		g.Expect(exists(&corev1.Service{}, bfbregistry.PodName)).To(BeTrue())
+		g.Expect(provisioningArgs()).NotTo(ContainElement("--bfb-registry-node-local=true"))
+	})
 }

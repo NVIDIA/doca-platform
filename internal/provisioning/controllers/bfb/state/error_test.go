@@ -170,11 +170,12 @@ var _ = Describe("BFB Error State Retry Logic", func() {
 				Expect(bfb.Status.Phase).To(Equal(provisioningv1.BFBDownloading),
 					"should transition to Downloading phase for retry")
 
-				// Verify conditions are updated for retry
+				// The controller keeps retry authorization visible until node-local replicas
+				// acknowledge it.
 				downloadedCond := conditions.Get(bfb, provisioningv1.BFBCondDownloaded)
 				Expect(downloadedCond.Status).To(Equal(metav1.ConditionFalse))
-				Expect(downloadedCond.Reason).To(Equal(string(conditions.ReasonPending)))
-				Expect(downloadedCond.Message).To(ContainSubstring("Retrying"))
+				Expect(downloadedCond.Reason).To(Equal(string(conditions.ReasonRetryRequested)))
+				Expect(downloadedCond.Message).To(ContainSubstring("Retry requested"))
 			})
 		})
 
@@ -342,9 +343,9 @@ var _ = Describe("BFB Error State - Full Lifecycle Scenarios", func() {
 			Expect(bfb.Status.Phase).To(Equal(provisioningv1.BFBDownloading),
 				"should transition to Downloading for retry")
 
-			// Verify retry message
+			// The retry authorization remains visible until replicas acknowledge it.
 			downloadedCond := conditions.Get(bfb, provisioningv1.BFBCondDownloaded)
-			Expect(downloadedCond.Message).To(ContainSubstring("Retrying download"))
+			Expect(downloadedCond.Reason).To(Equal(string(conditions.ReasonRetryRequested)))
 		})
 	})
 

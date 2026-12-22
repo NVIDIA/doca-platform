@@ -1,6 +1,82 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  labels:
+    app.kubernetes.io/part-of: bfb-registry
+    dpu.nvidia.com/component: bfb-registry
+  name: dpf-bfb-registry-agent
+spec:
+  failurePolicy: Fail
+  matchConditions:
+  - expression: request.userInfo.username == 'system:serviceaccount:' + request.namespace
+      + ':bfb-registry'
+    name: registry-agent-service-account
+  matchConstraints:
+    resourceRules:
+    - apiGroups:
+      - ""
+      apiVersions:
+      - v1
+      operations:
+      - UPDATE
+      resources:
+      - pods
+  validations:
+  - expression: |-
+      'authentication.kubernetes.io/pod-name' in request.userInfo.extra && request.userInfo.extra['authentication.kubernetes.io/pod-name'].exists(
+
+        name, name == object.metadata.name)
+    message: The bfb-registry ServiceAccount may patch only its own Pod.
+  - expression: |-
+      'authentication.kubernetes.io/pod-uid' in request.userInfo.extra && request.userInfo.extra['authentication.kubernetes.io/pod-uid'].exists(
+
+        uid, uid == string(object.metadata.uid))
+    message: The bfb-registry ServiceAccount token must be bound to the patched Pod.
+  - expression: object.spec == oldObject.spec && object.status == oldObject.status
+      && object.metadata.labels == oldObject.metadata.labels && object.metadata.ownerReferences
+      == oldObject.metadata.ownerReferences && object.metadata.?finalizers.orValue([])
+      == oldObject.metadata.?finalizers.orValue([])
+    message: The registry agent may change only BFB annotations.
+  - expression: |-
+      (!has(object.metadata.annotations) ||
+
+       object.metadata.annotations.all(
+         key, key.startsWith('bfb.provisioning.dpu.nvidia.com/') ||
+         (has(oldObject.metadata.annotations) &&
+          key in oldObject.metadata.annotations &&
+          object.metadata.annotations[key] == oldObject.metadata.annotations[key]))) &&
+      (!has(oldObject.metadata.annotations) ||
+
+       oldObject.metadata.annotations.all(
+         key, key.startsWith('bfb.provisioning.dpu.nvidia.com/') ||
+         (has(object.metadata.annotations) &&
+          key in object.metadata.annotations &&
+          oldObject.metadata.annotations[key] == object.metadata.annotations[key])))
+    message: The registry agent may change only annotations under bfb.provisioning.dpu.nvidia.com/.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  labels:
+    app.kubernetes.io/part-of: bfb-registry
+    dpu.nvidia.com/component: bfb-registry
+  name: dpf-bfb-registry-agent
+spec:
+  policyName: dpf-bfb-registry-agent
+  validationActions:
+  - Deny
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  labels:
+    app.kubernetes.io/part-of: bfb-registry
+    dpu.nvidia.com/component: bfb-registry
+  name: bfb-registry
+---
 apiVersion: v1
 data:
-  nginx.conf: |-
+  nginx.conf: |
     error_log  /dev/stderr notice;
 
     worker_processes  auto;
@@ -34,6 +110,10 @@ data:
         sendfile        on;
         keepalive_timeout  65;
 
+        # Servers that only some registry Pods run, for example upload.conf below. A Pod that
+        # renders none of them leaves the directory empty or missing, which nginx accepts.
+        include /nginx/conf.d/*.conf;
+
         server {
             listen       ${NGINX_HTTPS_PORT} ssl;
             server_name  _;
@@ -57,6 +137,11 @@ data:
                 return 404;
             }
 
+            # Registry-agent state is stored on the artifact hostPath but is not downloadable.
+            location ^~ /bfb/.registry-agent/ {
+                return 404;
+            }
+
             location /bfb {
                 # BFB downloads are the only requests served to a BMC, whose TLS client
                 # is not otherwise observable; log the negotiated protocol and suite here.
@@ -65,7 +150,7 @@ data:
                 # A concat request names its files in the query string, which the location
                 # above does not see. The names are decoded before the files are opened, so a
                 # query string with a percent sign is refused too: no served file needs one.
-                if ($args ~ "bmc-diagnostics/|%") {
+                if ($args ~ "bmc-diagnostics/|\.registry-agent/|%") {
                     return 404;
                 }
                 concat on;
@@ -98,12 +183,131 @@ data:
             }
         }
     }
+  upload.conf: |
+    # Match the complete RFC 2253 subject. Matching a CN between comma separators is unsafe because
+    # an escaped comma in another RDN value could make a different subject contain the same text.
+    map $ssl_client_s_dn $bfb_registry_upload_client {
+        default                                0;
+        "CN=dpf-provisioning-controller"       1;
+    }
+
+    server {
+        listen       ${NGINX_UPLOAD_PORT} ssl;
+        server_name  _;
+
+        ssl_certificate     /etc/bfb-registry/tls/tls.crt;
+        ssl_certificate_key /etc/bfb-registry/tls/tls.key;
+        ssl_protocols       TLSv1.2 TLSv1.3;
+        ssl_ciphers         ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-RSA-CHACHA20-POLY1305;
+        ssl_prefer_server_ciphers on;
+
+        ssl_client_certificate /etc/bfb-registry/ca/ca.crt;
+        ssl_verify_client      on;
+        # The client certificate is issued by an intermediate CA below the root in the bundle.
+        ssl_verify_depth       3;
+
+        # A bf.cfg and a seed.iso are far smaller than this.
+        client_max_body_size 16m;
+
+        access_log /dev/stdout tls;
+
+        # nginx writes the body to client_body_temp_path and renames it to the target, or copies
+        # it next to the target and renames the copy when the two are on different file systems,
+        # so a reader of the target sees either no file or a complete file.
+        location /bfb/bfcfg/ {
+            if ($bfb_registry_upload_client = 0) { return 403; }
+            limit_except PUT DELETE { deny all; }
+            root /;
+            dav_methods PUT DELETE;
+            dav_access  user:rw group:r all:r;
+            create_full_put_path on;
+        }
+
+        location /bfb/user-data/ {
+            if ($bfb_registry_upload_client = 0) { return 403; }
+            limit_except PUT DELETE { deny all; }
+            root /;
+            dav_methods PUT DELETE;
+            dav_access  user:rw group:r all:r;
+            create_full_put_path on;
+        }
+
+        location / {
+            return 404;
+        }
+    }
 kind: ConfigMap
 metadata:
   labels:
     app.kubernetes.io/part-of: bfb-registry
     dpu.nvidia.com/component: bfb-registry
   name: bfb-registry-config
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app.kubernetes.io/part-of: bfb-registry
+    dpu.nvidia.com/component: bfb-registry
+  name: dpf-bfb-registry-agent
+rules:
+- apiGroups:
+  - provisioning.dpu.nvidia.com
+  resources:
+  - bfbs
+  - bluefieldsoftwares
+  verbs:
+  - get
+  - list
+  - watch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  labels:
+    app.kubernetes.io/part-of: bfb-registry
+    dpu.nvidia.com/component: bfb-registry
+  name: dpf-bfb-registry-agent
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: dpf-bfb-registry-agent
+subjects:
+- kind: ServiceAccount
+  name: bfb-registry
+  namespace: dpf-operator-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  labels:
+    app.kubernetes.io/part-of: bfb-registry
+    dpu.nvidia.com/component: bfb-registry
+  name: bfb-registry-agent
+rules:
+- apiGroups:
+  - ""
+  resources:
+  - pods
+  verbs:
+  - get
+  - patch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  labels:
+    app.kubernetes.io/part-of: bfb-registry
+    dpu.nvidia.com/component: bfb-registry
+  name: bfb-registry-agent
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: bfb-registry-agent
+subjects:
+- kind: ServiceAccount
+  name: bfb-registry
+  namespace: dpf-operator-system
 ---
 apiVersion: v1
 kind: Service
@@ -123,53 +327,43 @@ spec:
   type: NodePort
 ---
 apiVersion: apps/v1
-kind: Deployment
+kind: DaemonSet
 metadata:
   labels:
     app.kubernetes.io/part-of: bfb-registry
     dpu.nvidia.com/component: bfb-registry
   name: bfb-registry
 spec:
-  replicas: 1
   selector:
     matchLabels:
       app.kubernetes.io/part-of: bfb-registry
       dpu.nvidia.com/component: bfb-registry
-  strategy:
-    rollingUpdate:
-      maxSurge: 25%
-      maxUnavailable: 25%
-    type: RollingUpdate
   template:
     metadata:
       labels:
         app.kubernetes.io/part-of: bfb-registry
         dpu.nvidia.com/component: bfb-registry
     spec:
-      affinity:
-        podAntiAffinity:
-          preferredDuringSchedulingIgnoredDuringExecution:
-          - podAffinityTerm:
-              labelSelector:
-                matchLabels:
-                  app.kubernetes.io/part-of: bfb-registry
-                  dpu.nvidia.com/component: bfb-registry
-              topologyKey: kubernetes.io/hostname
-            weight: 100
       containers:
       - command:
         - /bin/sh
         - -c
         - envsubst '${NGINX_HTTPS_PORT}' < /nginx/nginx.conf.template > /nginx/nginx.conf
-          && /usr/local/nginx/sbin/nginx -c /nginx/nginx.conf -g "daemon off;"
+          && if [ -n "${NGINX_UPLOAD_PORT}" ]; then mkdir -p /nginx/conf.d && envsubst
+          '${NGINX_UPLOAD_PORT}' < /nginx/upload.conf.template > /nginx/conf.d/upload.conf;
+          fi && exec /usr/local/nginx/sbin/nginx -c /nginx/nginx.conf -g "daemon off;"
         env:
         - name: NGINX_HTTPS_PORT
           value: "8443"
+        - name: NGINX_UPLOAD_PORT
+          value: "8444"
         image: example.com/bfb-registry:v0.1.0
         name: bfb-registry
         ports:
         - containerPort: 8443
           name: https
+        - containerPort: 8444
+          name: upload
         securityContext:
           privileged: true
           runAsGroup: 65532
@@ -177,20 +371,28 @@ spec:
         volumeMounts:
         - mountPath: /bfb
           name: bfb
-          readOnly: true
         - mountPath: /nginx/nginx.conf.template
           name: config
           readOnly: true
           subPath: nginx.conf
+        - mountPath: /nginx/upload.conf.template
+          name: config
+          readOnly: true
+          subPath: upload.conf
         - mountPath: /nginx
           name: nginx-tmp
         - mountPath: /etc/bfb-registry/tls
           name: server-cert
           readOnly: true
+        - mountPath: /etc/bfb-registry/ca
+          name: ca-trust-bundle
+          readOnly: true
       - command:
         - /usr/local/bin/certreloader
         - -cert-dir
         - /etc/bfb-registry/tls
+        - -ca-dir
+        - /etc/bfb-registry/ca
         - -nginx-bin
         - /usr/local/nginx/sbin/nginx
         - -nginx-conf
@@ -208,8 +410,56 @@ spec:
         - mountPath: /etc/bfb-registry/tls
           name: server-cert
           readOnly: true
+        - mountPath: /etc/bfb-registry/ca
+          name: ca-trust-bundle
+          readOnly: true
+      - args:
+        - --bfb-dir=/bfb
+        - --health-probe-bind-address=:8445
+        command:
+        - /usr/local/bin/registryagent
+        env:
+        - name: POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        - name: POD_NAMESPACE
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
+        image: example.com/bfb-registry:v0.1.0
+        name: registry-agent
+        ports:
+        - containerPort: 8445
+          name: health
+        readinessProbe:
+          failureThreshold: 3
+          httpGet:
+            path: /readyz
+            port: health
+          periodSeconds: 5
+        securityContext:
+          runAsGroup: 65532
+          runAsUser: 65532
+        volumeMounts:
+        - mountPath: /bfb
+          name: bfb
+      initContainers:
+      - command:
+        - /bin/sh
+        - -c
+        - chown -R 65532:65532 /bfb
+        image: example.com/bfb-registry:v0.1.0
+        name: prepare-local-storage
+        securityContext:
+          privileged: true
+          runAsUser: 0
+        volumeMounts:
+        - mountPath: /bfb
+          name: bfb
       securityContext:
         fsGroup: 65532
+      serviceAccountName: bfb-registry
       shareProcessNamespace: true
       terminationGracePeriodSeconds: 0
       volumes:
@@ -223,10 +473,21 @@ spec:
           defaultMode: 288
           optional: false
           secretName: bfb-registry-server-cert
-      - name: bfb
-        persistentVolumeClaim:
-          claimName: bfb-pvc
-          readOnly: true
+      - configMap:
+          items:
+          - key: ca.crt
+            path: ca.crt
+          name: dpf-ca-trust-bundle
+        name: ca-trust-bundle
+      - hostPath:
+          path: /var/lib/nvidia/dpf/bfb
+          type: DirectoryOrCreate
+        name: bfb
+  updateStrategy:
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
+    type: RollingUpdate
 ---
 apiVersion: cert-manager.io/v1
 kind: Certificate
@@ -253,3 +514,26 @@ spec:
   - server auth
   - digital signature
   - key encipherment
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  labels:
+    app.kubernetes.io/part-of: bfb-registry
+    dpu.nvidia.com/component: bfb-registry
+  name: dpf-provisioning-registry-client-cert
+spec:
+  commonName: dpf-provisioning-controller
+  duration: 2160h
+  issuerRef:
+    group: cert-manager.io
+    kind: Issuer
+    name: dpf-platform-issuer
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  renewBefore: 720h
+  secretName: dpf-provisioning-registry-client-secret
+  usages:
+  - client auth
+  - digital signature

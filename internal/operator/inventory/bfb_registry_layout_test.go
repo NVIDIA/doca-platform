@@ -56,12 +56,12 @@ func TestClassifyBFBRegistryLayout(t *testing.T) {
 		wantLayout BFBRegistryLayout
 		wantClaim  string
 	}{
-		{name: "unset name", pvcName: nil, pvc: rwx, wantLayout: BFBRegistryLayoutProvisioningController, wantClaim: ""},
-		{name: "empty name", pvcName: ptr.To(""), pvc: rwx, wantLayout: BFBRegistryLayoutProvisioningController, wantClaim: ""},
-		{name: "missing pvc", pvcName: &pvcName, pvc: nil, wantLayout: BFBRegistryLayoutProvisioningController, wantClaim: ""},
-		{name: "RWO", pvcName: &pvcName, pvc: rwo, wantLayout: BFBRegistryLayoutProvisioningController, wantClaim: ""},
-		{name: "RWX pending", pvcName: &pvcName, pvc: rwx, wantLayout: BFBRegistryLayoutSpread, wantClaim: pvcName},
-		{name: "RWX+ROX mix", pvcName: &pvcName, pvc: rwxRox, wantLayout: BFBRegistryLayoutSpread, wantClaim: pvcName},
+		{name: "unset name", pvcName: nil, pvc: rwx, wantLayout: BFBRegistryLayoutNodeLocal, wantClaim: ""},
+		{name: "empty name", pvcName: ptr.To(""), pvc: rwx, wantLayout: BFBRegistryLayoutNodeLocal, wantClaim: ""},
+		{name: "missing pvc", pvcName: &pvcName, pvc: nil, wantLayout: BFBRegistryLayoutNodeLocal, wantClaim: ""},
+		{name: "RWO", pvcName: &pvcName, pvc: rwo, wantLayout: BFBRegistryLayoutNodeLocal, wantClaim: ""},
+		{name: "RWX pending", pvcName: &pvcName, pvc: rwx, wantLayout: BFBRegistryLayoutSharedVolume, wantClaim: pvcName},
+		{name: "RWX+ROX mix", pvcName: &pvcName, pvc: rwxRox, wantLayout: BFBRegistryLayoutSharedVolume, wantClaim: pvcName},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -71,31 +71,6 @@ func TestClassifyBFBRegistryLayout(t *testing.T) {
 			g.Expect(claim).To(Equal(tt.wantClaim))
 		})
 	}
-}
-
-func TestBFBRegistryReplicasConfigured(t *testing.T) {
-	g := NewWithT(t)
-	g.Expect(BFBRegistryReplicasConfigured(Variables{})).To(Equal(int32(0)))
-	g.Expect(BFBRegistryReplicasConfigured(Variables{
-		DPFProvisioningController: DPFProvisioningVariables{
-			Registry: &operatorv1.RegistryConfiguration{},
-		},
-	})).To(Equal(int32(0)))
-	g.Expect(BFBRegistryReplicasConfigured(Variables{
-		DPFProvisioningController: DPFProvisioningVariables{
-			Registry: &operatorv1.RegistryConfiguration{Replicas: 3},
-		},
-	})).To(Equal(int32(3)))
-}
-
-func TestBFBRegistryReplicas(t *testing.T) {
-	g := NewWithT(t)
-	g.Expect(bfbRegistryReplicas(Variables{})).To(Equal(int32(1)))
-	g.Expect(bfbRegistryReplicas(Variables{
-		DPFProvisioningController: DPFProvisioningVariables{
-			Registry: &operatorv1.RegistryConfiguration{Replicas: 2},
-		},
-	})).To(Equal(int32(2)))
 }
 
 func TestBFBRegistryDisabled(t *testing.T) {
@@ -117,24 +92,25 @@ func TestBFBRegistryDisabled(t *testing.T) {
 	})).To(BeTrue())
 }
 
-func TestBFBRegistryManagedByOperator(t *testing.T) {
+func TestBFBRegistryNodeLocal(t *testing.T) {
 	g := NewWithT(t)
-	spread := Variables{DPFProvisioningController: DPFProvisioningVariables{BFBRegistryLayout: BFBRegistryLayoutSpread}}
-	g.Expect(BFBRegistryManagedByOperator(spread)).To(BeTrue())
-	g.Expect(BFBRegistryManagedByOperator(Variables{})).To(BeFalse())
-
-	disabled := spread
-	disabled.DisableSystemComponents = map[operatorv1.ComponentName]bool{operatorv1.BFBRegistryName: true}
-	g.Expect(BFBRegistryManagedByOperator(disabled)).To(BeFalse())
+	g.Expect(BFBRegistryNodeLocal(Variables{})).To(BeTrue())
+	sharedVolume := Variables{DPFProvisioningController: DPFProvisioningVariables{BFBRegistryLayout: BFBRegistryLayoutSharedVolume}}
+	g.Expect(BFBRegistryNodeLocal(sharedVolume)).To(BeFalse())
+	disabled := Variables{DisableSystemComponents: map[operatorv1.ComponentName]bool{operatorv1.BFBRegistryName: true}}
+	g.Expect(BFBRegistryNodeLocal(disabled)).To(BeFalse())
 }
 
 // The BMC diagnostics archives are on the BFB volume, which the registry serves without a login.
 func TestBFBRegistryDoesNotServeTheBMCDiagnostics(t *testing.T) {
 	g := NewWithT(t)
 	g.Expect(string(bfbRegistryData)).To(MatchRegexp(`location \^~ /bfb/bmc-diagnostics/ \{\s+return 404;`))
+	g.Expect(string(bfbRegistryData)).To(MatchRegexp(`location \^~ /bfb/\.registry-agent/ \{\s+return 404;`))
 	// A concat request names its files in the query string, which no location sees. Both rules
-	// name the directory, with its slash, so an image called bmc-diagnostics-1.bfb is still served.
+	// name the private directories with their slash, so similarly named images are still served.
 	// The concat module decodes the names, so an encoded name would pass the rule: no file DPF
 	// asks for needs encoding, and a query string with a percent sign is refused.
-	g.Expect(string(bfbRegistryData)).To(MatchRegexp(`if \(\$args ~ "bmc-diagnostics/\|%"\) \{\s+return 404;`))
+	g.Expect(string(bfbRegistryData)).To(MatchRegexp(
+		`if \(\$args ~ "bmc-diagnostics/\|\\\.registry-agent/\|%"\) \{\s+return 404;`,
+	))
 }

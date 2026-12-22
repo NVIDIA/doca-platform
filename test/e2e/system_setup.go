@@ -608,13 +608,13 @@ func DeployDPFSystemComponents(ctx context.Context, input DeployDPFSystemCompone
 	}).WithTimeout(300 * time.Second).Should(Succeed())
 
 	if isGinkgoLabelApplied(Domain.ZeroTrust) && !isUpgradeInstallPhase() {
-		By("Verify bfb-registry Service and pods (created by provisioning controller leader)")
+		By("Verify bfb-registry Service and pods (run by the DPF Operator)")
 		Eventually(func(g Gomega) {
 			svc := &corev1.Service{}
 			g.Expect(testClient.Get(ctx, client.ObjectKey{
 				Namespace: input.systemNamespace,
 				Name:      "bfb-registry",
-			}, svc)).To(Succeed(), "bfb-registry Service should be created by provisioning controller leader")
+			}, svc)).To(Succeed(), "bfb-registry Service should be created by the DPF Operator")
 			g.Expect(svc.Spec.Ports).ToNot(BeEmpty())
 			pods := &corev1.PodList{}
 			g.Expect(testClient.List(ctx, pods,

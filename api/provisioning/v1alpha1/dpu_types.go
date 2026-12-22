@@ -444,6 +444,11 @@ const (
 	DPUOutdatedReasonBlueFieldSoftware = "OutdatedBlueFieldSoftware"
 )
 
+// DPUReasonWaitingForBFBRegistry is the reason of the BFBPrepared condition
+// while a serving bfb-registry replica of the node-local layout does not
+// have the files of the DPU yet.
+const DPUReasonWaitingForBFBRegistry = "WaitingForBFBRegistry"
+
 // DPUOutdated reports that the DPU has drifted from its owning DPUSet's
 // DPUTemplate in a way that requires the DPU to be reprovisioned. The struct
 // is presence-based: when the DPU matches the template, DPUStatus.Outdated is

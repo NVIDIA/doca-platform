@@ -108,13 +108,18 @@ func FilenameFromHTTPURL(rawURL string) string {
 // different BlueFieldSoftware objects never collide under the shared components dir.
 func ComponentDownloadFilename(bfs *provisioningv1.BlueFieldSoftware, componentType ComponentType, specValue string) string {
 	if name := FilenameFromHTTPURL(specValue); name != "" {
-		return fmt.Sprintf("%s-%s-%s", bfs.Namespace, bfs.Name, name)
+		return fmt.Sprintf("%s-%s", componentOwnerName(*bfs), name)
 	}
 	return GenerateComponentTaskName(*bfs, componentType)
 }
 
 func GenerateComponentTaskName(bfs provisioningv1.BlueFieldSoftware, componentType ComponentType) string {
-	return fmt.Sprintf("%s-%s-%s", bfs.Namespace, bfs.Name, componentType)
+	return fmt.Sprintf("%s-%s", componentOwnerName(bfs), componentType)
+}
+
+func componentOwnerName(bfs provisioningv1.BlueFieldSoftware) string {
+	// Keep the original "-" separator so upgrades continue to find existing shared-storage files.
+	return fmt.Sprintf("%s-%s", bfs.Namespace, bfs.Name)
 }
 
 // PldmTaskName returns the download task name for the DPU PLDM bundle of a specific
@@ -134,9 +139,9 @@ func PldmTaskName(bfs *provisioningv1.BlueFieldSoftware, psid string) string {
 func PldmComponentFilename(bfs *provisioningv1.BlueFieldSoftware, psid, url string) string {
 	if name := FilenameFromHTTPURL(url); name != "" {
 		if psid == "" {
-			return fmt.Sprintf("%s-%s-%s", bfs.Namespace, bfs.Name, name)
+			return fmt.Sprintf("%s-%s", componentOwnerName(*bfs), name)
 		}
-		return fmt.Sprintf("%s-%s-%s-%s", bfs.Namespace, bfs.Name, psid, name)
+		return fmt.Sprintf("%s-%s-%s", componentOwnerName(*bfs), psid, name)
 	}
 	return PldmTaskName(bfs, psid)
 }

@@ -49,6 +49,40 @@ import (
 // exercise the per-component retry/status helpers (which now key off componentInfo).
 func ci(ct butil.ComponentType) componentInfo { return componentInfo{ComponentType: ct} }
 
+func TestCancelDownloadsUsesOwnerScopedTaskName(t *testing.T) {
+	first := &provisioningv1.BlueFieldSoftware{ObjectMeta: metav1.ObjectMeta{
+		Namespace: "a",
+		Name:      "b-c",
+		UID:       types.UID("first-uid"),
+	}}
+	second := &provisioningv1.BlueFieldSoftware{ObjectMeta: metav1.ObjectMeta{
+		Namespace: "a-b",
+		Name:      "c",
+		UID:       types.UID("second-uid"),
+	}}
+	unit := componentInfo{
+		ComponentType: butil.ComponentTypeFwBundle,
+		Key:           "MT_0000001234",
+	}
+	firstTaskName := componentTaskName(first, unit)
+	secondTaskName := componentTaskName(second, unit)
+	require.NotEqual(t, firstTaskName, secondTaskName)
+
+	secondContext, cancelSecond := context.WithCancel(context.Background())
+	butil.DownloadingTaskMap.Store(secondTaskName+"cancel", cancelSecond)
+	t.Cleanup(func() {
+		cancelSecond()
+		butil.DownloadingTaskMap.Delete(secondTaskName + "cancel")
+	})
+
+	assert.True(t, cancelDownloadsForUnits(first, []componentInfo{unit}))
+	select {
+	case <-secondContext.Done():
+		t.Fatal("canceling the first resource canceled the second resource's download")
+	default:
+	}
+}
+
 // TestHandle_ReassertsInitializedBeforeDeletion checks that the Downloading phase re-asserts the
 // Initialized milestone it implies, even on the deletion path, since the Initializing handler
 // never runs again for the object.
@@ -357,14 +391,14 @@ func TestGetRetryKey(t *testing.T) {
 			namespace: "test-ns",
 			bfsName:   "test-bfs",
 			component: componentInfo{ComponentType: butil.ComponentTypeOSISO},
-			expected:  "test-ns/test-bfs/test-ns-test-bfs-osiso",
+			expected:  "test-uid/test-ns-test-bfs-osiso",
 		},
 		{
 			name:      "PldmFwBundle component is keyed per PSID",
 			namespace: "test-ns",
 			bfsName:   "test-bfs",
 			component: componentInfo{ComponentType: butil.ComponentTypeFwBundle, Key: "MT_0000001665"},
-			expected:  "test-ns/test-bfs/test-ns-test-bfs-fwbundle-MT_0000001665",
+			expected:  "test-uid/test-ns-test-bfs-fwbundle-MT_0000001665",
 		},
 	}
 
@@ -374,6 +408,7 @@ func TestGetRetryKey(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      tt.bfsName,
 					Namespace: tt.namespace,
+					UID:       types.UID("test-uid"),
 				},
 			}
 
@@ -1054,7 +1089,7 @@ func TestBlueFieldSoftwareErrorState_CancelsInFlightDownloads(t *testing.T) {
 	}
 
 	osIsoFileName := butil.ComponentDownloadFilename(bfs, butil.ComponentTypeOSISO, server.URL)
-	taskName := butil.GenerateComponentTaskName(*bfs, butil.ComponentTypeOSISO)
+	taskName := componentTaskName(bfs, componentInfo{ComponentType: butil.ComponentTypeOSISO})
 
 	taskCtx, cancel := context.WithCancel(context.Background())
 	butil.DownloadingTaskMap.Store(taskName+"cancel", cancel)
@@ -1075,7 +1110,15 @@ func TestBlueFieldSoftwareErrorState_CancelsInFlightDownloads(t *testing.T) {
 	downloadFuture := loadDownloadFuture(t, taskName)
 
 	st := &blueFieldSoftwareErrorState{bfs: bfs}
-	require.NoError(t, st.Handle(context.Background(), nil))
+	handleErr := st.Handle(context.Background(), nil)
+	if handleErr != nil {
+		require.ErrorIs(t, handleErr, errDownloadsStopping)
+	}
+	assert.Equal(t, provisioningv1.BlueFieldSoftwareError, bfs.Status.Phase)
+	waitForDownloadFutureDone(t, downloadFuture)
+	if handleErr != nil {
+		require.NoError(t, st.Handle(context.Background(), nil))
+	}
 
 	tmpPattern := filepath.Join(
 		filepath.Dir(componentDestinationPath(butil.ComponentTypeOSISO, osIsoFileName)),
@@ -1087,8 +1130,6 @@ func TestBlueFieldSoftwareErrorState_CancelsInFlightDownloads(t *testing.T) {
 		require.NoError(t, globErr)
 		return len(matches) == 0
 	}, 5*time.Second, 100*time.Millisecond, "partial .tmp files should be removed in Error state")
-
-	waitForDownloadFutureDone(t, downloadFuture)
 
 	butil.DownloadingTaskMap.Delete(taskName)
 	butil.DownloadingTaskMap.Delete(taskName + "cancel")
@@ -1184,7 +1225,7 @@ func TestBlueFieldSoftwareErrorState_CancelsDownloadsOnDelete(t *testing.T) {
 	}
 
 	osIsoFileName := butil.ComponentDownloadFilename(bfs, butil.ComponentTypeOSISO, server.URL)
-	taskName := butil.GenerateComponentTaskName(*bfs, butil.ComponentTypeOSISO)
+	taskName := componentTaskName(bfs, componentInfo{ComponentType: butil.ComponentTypeOSISO})
 
 	taskCtx, cancel := context.WithCancel(context.Background())
 	butil.DownloadingTaskMap.Store(taskName+"cancel", cancel)
@@ -1198,15 +1239,23 @@ func TestBlueFieldSoftwareErrorState_CancelsDownloadsOnDelete(t *testing.T) {
 	downloadFuture := loadDownloadFuture(t, taskName)
 
 	st := &blueFieldSoftwareErrorState{bfs: bfs}
-	require.NoError(t, st.Handle(context.Background(), nil))
+	handleErr := st.Handle(context.Background(), nil)
+	if handleErr != nil {
+		require.ErrorIs(t, handleErr, errDownloadsStopping)
+		assert.Equal(t, provisioningv1.BlueFieldSoftwareError, bfs.Status.Phase)
+	} else {
+		assert.Equal(t, provisioningv1.BlueFieldSoftwareDeleting, bfs.Status.Phase)
+	}
+	waitForDownloadFutureDone(t, downloadFuture)
+	if handleErr != nil {
+		require.NoError(t, st.Handle(context.Background(), nil))
+	}
 	assert.Equal(t, provisioningv1.BlueFieldSoftwareDeleting, bfs.Status.Phase)
 
 	require.Eventually(t, func() bool {
 		_, ok := butil.DownloadingTaskMap.Load(taskName + "cancel")
 		return !ok
 	}, 5*time.Second, 100*time.Millisecond, "download cancel func should be removed after delete transition")
-
-	waitForDownloadFutureDone(t, downloadFuture)
 
 	butil.DownloadingTaskMap.Delete(taskName)
 	butil.DownloadingTaskMap.Delete(taskName + "cancel")

@@ -25,6 +25,7 @@ import (
 	operatorv1 "github.com/nvidia/doca-platform/api/operator/v1alpha1"
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	"github.com/nvidia/doca-platform/pkg/conditions"
+	e2ebfbregistry "github.com/nvidia/doca-platform/test/e2e/provisioning/bfbregistry"
 	testutils "github.com/nvidia/doca-platform/test/utils"
 	"github.com/nvidia/doca-platform/test/utils/dpuagent"
 
@@ -310,6 +311,16 @@ func CreateProvisioningDPUCluster(ctx context.Context, input *systemTestInput) {
 		g.Expect(conditions.IsTrue(bfb, provisioningv1.BFBCondReady)).To(BeTrue(),
 			"BFB Ready condition should be True for the current generation")
 	}).WithTimeout(10 * time.Minute).WithPolling(time.Second).Should(Succeed())
+
+	e2ebfbregistry.ValidateProvisioningImageOnRegistryReplicas(
+		ctx,
+		input.client,
+		hostClusterRESTClient,
+		input.restConfig,
+		dpfOperatorSystemNamespace,
+		input.bfb,
+		nil,
+	)
 }
 
 func CreateProvisioningDPUSet(ctx context.Context, input *systemTestInput) {
@@ -498,6 +509,8 @@ func DeleteProvisioning(ctx context.Context, input *systemTestInput) {
 	By(fmt.Sprintf("  Prerequisites:       %d", provisioningExpected.Prerequisites))
 	By("=====================================")
 
+	artifacts := e2ebfbregistry.CollectDPUArtifacts(ctx, input.client)
+
 	By(fmt.Sprintf("Deleting DPUSet %s/%s", input.dpuSet.Namespace, input.dpuSet.Name))
 	Eventually(func(g Gomega) {
 		dpuset := &provisioningv1.DPUSet{}
@@ -533,6 +546,15 @@ func DeleteProvisioning(ctx context.Context, input *systemTestInput) {
 		g.Expect(dpus.Items).To(BeEmpty(),
 			"All DPU objects should be cleaned up after DPUSet deletion")
 	}).WithTimeout(10 * time.Minute).WithPolling(time.Second).Should(Succeed())
+
+	e2ebfbregistry.ValidateDPUArtifactsRemoved(
+		ctx,
+		input.client,
+		hostClusterRESTClient,
+		input.restConfig,
+		dpfOperatorSystemNamespace,
+		artifacts,
+	)
 
 	By("Waiting for K8s nodes to be removed from DPU cluster")
 	nodesDeleteTracker := NewByTracker()

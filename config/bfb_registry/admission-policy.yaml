@@ -1,0 +1,65 @@
+# Limit the node-local registry agent to changing only its own Pod's BFB annotations. The Role
+# grants patch on Pods in the namespace because RBAC resourceNames cannot follow DaemonSet Pod
+# names; this policy applies the per-Pod and per-field restriction at admission time.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: dpf-bfb-registry-agent
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups:
+      - ""
+      apiVersions:
+      - v1
+      operations:
+      - UPDATE
+      resources:
+      - pods
+  matchConditions:
+  - name: registry-agent-service-account
+    expression: >-
+      request.userInfo.username ==
+      'system:serviceaccount:' + request.namespace + ':bfb-registry'
+  validations:
+  - expression: >-
+      'authentication.kubernetes.io/pod-name' in request.userInfo.extra &&
+      request.userInfo.extra['authentication.kubernetes.io/pod-name'].exists(
+        name, name == object.metadata.name)
+    message: The bfb-registry ServiceAccount may patch only its own Pod.
+  - expression: >-
+      'authentication.kubernetes.io/pod-uid' in request.userInfo.extra &&
+      request.userInfo.extra['authentication.kubernetes.io/pod-uid'].exists(
+        uid, uid == string(object.metadata.uid))
+    message: The bfb-registry ServiceAccount token must be bound to the patched Pod.
+  - expression: >-
+      object.spec == oldObject.spec &&
+      object.status == oldObject.status &&
+      object.metadata.labels == oldObject.metadata.labels &&
+      object.metadata.ownerReferences == oldObject.metadata.ownerReferences &&
+      object.metadata.?finalizers.orValue([]) == oldObject.metadata.?finalizers.orValue([])
+    message: The registry agent may change only BFB annotations.
+  - expression: >-
+      (!has(object.metadata.annotations) ||
+       object.metadata.annotations.all(
+         key, key.startsWith('bfb.provisioning.dpu.nvidia.com/') ||
+         (has(oldObject.metadata.annotations) &&
+          key in oldObject.metadata.annotations &&
+          object.metadata.annotations[key] == oldObject.metadata.annotations[key]))) &&
+      (!has(oldObject.metadata.annotations) ||
+       oldObject.metadata.annotations.all(
+         key, key.startsWith('bfb.provisioning.dpu.nvidia.com/') ||
+         (has(object.metadata.annotations) &&
+          key in object.metadata.annotations &&
+          oldObject.metadata.annotations[key] == object.metadata.annotations[key])))
+    message: The registry agent may change only annotations under bfb.provisioning.dpu.nvidia.com/.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: dpf-bfb-registry-agent
+spec:
+  policyName: dpf-bfb-registry-agent
+  validationActions:
+  - Deny

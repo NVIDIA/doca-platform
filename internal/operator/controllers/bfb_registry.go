@@ -39,18 +39,17 @@ import (
 // prepareBFBRegistry is the bfb-registry work that must finish before the
 // provisioning-controller component is applied. It fills vars with what the
 // manifests depend on:
-//   - the layout: a ReadWriteMany BFB PVC makes the Operator own the registry
-//     Deployment (spread layout), anything else leaves the registry Pod to the
-//     provisioning controller;
+//   - the layout: a ReadWriteMany BFB PVC selects the shared-volume layout,
+//     anything else the node-local layout;
 //   - the NodePort to pin on the bfb-registry Service (see readBFBRegistryNodePort).
 //
-// Any failure skips the apply: an unknown layout would flip the Deployment owner
-// and prune live objects, and an unreadable NodePort ConfigMap would let the
-// Service be re-allocated a different port. Disabled provisioning skips this so a
-// read cannot block the inventory that removes the currently applied registry
-// objects. A disabled registry skips the layout only: the Operator runs no
-// Deployment then, so the BFB PVC does not matter, but the Service is still
-// rendered and keeps its port.
+// Any failure skips the apply: an unknown layout would switch the storage of
+// the registry DaemonSet and prune live objects, and an unreadable NodePort
+// ConfigMap would let the Service be re-allocated a different port. Disabled
+// provisioning skips this so a read cannot block the inventory that removes the
+// currently applied registry objects. A disabled registry skips the layout
+// only: the Operator runs no DaemonSet then, so the BFB PVC does not matter,
+// but the Service is still rendered and keeps its port.
 func (r *DPFOperatorConfigReconciler) prepareBFBRegistry(ctx context.Context, namespace string, vars *inventory.Variables) error {
 	if vars.DisableSystemComponents[operatorv1.ProvisioningControllerName] {
 		return nil
@@ -58,11 +57,6 @@ func (r *DPFOperatorConfigReconciler) prepareBFBRegistry(ctx context.Context, na
 	if !inventory.BFBRegistryDisabled(*vars) {
 		if err := r.resolveBFBRegistryLayout(ctx, namespace, vars); err != nil {
 			return err
-		}
-		if vars.DPFProvisioningController.BFBRegistryLayout == inventory.BFBRegistryLayoutSpread {
-			r.bfbRegistryReplicasIgnoredLogged = false
-		} else {
-			r.logIgnoredBFBRegistryReplicas(ctx, vars)
 		}
 	}
 	return r.readBFBRegistryNodePort(ctx, namespace, vars)
@@ -101,9 +95,8 @@ func (r *DPFOperatorConfigReconciler) readBFBRegistryNodePort(ctx context.Contex
 }
 
 // resolveBFBRegistryLayout classifies the named BFB PVC. A configured PVC that
-// does not exist yet is not an error: the registry stays with the provisioning
-// controller (its Pod waits for the claim, as without the Operator) and the PVC
-// watch re-evaluates once the claim appears.
+// does not exist yet is not an error: the registry runs in the node-local
+// layout and the PVC watch re-evaluates once the claim appears.
 func (r *DPFOperatorConfigReconciler) resolveBFBRegistryLayout(ctx context.Context, namespace string, vars *inventory.Variables) error {
 	pvcName := vars.DPFProvisioningController.BFBPersistentVolumeClaimName
 	var pvc *corev1.PersistentVolumeClaim
@@ -112,7 +105,7 @@ func (r *DPFOperatorConfigReconciler) resolveBFBRegistryLayout(ctx context.Conte
 		err := r.Get(ctx, types.NamespacedName{Namespace: namespace, Name: *pvcName}, got)
 		switch {
 		case apierrors.IsNotFound(err):
-			ctrllog.FromContext(ctx).Info("BFB PVC not found; the provisioning controller keeps ownership of bfb-registry until it exists",
+			ctrllog.FromContext(ctx).Info("BFB PVC not found; bfb-registry runs as without a PVC until it exists",
 				"namespace", namespace, "name", *pvcName)
 		case err != nil:
 			return fmt.Errorf("get BFB PVC %s/%s: %w", namespace, *pvcName, err)
@@ -124,23 +117,6 @@ func (r *DPFOperatorConfigReconciler) resolveBFBRegistryLayout(ctx context.Conte
 	vars.DPFProvisioningController.BFBRegistryLayout = layout
 	vars.DPFProvisioningController.BFBRegistryVolumeClaim = claim
 	return nil
-}
-
-// logIgnoredBFBRegistryReplicas tells the user once that registry.replicas has
-// no effect while the provisioning controller runs the registry: that is a
-// single Pod. Only a ReadWriteMany BFB PVC enables multiple replicas.
-func (r *DPFOperatorConfigReconciler) logIgnoredBFBRegistryReplicas(ctx context.Context, vars *inventory.Variables) {
-	replicas := inventory.BFBRegistryReplicasConfigured(*vars)
-	if replicas <= 1 {
-		r.bfbRegistryReplicasIgnoredLogged = false
-		return
-	}
-	if r.bfbRegistryReplicasIgnoredLogged {
-		return
-	}
-	r.bfbRegistryReplicasIgnoredLogged = true
-	ctrllog.FromContext(ctx).Info("spec.provisioningController.registry.replicas is ignored: multiple bfb-registry replicas need a ReadWriteMany PVC in spec.provisioningController.bfbPVCName; running a single bfb-registry Pod",
-		"replicas", replicas)
 }
 
 // bfbPVCToDPFOperatorConfig requeues the operator config when a PVC in the

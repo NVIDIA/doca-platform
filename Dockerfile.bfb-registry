@@ -66,7 +66,7 @@ RUN tar -czf nginx-http-concat.tar.gz nginx-http-concat
 WORKDIR /workspace/nginx-release-${nginx_version}
 # Configure and build in one RUN step: a configure result is then only cached
 # together with a successful build of it.
-RUN auto/configure --add-module=/workspace/nginx-http-concat --with-http_ssl_module && \
+RUN auto/configure --add-module=/workspace/nginx-http-concat --with-http_ssl_module --with-http_dav_module && \
     make -j $(nproc) && \
     make install
 
@@ -141,7 +141,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 RUN --mount=type=cache,target=/root/.cache/go-build \
     --mount=type=bind,source=Makefile,target=Makefile \
     --mount=type=bind,source=hack/tools/tools.mk,target=hack/tools/tools.mk \
-    GOFLAGS="-mod=vendor" make binary-dpuagent binary-pldmunpackserver binary-dpu-hw-agent binary-spiffe-helper binary-certreloader
+    GOFLAGS="-mod=vendor" make binary-dpuagent binary-pldmunpackserver binary-dpu-hw-agent binary-spiffe-helper binary-certreloader binary-registryagent
 
 # Copy the go source code so it can be distributed in the final image.
 RUN mkdir src && \
@@ -266,5 +266,8 @@ COPY --chown=root:root --chmod=755 --from=dpuagent-builder /workspace/bin/pldmun
 
 # cert-reloader sidecar: watches the mounted server cert and runs `nginx -s reload` on rotation.
 COPY --chown=root:root --chmod=755 --from=dpuagent-builder /workspace/bin/certreloader /usr/local/bin/certreloader
+
+# registry-agent: reconciles node-local BFB files and its registry Pod annotations.
+COPY --chown=root:root --chmod=755 --from=dpuagent-builder /workspace/bin/registryagent /usr/local/bin/registryagent
 
 USER ${uid}:${uid}

@@ -90,6 +90,13 @@ const (
 	BlueFieldSoftwareCondDeleted conditions.ConditionType = "Deleted"
 )
 
+const (
+	// BlueFieldSoftwareReasonReleasingFiles indicates that the controller has
+	// finished using its files and registry replicas may remove their
+	// artifacts.
+	BlueFieldSoftwareReasonReleasingFiles conditions.ConditionReason = "ReleasingFiles"
+)
+
 var (
 	// BlueFieldSoftwareConditions are seeded on every BlueFieldSoftware and
 	// summarized into Ready.

@@ -20,6 +20,7 @@ import (
 	"context"
 
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
+	"github.com/nvidia/doca-platform/internal/provisioning/bfbregistry"
 
 	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -29,13 +30,24 @@ type State interface {
 	Handle(ctx context.Context, client client.Client) error
 }
 
-func GetBFBState(bfb *provisioningv1.BFB, recorder record.EventRecorder) State {
+func GetBFBState(
+	bfb *provisioningv1.BFB,
+	recorder record.EventRecorder,
+	replicas *bfbregistry.Replicas,
+) State {
 	switch bfb.Status.Phase {
 	case provisioningv1.BFBInitializing:
 		return &bfbInitializingState{
 			bfb,
 		}
 	case provisioningv1.BFBDownloading:
+		if replicas != nil {
+			return &bfbNodeLocalDownloadingState{
+				bfb:             bfb,
+				recorder:        recorder,
+				servingReplicas: replicas.Serving,
+			}
+		}
 		return &bfbDownloadingState{
 			bfb:        bfb,
 			recorder:   recorder,
@@ -43,11 +55,24 @@ func GetBFBState(bfb *provisioningv1.BFB, recorder record.EventRecorder) State {
 			versionBFB: versionBFB,
 		}
 	case provisioningv1.BFBReady:
+		if replicas != nil {
+			return &bfbNodeLocalReadyState{
+				bfb:             bfb,
+				recorder:        recorder,
+				servingReplicas: replicas.Serving,
+			}
+		}
 		return &bfbReadyState{
 			bfb,
 			recorder,
 		}
 	case provisioningv1.BFBDeleting:
+		if replicas != nil {
+			return &bfbNodeLocalDeletingState{
+				bfb:             bfb,
+				servingReplicas: replicas.Serving,
+			}
+		}
 		return &bfbDeletingState{
 			bfb,
 			recorder,

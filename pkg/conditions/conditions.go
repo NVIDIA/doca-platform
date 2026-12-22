@@ -61,6 +61,8 @@ const (
 	ReasonSuccess ConditionReason = "Success"
 	// ReasonRetrying indicates that the operation is being retried after a failure.
 	ReasonRetrying ConditionReason = "Retrying"
+	// ReasonRetryRequested indicates that the controller has requested workers to retry.
+	ReasonRetryRequested ConditionReason = "RetryRequested"
 )
 
 // ConditionMessage is the message type for the conditions.
@@ -215,6 +217,7 @@ var reasonSeverity = map[ConditionReason]int{
 	ReasonAwaitingDeletion: 3,
 	ReasonFailure:          2,
 	ReasonRetrying:         1,
+	ReasonRetryRequested:   1,
 	ReasonPending:          1,
 }
 

@@ -3,8 +3,10 @@ kind: Kustomization
 
 # Include all necessary resources
 resources:
+- admission-policy.yaml
 - configmap.yaml
-- deployment.yaml
+- daemonset.yaml
+- rbac.yaml
 - service.yaml
 - certificate.yaml
 
@@ -17,6 +19,8 @@ images:
 sortOptions:
   legacySortOptions:
     orderFirst:
+    - ValidatingAdmissionPolicy
+    - ValidatingAdmissionPolicyBinding
     - PriorityClass
     - Namespace
     - NetworkPolicy

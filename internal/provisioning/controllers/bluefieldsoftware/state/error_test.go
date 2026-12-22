@@ -92,7 +92,7 @@ func TestBlueFieldSoftwareErrorState_RetriesRecoverableError(t *testing.T) {
 	downloaded := conditions.Get(bfs, provisioningv1.BlueFieldSoftwareCondDownloaded)
 	require.NotNil(t, downloaded)
 	assert.Equal(t, metav1.ConditionFalse, downloaded.Status)
-	assert.Equal(t, string(conditions.ReasonPending), downloaded.Reason)
+	assert.Equal(t, string(conditions.ReasonError), downloaded.Reason)
 }
 
 func TestBlueFieldSoftwareErrorState_NoRetryOnTerminalFailure(t *testing.T) {
@@ -156,7 +156,8 @@ func TestBlueFieldSoftwareErrorState_ExtractErrorRetriesFromCachedFiles(t *testi
 	require.NoError(t, err, "the cached bundle is kept for re-extraction")
 	downloaded := conditions.Get(bfs, provisioningv1.BlueFieldSoftwareCondDownloaded)
 	require.NotNil(t, downloaded)
-	assert.Equal(t, string(conditions.ReasonPending), downloaded.Reason, "the retry goes back through Downloading")
+	assert.Equal(t, string(conditions.ReasonSuccess), downloaded.Reason,
+		"the successful cached download remains visible while extraction retries")
 }
 
 // TestBlueFieldSoftwareErrorState_DeletionReopensMilestones checks that a deletion seen in the

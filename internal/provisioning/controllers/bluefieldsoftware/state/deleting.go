@@ -108,6 +108,9 @@ func (st *blueFieldSoftwareDeletingState) Handle(ctx context.Context, c client.C
 	if err := st.blockedByDPU(ctx, c); err != nil {
 		return err
 	}
+	if err := cleanupInFlightComponentArtifacts(st.bfs); err != nil {
+		return fmt.Errorf("cleanup in-flight component artifacts during deletion: %w", err)
+	}
 
 	// Delete all downloaded component files (one per PSID for platform bundles).
 	var errors []error

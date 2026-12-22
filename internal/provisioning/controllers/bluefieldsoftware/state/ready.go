@@ -79,14 +79,24 @@ func (st *blueFieldSoftwareReadyState) Handle(context.Context, client.Client) er
 // on-disk file, unpacked output or recorded status no longer reflects the spec, so they can
 // be re-downloaded and re-unpacked.
 func (st *blueFieldSoftwareReadyState) checkMissingComponents() []componentInfo {
+	return st.checkMissingComponentUnits(specComponentUnits(st.bfs))
+}
+
+func (st *blueFieldSoftwareReadyState) checkMissingComponentUnits(
+	units []componentInfo,
+) []componentInfo {
 	var missing []componentInfo
 
-	for _, unit := range specComponentUnits(st.bfs) {
+	for _, unit := range units {
 		if unit.URL == "" {
 			continue
 		}
 		if isURL(unit.URL) {
 			path := componentDestinationPath(unit.ComponentType, componentFileName(st.bfs, unit))
+			if downloadedComponentPath(st.bfs, unit.ComponentType, unit.Key) != path {
+				missing = append(missing, unit)
+				continue
+			}
 			ok, err := isFileExist(path)
 			if err != nil || !ok {
 				missing = append(missing, unit)

@@ -108,11 +108,6 @@ type DPFOperatorConfigReconciler struct {
 	// object keyed by generation — see reconcileDeprecatedFieldsUsage/deprecatedFieldsForGVK in
 	// deprecated_fields.go. Same synchronization reasoning as lastDeprecatedFieldsScan above.
 	deprecatedFieldsCache map[schema.GroupVersionKind]map[types.NamespacedName]deprecatedFieldsCacheEntry
-
-	// bfbRegistryReplicasIgnoredLogged records that the "registry.replicas is
-	// ignored" message was already logged, so it is not repeated on every reconcile.
-	// Same synchronization reasoning as lastDeprecatedFieldsScan above.
-	bfbRegistryReplicasIgnoredLogged bool
 }
 
 // DPFOperatorConfigReconcilerSettings contains settings related to the DPFOperatorConfig.
@@ -169,7 +164,7 @@ type DPFOperatorConfigReconcilerSettings struct {
 
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterroles;clusterrolebindings;roles;rolebindings,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=apps,resources=deployments;daemonsets,verbs=get;list;watch;create;patch;delete
-// +kubebuilder:rbac:groups=admissionregistration.k8s.io,resources=validatingwebhookconfigurations;mutatingwebhookconfigurations,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=admissionregistration.k8s.io,resources=validatingwebhookconfigurations;mutatingwebhookconfigurations;validatingadmissionpolicies;validatingadmissionpolicybindings,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=discovery.k8s.io,resources=endpointslices,verbs=get;list;watch;create;update;patch;delete;deletecollection
 
 // External API objects

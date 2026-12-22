@@ -1,0 +1,65 @@
+# The identity of the registry-agent of the node-local layout. The DPF Operator emits these objects
+# only for that layout.
+#
+# The agent watches BFB and BlueFieldSoftware resources in all namespaces and patches the annotations
+# of its own Pod. A Role cannot be limited to one Pod, because the Pod names change with every
+# rollout, so it covers the Pods of the namespace. The admission policy limits the agent to its own
+# Pod and registry annotations.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: bfb-registry
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: dpf-bfb-registry-agent
+rules:
+- apiGroups:
+  - provisioning.dpu.nvidia.com
+  resources:
+  - bfbs
+  - bluefieldsoftwares
+  verbs:
+  - get
+  - list
+  - watch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: dpf-bfb-registry-agent
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: dpf-bfb-registry-agent
+subjects:
+- kind: ServiceAccount
+  name: bfb-registry
+  namespace: dpf-operator-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: bfb-registry-agent
+rules:
+- apiGroups:
+  - ""
+  resources:
+  - pods
+  verbs:
+  - get
+  - patch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: bfb-registry-agent
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: bfb-registry-agent
+subjects:
+- kind: ServiceAccount
+  name: bfb-registry
+  namespace: dpf-operator-system

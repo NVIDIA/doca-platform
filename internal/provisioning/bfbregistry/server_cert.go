@@ -25,10 +25,6 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 )
 
-// DefaultBFBRegistryReplicas is the replica count of the Operator-owned registry Deployment
-// (ReadWriteMany BFB PVC) when registry.replicas is unset.
-const DefaultBFBRegistryReplicas int32 = 1
-
 // ServerCertSANs returns the DNS names and IP addresses the bfb-registry server certificate
 // covers: the Service DNS names, the Kubernetes API server VIP (an IP or a hostname) and the host of
 // registry.loadBalancerAddress. Those are the addresses the clients connect to: the Redfish BFB

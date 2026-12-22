@@ -48,8 +48,10 @@ const (
 )
 
 type blueFieldSoftwareExtractingState struct {
-	bfs      *provisioningv1.BlueFieldSoftware
-	recorder record.EventRecorder
+	bfs             *provisioningv1.BlueFieldSoftware
+	recorder        record.EventRecorder
+	nodeLocal       bool
+	servingReplicas []corev1.Pod
 }
 
 type unpackRequest struct {
@@ -98,6 +100,9 @@ func (st *blueFieldSoftwareExtractingState) Handle(ctx context.Context, _ client
 
 	targets := st.resolveExtractTargets()
 	if len(targets) == 0 {
+		if st.returnToDownloadingForMissingReplica(ctx) {
+			return nil
+		}
 		st.bfs.Status.Phase = provisioningv1.BlueFieldSoftwareReady
 		conditions.AddTrue(st.bfs, provisioningv1.BlueFieldSoftwareCondExtracted)
 		return nil
@@ -109,11 +114,34 @@ func (st *blueFieldSoftwareExtractingState) Handle(ctx context.Context, _ client
 		}
 	}
 
+	if st.returnToDownloadingForMissingReplica(ctx) {
+		return nil
+	}
 	st.bfs.Status.Phase = provisioningv1.BlueFieldSoftwareReady
 	st.recorder.Eventf(st.bfs, corev1.EventTypeNormal, events.EventSuccessfulExtractBFBReason,
 		"Extract PLDM firmware bundle successful")
 	conditions.AddTrue(st.bfs, provisioningv1.BlueFieldSoftwareCondExtracted)
 	return nil
+}
+
+func (st *blueFieldSoftwareExtractingState) returnToDownloadingForMissingReplica(ctx context.Context) bool {
+	if !st.nodeLocal {
+		return false
+	}
+	summary := summarizeBlueFieldSoftwareReplicas(ctx, st.bfs, st.servingReplicas)
+	if summary.allReady() {
+		return false
+	}
+	st.bfs.Status.Phase = provisioningv1.BlueFieldSoftwareDownloading
+	msg := fmt.Sprintf(
+		"Waiting for BlueFieldSoftware components on serving registry replicas: %d ready, %d total",
+		summary.ready, summary.serving)
+	conditions.AddFalse(st.bfs, provisioningv1.BlueFieldSoftwareCondDownloaded,
+		conditions.ReasonPending, conditions.ConditionMessage(msg))
+	log.FromContext(ctx).Info("BlueFieldSoftware returned to Downloading during extraction",
+		"servingReplicas", summary.serving,
+		"readyReplicas", summary.ready)
+	return true
 }
 
 // unpackTargetIfNeeded unpacks target unless status already carries the versions
@@ -176,7 +204,11 @@ type extractTarget struct {
 
 func (st *blueFieldSoftwareExtractingState) resolveExtractTargets() []extractTarget {
 	var targets []extractTarget
-	for _, unit := range extractionUnits(st.bfs) {
+	units := extractionUnits(st.bfs)
+	if st.nodeLocal {
+		units = dpuPLDMComponentUnits(st.bfs)
+	}
+	for _, unit := range units {
 		if packagePath := st.resolvePackagePath(unit); packagePath != "" {
 			targets = append(targets, extractTarget{
 				componentType: unit.ComponentType,
@@ -212,7 +244,7 @@ func extractOutputDirForBFS(bfs *provisioningv1.BlueFieldSoftware, componentType
 	if bfs == nil {
 		return ""
 	}
-	name := fmt.Sprintf("%s-%s-%s", bfs.Namespace, bfs.Name, componentType)
+	name := butil.GenerateComponentTaskName(*bfs, componentType)
 	if key != "" {
 		name += "-" + key
 	}

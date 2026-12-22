@@ -168,3 +168,96 @@ func TestRun_DebouncesEventBurst(t *testing.T) {
 	wg.Wait()
 	assert.Equal(t, int64(2), count.Load())
 }
+
+// writeCABundle writes a PEM bundle with one self-signed CA certificate into dir as ca.crt.
+func writeCABundle(t *testing.T, dir string) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(2),
+		Subject:               pkix.Name{CommonName: "test-ca"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	require.NoError(t, err)
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	require.NoError(t, os.WriteFile(filepath.Join(dir, caFileName), certPEM, 0o600))
+}
+
+func TestReloadNginx_CABundle(t *testing.T) {
+	tests := []struct {
+		name    string
+		write   func(t *testing.T, dir string)
+		wantErr string
+	}{
+		{
+			name:  "valid bundle",
+			write: writeCABundle,
+		},
+		{
+			name:    "missing bundle",
+			write:   func(*testing.T, string) {},
+			wantErr: "validate CA bundle",
+		},
+		{
+			name: "no certificate",
+			write: func(t *testing.T, dir string) {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, caFileName), []byte("not a pem\n"), 0o600))
+			},
+			wantErr: "no certificate",
+		},
+		{
+			name: "corrupt certificate",
+			write: func(t *testing.T, dir string) {
+				data := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("garbage")})
+				require.NoError(t, os.WriteFile(filepath.Join(dir, caFileName), data, 0o600))
+			},
+			wantErr: "parse certificate",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			certDir := t.TempDir()
+			caDir := t.TempDir()
+			binDir := t.TempDir()
+			writeKeyPair(t, certDir)
+			tt.write(t, caDir)
+
+			record := filepath.Join(binDir, "args.txt")
+			cfg := &config{
+				certDir:   certDir,
+				caDir:     caDir,
+				nginxBin:  writeFakeNginx(t, binDir, record, 0),
+				nginxConf: "/nginx/nginx.conf",
+			}
+			err := reloadNginx(cfg)
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				_, statErr := os.Stat(record)
+				require.NoError(t, statErr)
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tt.wantErr)
+			// nginx must not be reloaded onto a bundle that does not parse.
+			_, statErr := os.Stat(record)
+			assert.True(t, os.IsNotExist(statErr))
+		})
+	}
+}
+
+func TestRun_MissingCADir(t *testing.T) {
+	cfg := &config{
+		certDir:  t.TempDir(),
+		caDir:    filepath.Join(t.TempDir(), "missing"),
+		debounce: 100 * time.Millisecond,
+	}
+	err := run(context.Background(), cfg, func() {})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "missing")
+}

@@ -64,9 +64,12 @@ After the Job is deleted, the logs are in the log store, by the `dpu-serial` pod
 
 ## Retrieving the archives
 
-The archives are on the BFB volume, under `bmc-diagnostics/<serial>/`. The newest three per serial are
+By default, the archives are on the BFB volume, under `bmc-diagnostics/<serial>/`. The newest three per serial are
 kept, and none is stored when the volume has less than 2 GB free. The BFB registry does not serve this
 directory.
+
+When `bmcDiagnosticsPVCName` is configured, the archives are stored on that PersistentVolumeClaim.
+Retrieve them directly from the storage backing the claim.
 
 When the BFB volume is not a PersistentVolumeClaim, the archives are on the disk of the node the
 provisioning controller ran on when it collected them, under `/var/lib/nvidia/dpf/bfb/bmc-diagnostics/<serial>/`.
@@ -77,17 +80,17 @@ below do not find them. While the Job exists, its pod shows the node:
 kubectl -n dpf-operator-system get pod -l job-name=<job name> -o wide
 ```
 
-Copy an archive out through the registry pod:
+Copy an archive out through the provisioning controller pod:
 
 ```shell
-kubectl cp dpf-operator-system/bfb-registry:/bmc-diagnostics/<serial> ./<serial> -c cert-reloader
-```
-
-With a ReadWriteMany BFB volume the registry runs as a Deployment:
-
-```shell
-pod=$(kubectl -n dpf-operator-system get pod -l dpu.nvidia.com/component=bfb-registry -o name | head -1)
-kubectl cp dpf-operator-system/${pod#pod/}:/bfb/bmc-diagnostics/<serial> ./<serial> -c bfb-registry
+node=$(kubectl -n dpf-operator-system get pod \
+  -l job-name=<job name> \
+  -o jsonpath='{.items[0].spec.nodeName}')
+pod=$(kubectl -n dpf-operator-system get pod \
+  -l dpu.nvidia.com/component=dpf-provisioning-controller-manager \
+  --field-selector spec.nodeName="${node}" \
+  -o jsonpath='{.items[0].metadata.name}')
+kubectl cp dpf-operator-system/${pod}:/bfb/bmc-diagnostics/<serial> ./<serial> -c pldmunpack
 ```
 
 ## Configuration

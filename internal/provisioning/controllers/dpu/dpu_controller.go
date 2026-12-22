@@ -21,7 +21,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"reflect"
 	"slices"
 	"sort"
@@ -123,6 +122,9 @@ func NewDPUReconciler(mgr manager.Manager, alloc allocator.Allocator, joinComman
 		DPUArtifactGenerator: artifactGenerator,
 		DPUInProvisioningMap: dpuMap,
 		RedfishClients:       redfishClients,
+	}
+	if options.BFBRegistryNodeLocal {
+		ctrlCtx.BFBRegistryClient = bfbregistry.NewHTTPClient(options.BFBRegistryClientCertDir)
 	}
 	handlers := map[provisioningv1.DPUPhase]PhaseHandlerFunc{
 		"":                                  state.Initializing,
@@ -250,19 +252,10 @@ func (r *DPUReconciler) phaseHandlerFor(ctx context.Context, dpu *provisioningv1
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles;rolebindings,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterrolebindings,verbs=get;create;update;patch;delete
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterroles,resourceNames=dpf-provisioning-dpu-agent-csr-creator,verbs=bind
-// +kubebuilder:rbac:groups=apps,resources=daemonsets,verbs=get;list;watch;delete
 
 func (r *DPUReconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Result, reterr error) {
 	logger := log.FromContext(ctx)
 	logger.Info("Reconcile")
-
-	if req.Name == bfbregistry.PodName {
-		requeueAfter, err := r.reconcileBFBRegistry(ctx, req.NamespacedName.Namespace)
-		if err != nil {
-			return ctrl.Result{}, fmt.Errorf("reconcile bfb-registry: %w", err)
-		}
-		return ctrl.Result{RequeueAfter: requeueAfter}, nil
-	}
 
 	dpu := &provisioningv1.DPU{}
 	if err := r.ctrlCtx.Client.Get(ctx, req.NamespacedName, dpu); err != nil {
@@ -650,9 +643,6 @@ func (r *DPUReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&provisioningv1.DPUCluster{}, handler.EnqueueRequestsFromMapFunc(r.nonInitializedDPU)).
 		// Watch DPUNode annotation changes for external reboot method
 		Watches(&provisioningv1.DPUNode{}, handler.EnqueueRequestsFromMapFunc(r.dpuNodeToDPU), builder.WithPredicates(predicate.AnnotationChangedPredicate{})).
-		Watches(&corev1.Pod{},
-			handler.EnqueueRequestsFromMapFunc(r.bfbRegistryPodToRequest),
-			builder.WithPredicates(predicate.NewPredicateFuncs(r.isBFBRegistryPod))).
 		// A BMC diagnostics Job that finishes has a result to record and frees a slot.
 		Watches(&batchv1.Job{},
 			handler.EnqueueRequestsFromMapFunc(r.bmcDiagnosticsJobToDPUs),
@@ -859,51 +849,6 @@ func (r *DPUReconciler) dpuNodeToDPU(ctx context.Context, obj client.Object) []r
 		ret = append(ret, reconcile.Request{NamespacedName: cutil.GetNamespacedName(&dpu)})
 	}
 	return ret
-}
-
-func (r *DPUReconciler) isBFBRegistryPod(obj client.Object) bool {
-	pod, ok := obj.(*corev1.Pod)
-	if !ok {
-		return false
-	}
-	return pod.Labels[bfbregistry.LabelDPUComponent] == bfbregistry.LabelValue
-}
-
-func (r *DPUReconciler) bfbRegistryPodToRequest(ctx context.Context, obj client.Object) []reconcile.Request {
-	pod, ok := obj.(*corev1.Pod)
-	if !ok {
-		return nil
-	}
-	log.FromContext(ctx).Info("Mapping bfb-registry Pod to reconcile request", "pod", pod.Name, "namespace", pod.Namespace)
-	return []reconcile.Request{
-		{NamespacedName: types.NamespacedName{Namespace: pod.Namespace, Name: bfbregistry.PodName}},
-	}
-}
-
-// reconcileBFBRegistry ensures the bfb-registry pod exists in the given namespace. The Service and the
-// server Certificate belong to the DPF Operator.
-func (r *DPUReconciler) reconcileBFBRegistry(ctx context.Context, namespace string) (time.Duration, error) {
-	logger := log.FromContext(ctx)
-	if r.ctrlCtx.Options.BFBRegistryManagedByOperator {
-		logger.V(4).Info("bfb-registry reconcile skipping: the DPF Operator owns the bfb-registry")
-		return 0, nil
-	}
-	podName := os.Getenv("POD_NAME")
-	nodeName := os.Getenv("NODE_NAME")
-	registryImage := os.Getenv("BFB_REGISTRY_IMAGE")
-	if podName == "" || nodeName == "" || registryImage == "" {
-		logger.V(4).Info("bfb-registry reconcile skipping: required env not set (POD_NAME, NODE_NAME, BFB_REGISTRY_IMAGE)")
-		return 0, nil
-	}
-	requeueAfter, err := bfbregistry.EnsureBFBRegistry(ctx, bfbregistry.EnsureBFBRegistryDeps{
-		Client:           r.ctrlCtx.Client,
-		BFBPVC:           r.ctrlCtx.Options.BFBPVC,
-		ImagePullSecrets: r.ctrlCtx.Options.ImagePullSecrets,
-	}, namespace, podName, nodeName, registryImage)
-	if err != nil {
-		return 0, fmt.Errorf("ensure bfb-registry: %w", err)
-	}
-	return requeueAfter, nil
 }
 
 func (r *DPUReconciler) UpdateDPUNodeMaintenanceRequestors(ctx context.Context, dpu *provisioningv1.DPU, client client.Client) error {

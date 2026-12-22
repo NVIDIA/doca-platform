@@ -22,6 +22,7 @@ import (
 
 	operatorv1 "github.com/nvidia/doca-platform/api/operator/v1alpha1"
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
+	"github.com/nvidia/doca-platform/internal/provisioning/bfbregistry"
 	"github.com/nvidia/doca-platform/internal/provisioning/controllers/allocator"
 	rfclient "github.com/nvidia/doca-platform/internal/provisioning/controllers/dpu/state/redfish/client"
 	"github.com/nvidia/doca-platform/internal/provisioning/controllers/util/future"
@@ -66,11 +67,16 @@ type DPUOptions struct {
 	MaxDPUParallelInstallations int32
 	DPUMaxConcurrentReconciles  int32
 
-	// BFBRegistryManagedByOperator is set when the DPF Operator runs the
-	// bfb-registry Pods as a Deployment (ReadWriteMany BFB PVC). The DPU
-	// reconciler then does not ensure the bfb-registry Pod. The Service and the
-	// server Certificate belong to the Operator whatever this is set to.
-	BFBRegistryManagedByOperator bool
+	// BFBRegistryNodeLocal is set when the DPF Operator runs the node-local
+	// layout of bfb-registry, in which every registry Pod keeps its own copy of
+	// the files.
+	BFBRegistryNodeLocal bool
+	// BFBRegistryNamespace is the namespace of the registry Pods.
+	BFBRegistryNamespace string
+
+	// BFBRegistryClientCertDir holds the client key pair for the upload server
+	// of the node-local registry Pods.
+	BFBRegistryClientCertDir string
 
 	// CATrustBundleConfigMapName is the ConfigMap the dpu-agent syncs the DPU OS trust store from,
 	// set from the controller's --ca-trust-bundle-configmap-name flag. The per-DPU Role has to
@@ -107,6 +113,7 @@ type ControllerContext struct {
 	DPUArtifactGenerator DPUArtifactGenerator
 	DPUInProvisioningMap *DPUInProvisioningMap
 	DPFOperatorConfig    *operatorv1.DPFOperatorConfig
+	BFBRegistryClient    bfbregistry.Client
 	// RedfishClients caches the verified mTLS BMC clients. It is owned by provisioning-manager
 	// startup; state handlers never close the clients they get from it. Read it through
 	// RedfishProvider, not directly.

@@ -58,10 +58,11 @@ func (st *bfbErrorState) Handle(context.Context, client.Client) error {
 
 	// Check if we should retry the download
 	if st.shouldRetry() {
-		// Transition back to Downloading to retry
-		st.bfb.Status.Phase = provisioningv1.BFBDownloading
+		// ReasonRetryRequested is the durable request consumed by node-local replicas. It keeps
+		// the retry open until they acknowledge it instead of letting an old failure close it.
 		conditions.AddFalse(st.bfb, provisioningv1.BFBCondDownloaded,
-			conditions.ReasonPending, "Retrying download after transient error")
+			conditions.ReasonRetryRequested, "Retry requested; waiting for registry replicas")
+		st.bfb.Status.Phase = provisioningv1.BFBDownloading
 		return nil
 	}
 

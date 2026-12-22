@@ -18,6 +18,7 @@ package http
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -31,6 +32,20 @@ import (
 // Based on RFC 3986 Section 3.1: scheme = ALPHA *( ALPHA / DIGIT / "+" / "-" / "." )
 // https://www.rfc-editor.org/rfc/rfc3986#section-3.1
 var schemeRegexp = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.-]*://`)
+
+// StatusError preserves an unexpected HTTP response status for callers that
+// need to distinguish transient server failures from permanent responses.
+type StatusError struct {
+	StatusCode int
+	Status     string
+	URL        string
+	Body       string
+}
+
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("unexpected HTTP status %d (%s) from %s: %s",
+		e.StatusCode, e.Status, e.URL, e.Body)
+}
 
 // EnsureHTTPScheme adds "http://" to the address if no scheme is present.
 func EnsureHTTPScheme(address string) string {
@@ -106,11 +121,12 @@ func CheckHTTPResponse(resp *http.Response, expectedStatus ...int) error {
 		url = resp.Request.URL.String()
 	}
 
-	return fmt.Errorf("unexpected HTTP status %d (%s) from %s: %s",
-		resp.StatusCode,
-		http.StatusText(resp.StatusCode),
-		url,
-		string(body))
+	return &StatusError{
+		StatusCode: resp.StatusCode,
+		Status:     http.StatusText(resp.StatusCode),
+		URL:        url,
+		Body:       string(body),
+	}
 }
 
 // DoRequest performs an HTTP request with context and validates the response status.
@@ -141,7 +157,7 @@ func DoRequest(ctx context.Context, method, url string, expectedStatus ...int) (
 	}
 
 	if err := CheckHTTPResponse(resp, expectedStatus...); err != nil {
-		CloseBody(resp)
+		_ = resp.Body.Close()
 		return nil, err
 	}
 
@@ -191,6 +207,10 @@ func DoRequestWithRetry(ctx context.Context, method, url string,
 
 		// Don't retry if parent context is canceled
 		if ctx.Err() != nil {
+			var statusErr *StatusError
+			if errors.As(err, &statusErr) {
+				return nil, err
+			}
 			return nil, ctx.Err()
 		}
 

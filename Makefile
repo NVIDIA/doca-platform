@@ -1563,6 +1563,10 @@ binary-pldmunpackserver: ## Build the PLDM unpack HTTP server (Unix socket) bina
 binary-certreloader: ## Build the bfb-registry cert-reloader sidecar binary.
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(ARCH) go build -buildvcs=false -ldflags="$(GO_LDFLAGS)" -gcflags="$(GO_GCFLAGS)" -trimpath -o $(LOCALBIN)/certreloader github.com/nvidia/doca-platform/cmd/provisioning/certreloader
 
+.PHONY: binary-registryagent
+binary-registryagent: ## Build the node-local bfb-registry agent binary.
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(ARCH) go build -buildvcs=false -ldflags="$(GO_LDFLAGS)" -gcflags="$(GO_GCFLAGS)" -trimpath -o $(LOCALBIN)/registryagent github.com/nvidia/doca-platform/cmd/provisioning/registryagent
+
 # DPU Agent packaging variables
 DPUAGENT_PKG_DIR = $(CURDIR)/internal/provisioning/dpuagent/packaging
 # Strip the leading "v" from TAG: Debian policy requires package versions to start with a digit.

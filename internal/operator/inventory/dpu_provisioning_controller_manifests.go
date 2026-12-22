@@ -28,6 +28,7 @@ import (
 	operatorv1 "github.com/nvidia/doca-platform/api/operator/v1alpha1"
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	"github.com/nvidia/doca-platform/internal/operator/utils"
+	"github.com/nvidia/doca-platform/internal/provisioning/bfbregistry"
 	"github.com/nvidia/doca-platform/internal/release"
 	"github.com/nvidia/doca-platform/pkg/bfcfg"
 	"github.com/nvidia/doca-platform/pkg/certmanager"
@@ -51,6 +52,8 @@ const (
 	webhookServiceName                   = "dpf-provisioning-webhook-service"
 	customBFConfigFileName               = "bf.cfg.template"
 	customBFConfigVolumeName             = "bf-cfg-template"
+	bfbRegistryClientCertVolumeName      = "registry-client-cert"
+	bfbRegistryCATrustBundleVolumeName   = "registry-ca-trust-bundle"
 	errManagerContainerNotFoundFmt       = "container %q not found in Provisioning Controller deployment"
 	// legacyProvisioningCAObjectCount is how many objects isLegacyProvisioningCAObject matches: the
 	// self-signed issuer, the CA certificate under it, and the issuer over that certificate.
@@ -70,6 +73,7 @@ type provisioningControllerObjects struct {
 	platformCAObjects      []*unstructured.Unstructured
 	bfbRegistryServiceName string
 	bfbRegistryServicePort int
+	bfbRegistryEnabled     bool
 }
 
 func (p *provisioningControllerObjects) Name() operatorv1.ComponentName {
@@ -110,6 +114,9 @@ func (p *provisioningControllerObjects) Parse() (err error) {
 	}
 	p.platformCAObjects = append(p.platformCAObjects, platformCAObjs...)
 	p.bfbRegistryObjects = append(p.bfbRegistryObjects, bfbRegistryObjs...)
+	// The registry is enabled by default. GenerateManifests records an explicit
+	// disabled configuration before readiness is evaluated.
+	p.bfbRegistryEnabled = true
 	for _, obj := range bfbRegistryObjs {
 		if ObjectKind(obj.GetKind()) != ServiceKind {
 			continue
@@ -162,6 +169,7 @@ func (p *provisioningControllerObjects) GenerateManifests(_ context.Context, var
 	if ok := vars.DisableSystemComponents[p.Name()]; ok {
 		return []client.Object{}, nil
 	}
+	p.bfbRegistryEnabled = !BFBRegistryDisabled(vars)
 	// check vars
 	// BFBPersistentVolumeClaimName is now optional - if not provided, will use hostPath
 	if t := vars.DPFProvisioningController.DMSTimeout; t != nil && *t < 0 {
@@ -338,8 +346,7 @@ func (p *provisioningControllerObjects) dpfProvisioningDeploymentEdit(vars Varia
 		provisioning := vars.DPFProvisioningController
 		mods := []func(*appsv1.Deployment, Variables) error{
 			p.setBFBPersistentVolumeClaim,
-			p.setNodeAndPodEnv,
-			p.setBFBRegistryImageEnv,
+			p.setPodIdentityEnv,
 			p.setImagePullSecrets,
 			p.setComponentLabel,
 			p.setDefaultImageNames,
@@ -365,7 +372,7 @@ func (p *provisioningControllerObjects) dpfProvisioningDeploymentEdit(vars Varia
 			p.setHostAgentDNSPolicy,
 			p.setResources,
 			p.setBFBRegistryLoadBalancerAddress,
-			p.setBFBRegistryManagedByOperator,
+			p.setBFBRegistryNodeLocal,
 			p.setReplicas,
 			p.setCAIssuer,
 			p.setCATrustBundleConfigMapName,
@@ -560,45 +567,25 @@ func filterOutInitContainer(containers []corev1.Container, name string) []corev1
 	return out
 }
 
-func (p *provisioningControllerObjects) setNodeAndPodEnv(deploy *appsv1.Deployment, _ Variables) error {
+func (p *provisioningControllerObjects) setPodIdentityEnv(deploy *appsv1.Deployment, _ Variables) error {
 	c := getManagerContainer(deploy)
 	if c == nil {
 		return fmt.Errorf("container %q not found in Provisioning Controller deployment", managerContainerName)
 	}
-	envVars := []corev1.EnvVar{
-		{
-			Name: "NODE_NAME",
-			ValueFrom: &corev1.EnvVarSource{
-				FieldRef: &corev1.ObjectFieldSelector{FieldPath: "spec.nodeName"},
-			},
-		},
-		{
+	c.Env = append(c.Env,
+		corev1.EnvVar{
 			Name: "POD_NAME",
 			ValueFrom: &corev1.EnvVarSource{
 				FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.name"},
 			},
 		},
-		{
+		corev1.EnvVar{
 			Name: "POD_NAMESPACE",
 			ValueFrom: &corev1.EnvVarSource{
 				FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.namespace"},
 			},
 		},
-	}
-	c.Env = append(c.Env, envVars...)
-	return nil
-}
-
-func (p *provisioningControllerObjects) setBFBRegistryImageEnv(deploy *appsv1.Deployment, vars Variables) error {
-	c := getManagerContainer(deploy)
-	if c == nil {
-		return fmt.Errorf("container %q not found in Provisioning Controller deployment", managerContainerName)
-	}
-	image, ok := vars.Images[operatorv1.BFBRegistryName.String()]
-	if !ok {
-		return nil
-	}
-	c.Env = append(c.Env, corev1.EnvVar{Name: "BFB_REGISTRY_IMAGE", Value: image})
+	)
 	return nil
 }
 
@@ -733,20 +720,52 @@ func (p *provisioningControllerObjects) setBFBRegistryLoadBalancerAddress(deploy
 	return setFlags(c, "--bfb-registry-load-balancer-address=")
 }
 
-// setBFBRegistryManagedByOperator tells the controller that the Operator runs the registry Pods as
-// a Deployment (ReadWriteMany BFB PVC), so it must not create the registry Pod itself. The Service
-// and the server Certificate are the Operator's in every case and are not affected by the flag.
-// The flag is left out otherwise, so the Deployment of everyone who does not use it is unchanged
-// and does not roll on upgrade.
-func (p *provisioningControllerObjects) setBFBRegistryManagedByOperator(deploy *appsv1.Deployment, vars Variables) error {
-	if !BFBRegistryManagedByOperator(vars) {
+// setBFBRegistryNodeLocal switches the controller to the node-local layout of the registry, and
+// gives it the client certificate for the upload server of the registry Pods. Nothing is changed
+// for the other layouts, so their Deployment does not roll on upgrade.
+func (p *provisioningControllerObjects) setBFBRegistryNodeLocal(deploy *appsv1.Deployment, vars Variables) error {
+	if !BFBRegistryNodeLocal(vars) {
 		return nil
 	}
 	c := getManagerContainer(deploy)
 	if c == nil {
 		return fmt.Errorf(errManagerContainerNotFoundFmt, managerContainerName)
 	}
-	return setFlags(c, "--bfb-registry-managed-by-operator=true")
+	deploy.Spec.Template.Spec.Volumes = append(deploy.Spec.Template.Spec.Volumes, corev1.Volume{
+		Name: bfbRegistryClientCertVolumeName,
+		VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+			SecretName:  bfbregistry.ClientCertSecretName,
+			DefaultMode: ptr.To(int32(0o440)),
+			// The controller reads the key pair for every upload, so it can start before
+			// cert-manager has issued it.
+			Optional: ptr.To(true),
+		}},
+	}, corev1.Volume{
+		Name: bfbRegistryCATrustBundleVolumeName,
+		VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+			LocalObjectReference: corev1.LocalObjectReference{Name: caTrustBundleConfigMapName(vars)},
+			Items: []corev1.KeyToPath{{
+				Key:  operatorv1.CATrustBundleKey,
+				Path: "ca.crt",
+			}},
+		}},
+	})
+	c.VolumeMounts = append(c.VolumeMounts,
+		corev1.VolumeMount{
+			Name:      bfbRegistryClientCertVolumeName,
+			MountPath: bfbregistry.DefaultClientCertDir,
+			ReadOnly:  true,
+		},
+		corev1.VolumeMount{
+			Name:      bfbRegistryCATrustBundleVolumeName,
+			MountPath: bfbregistry.DefaultCATrustBundleDir,
+			ReadOnly:  true,
+		},
+	)
+	return setFlags(c,
+		"--bfb-registry-node-local=true",
+		fmt.Sprintf("--bfb-registry-client-cert-dir=%s", bfbregistry.DefaultClientCertDir),
+	)
 }
 
 func (p *provisioningControllerObjects) setDMSTimeout(deploy *appsv1.Deployment, vars Variables) error {
@@ -863,11 +882,15 @@ func (p *provisioningControllerObjects) setCATrustBundleConfigMapName(deploy *ap
 	if c == nil {
 		return fmt.Errorf(errManagerContainerNotFoundFmt, managerContainerName)
 	}
+	return setFlags(c, fmt.Sprintf("--ca-trust-bundle-configmap-name=%s", caTrustBundleConfigMapName(vars)))
+}
+
+func caTrustBundleConfigMapName(vars Variables) string {
 	name := vars.CATrustBundleConfigMapName
 	if name == "" {
 		name = operatorv1.DefaultCATrustBundleConfigMapName
 	}
-	return setFlags(c, fmt.Sprintf("--ca-trust-bundle-configmap-name=%s", name))
+	return name
 }
 
 func (p *provisioningControllerObjects) setHostAgentDNSPolicy(deploy *appsv1.Deployment, vars Variables) error {
@@ -882,7 +905,7 @@ func (p *provisioningControllerObjects) setHostAgentDNSPolicy(deploy *appsv1.Dep
 }
 
 // IsReadyForUpgrade reports the readiness of the provisioning controller objects. It returns an error when the number of Replicas in
-// the single provisioning controller deployment is true, or when the bfb-registry Deployment of the Operator is not ready.
+// the single provisioning controller deployment is true, or when the bfb-registry DaemonSet is not ready.
 func (p *provisioningControllerObjects) IsReadyForUpgrade(ctx context.Context, c client.Client, config *operatorv1.DPFOperatorConfig) error {
 	return errors.Join(
 		deploymentReadyCheck(ctx, c, config.GetNamespace(), p.objects, false),
@@ -891,29 +914,22 @@ func (p *provisioningControllerObjects) IsReadyForUpgrade(ctx context.Context, c
 
 // IsReady reports the readiness of the provisioning controller objects as well as the version state.
 // It returns an error when the number of Replicas in the single provisioning controller deployment is true,
-// or when the bfb-registry Deployment of the Operator is not ready.
+// or when the bfb-registry DaemonSet is not ready.
 func (p *provisioningControllerObjects) IsReady(ctx context.Context, c client.Client, namespace string) error {
 	return errors.Join(
 		deploymentReadyCheck(ctx, c, namespace, p.objects, true),
 		p.bfbRegistryReadyCheck(ctx, c, namespace, true))
 }
 
-// bfbRegistryReadyCheck reports the readiness of the bfb-registry Deployment. The Operator only
-// creates it when the BFB PVC is ReadWriteMany; otherwise the provisioning controller runs the
-// registry as a single Pod and there is no Deployment. So it is checked when it exists, and skipped
-// on NotFound. Without it a registry that never comes up (the PVC is not
-// bound, the server certificate Secret is missing, the image cannot be pulled) would not show in the
-// status of the DPFOperatorConfig.
+// bfbRegistryReadyCheck reports the readiness of the bfb-registry DaemonSet. The Operator does not
+// create it while the registry is disabled, so NotFound is skipped only in that configuration.
+// Without it a registry that never
+// comes up (the PVC is not bound, the server certificate Secret is missing, the image cannot be
+// pulled) would not show in the status of the DPFOperatorConfig.
 func (p *provisioningControllerObjects) bfbRegistryReadyCheck(ctx context.Context, c client.Client, namespace string, versionValidation bool) error {
-	for _, obj := range p.bfbRegistryObjects {
-		if obj.GetKind() != string(DeploymentKind) {
-			continue
-		}
-		err := deploymentReadyCheck(ctx, c, namespace, []*unstructured.Unstructured{obj}, versionValidation)
-		if apierrors.IsNotFound(err) {
-			return nil
-		}
-		return err
+	err := daemonSetReadyCheckWithScheduledPods(ctx, c, namespace, p.bfbRegistryObjects, versionValidation)
+	if apierrors.IsNotFound(err) && !p.bfbRegistryEnabled {
+		return nil
 	}
-	return nil
+	return err
 }

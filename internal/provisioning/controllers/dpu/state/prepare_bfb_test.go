@@ -31,6 +31,7 @@ import (
 	operatorv1 "github.com/nvidia/doca-platform/api/operator/v1alpha1"
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	operatorcontroller "github.com/nvidia/doca-platform/internal/operator/controllers"
+	"github.com/nvidia/doca-platform/internal/provisioning/bfbregistry"
 	"github.com/nvidia/doca-platform/internal/provisioning/controllers/dpu/state"
 	dutil "github.com/nvidia/doca-platform/internal/provisioning/controllers/dpu/util"
 	cutil "github.com/nvidia/doca-platform/internal/provisioning/controllers/util"
@@ -48,6 +49,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/record"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -73,6 +75,25 @@ type mockDPUArtifactGenerator struct {
 	err    error
 	called string
 	got    dutil.DPUArtifactRequest
+}
+
+type mockRegistryClient struct {
+	puts  []string
+	heads []string
+}
+
+func (m *mockRegistryClient) Put(_ context.Context, podIP, filePath string, _ []byte) error {
+	m.puts = append(m.puts, podIP+filePath)
+	return nil
+}
+
+func (m *mockRegistryClient) Head(_ context.Context, podIP, filePath string) error {
+	m.heads = append(m.heads, podIP+filePath)
+	return nil
+}
+
+func (m *mockRegistryClient) Delete(context.Context, string, string) error {
+	return nil
 }
 
 func (m *mockDPUArtifactGenerator) GenerateBF3(ctx context.Context, req dutil.DPUArtifactRequest) ([]byte, error) {
@@ -1040,6 +1061,87 @@ var _ = Describe("DPU: PrepareBFB", func() {
 		Entry("when the secret lookup fails", fmt.Errorf("injected get failure"), nil, "failed to get kubeadm join secret"),
 		Entry("when the secret create fails", nil, fmt.Errorf("injected create failure"), "failed to create kubeadm join secret"),
 	)
+
+	It("should upload and verify a BF3 artifact in the node-local layout", func() {
+		createDPFOperatorConfig()
+
+		node := nodeObj(defaultNodeName)
+		createObject(node)
+		nodePatch := client.MergeFrom(node.DeepCopy())
+		node.Status.Conditions = []corev1.NodeCondition{{
+			Type: corev1.NodeReady, Status: corev1.ConditionTrue,
+		}}
+		Expect(k8sClient.Status().Patch(ctx, node, nodePatch)).To(Succeed())
+
+		flavor := dpuFlavorObj(defaultFlavorName)
+		createObject(flavor)
+		cluster := staticDPUClusterObj(defaultClusterName)
+		createObject(cluster)
+
+		dpuNode := dpuNodeObj(defaultNodeName)
+		createObject(dpuNode)
+		dpuNodePatch := client.MergeFrom(dpuNode.DeepCopy())
+		dpuNode.Status.KubeNodeRef = ptr.To(node.Name)
+		Expect(k8sClient.Status().Patch(ctx, dpuNode, dpuNodePatch)).To(Succeed())
+
+		dpuDevice := dpuDeviceObj(defaultDeviceName)
+		createObject(dpuDevice)
+
+		registryPod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "bfb-registry-test",
+				Namespace: testNS.Name,
+				Labels:    bfbregistry.RegistryPodLabels(),
+			},
+			Spec: corev1.PodSpec{
+				NodeName: node.Name,
+				Containers: []corev1.Container{{
+					Name: "registry", Image: "registry:test",
+				}},
+			},
+		}
+		createObject(registryPod)
+		podPatch := client.MergeFrom(registryPod.DeepCopy())
+		registryPod.Status.Phase = corev1.PodRunning
+		registryPod.Status.PodIP = "10.0.0.1"
+		registryPod.Status.Conditions = []corev1.PodCondition{{
+			Type: corev1.PodReady, Status: corev1.ConditionTrue,
+		}}
+		Expect(k8sClient.Status().Patch(ctx, registryPod, podPatch)).To(Succeed())
+
+		dpu := dpuObj(defaultDPUName)
+		dpu.Spec.DPUFlavor = defaultFlavorName
+		dpu.Spec.Cluster = provisioningv1.K8sCluster{
+			Name:      defaultClusterName,
+			Namespace: testNS.Name,
+		}
+		dpu.Spec.DPUNodeName = dpuNode.Name
+		dpu.Spec.DPUDeviceName = defaultDeviceName
+		dpu.Status.Phase = provisioningv1.DPUPrepareBFB
+		dpu.Status.BFBFile = "/bfb/image.bfb"
+
+		registryClient := &mockRegistryClient{}
+		status, err := state.PrepareBFB(ctx, dpu, &dutil.ControllerContext{
+			Client:               k8sClient,
+			JoinCommandGenerator: &mockJoinCommandGenerator{},
+			DPUArtifactGenerator: &mockDPUArtifactGenerator{
+				bf3: []byte("bf.cfg"),
+			},
+			Options: dutil.DPUOptions{
+				BFCFGTemplateFile:    "",
+				DPUInstallInterface:  string(provisioningv1.InstallViaGNOI),
+				BFBRegistryNodeLocal: true,
+				BFBRegistryNamespace: testNS.Name,
+			},
+			Recorder:          record.NewFakeRecorder(10),
+			BFBRegistryClient: registryClient,
+		})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(status.Phase).To(Equal(provisioningv1.DPUOSInstalling))
+		Expect(status.BFCFGFile).To(HavePrefix("/bfb/bfcfg/"))
+		Expect(registryClient.puts).To(HaveLen(1))
+		Expect(registryClient.heads).To(HaveLen(2))
+	})
 
 	Describe("BlueField 4 ISO path", func() {
 		It("should create ISO image and set BFCFGFile to iso path when DPUDevice is BlueField 4", func() {

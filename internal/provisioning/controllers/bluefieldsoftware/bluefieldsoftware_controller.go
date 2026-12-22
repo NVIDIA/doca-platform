@@ -19,23 +19,32 @@ package bluefieldsoftware
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
+	"github.com/nvidia/doca-platform/internal/provisioning/bfbregistry"
 	"github.com/nvidia/doca-platform/internal/provisioning/controllers/bluefieldsoftware/state"
 	cutil "github.com/nvidia/doca-platform/internal/provisioning/controllers/util"
 	"github.com/nvidia/doca-platform/internal/utils/tracing"
 	"github.com/nvidia/doca-platform/pkg/conditions"
 
 	"github.com/fluxcd/pkg/runtime/patch"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	kerrors "k8s.io/apimachinery/pkg/util/errors"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
 const (
@@ -52,6 +61,11 @@ type BlueFieldSoftwareReconciler struct {
 	client.Client
 	Scheme   *runtime.Scheme
 	Recorder record.EventRecorder
+	// BFBRegistryNodeLocal makes BlueFieldSoftware status depend on the
+	// components reported by serving registry replicas.
+	BFBRegistryNodeLocal bool
+	// BFBRegistryNamespace is the namespace that contains the registry Pods.
+	BFBRegistryNamespace string
 }
 
 // +kubebuilder:rbac:groups=provisioning.dpu.nvidia.com,resources=bluefieldsoftwares,verbs=get;list;watch;create;update;patch;delete
@@ -98,7 +112,19 @@ func (r *BlueFieldSoftwareReconciler) Reconcile(ctx context.Context, req ctrl.Re
 		return ctrl.Result{}, nil
 	}
 
-	currentState := state.GetBlueFieldSoftwareState(bfs, r.Recorder)
+	var replicas *bfbregistry.Replicas
+	if r.BFBRegistryNodeLocal {
+		var err error
+		replicas, err = bfbregistry.ListReplicas(ctx, r.Client, r.BFBRegistryNamespace)
+		if err != nil {
+			return ctrl.Result{}, fmt.Errorf("list node-local BFB registry replicas: %w", err)
+		}
+		logger.V(1).Info("Evaluated node-local registry replicas",
+			"servingReplicas", len(replicas.Serving),
+			"reachableReplicas", len(replicas.Reachable))
+	}
+
+	currentState := state.GetBlueFieldSoftwareState(bfs, r.Recorder, replicas)
 	if err := currentState.Handle(ctx, r.Client); err != nil {
 		logger.Error(err, "BlueFieldSoftware state handle error", "phase", bfs.Status.Phase)
 		// Return error immediately to trigger exponential backoff
@@ -113,7 +139,90 @@ func (r *BlueFieldSoftwareReconciler) Reconcile(ctx context.Context, req ctrl.Re
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *BlueFieldSoftwareReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).
-		For(&provisioningv1.BlueFieldSoftware{}).
+	controllerBuilder := ctrl.NewControllerManagedBy(mgr).
+		For(&provisioningv1.BlueFieldSoftware{})
+	if !r.BFBRegistryNodeLocal {
+		return controllerBuilder.Complete(r)
+	}
+	if r.BFBRegistryNamespace == "" {
+		return fmt.Errorf("BFB registry namespace is required for the node-local layout")
+	}
+	return controllerBuilder.
+		Watches(
+			&corev1.Pod{},
+			handler.EnqueueRequestsFromMapFunc(r.registryPodToBlueFieldSoftwareRequests),
+			builder.WithPredicates(blueFieldSoftwareRegistryPodPredicate{
+				namespace: r.BFBRegistryNamespace,
+			})).
 		Complete(r)
+}
+
+func (r *BlueFieldSoftwareReconciler) registryPodToBlueFieldSoftwareRequests(
+	ctx context.Context,
+	obj client.Object,
+) []reconcile.Request {
+	pod, ok := obj.(*corev1.Pod)
+	if !ok {
+		return nil
+	}
+
+	keys := map[types.NamespacedName]struct{}{}
+	for annotationKey, value := range pod.Annotations {
+		if _, ok := bfbregistry.UIDFromAnnotationKey(annotationKey); !ok {
+			continue
+		}
+		annotation, err := bfbregistry.DecodeBlueFieldSoftwareAnnotation(value)
+		if err != nil {
+			continue
+		}
+		keys[types.NamespacedName{
+			Namespace: annotation.Namespace,
+			Name:      annotation.Name,
+		}] = struct{}{}
+	}
+
+	requests := make([]reconcile.Request, 0, len(keys))
+	for key := range keys {
+		requests = append(requests, reconcile.Request{NamespacedName: key})
+	}
+	slices.SortFunc(requests, func(a, b reconcile.Request) int {
+		return strings.Compare(a.NamespacedName.String(), b.NamespacedName.String())
+	})
+	log.FromContext(ctx).V(1).Info("Enqueued BlueFieldSoftware resources from registry Pod",
+		"registryPod", client.ObjectKeyFromObject(pod),
+		"blueFieldSoftwareResources", len(requests))
+	return requests
+}
+
+type blueFieldSoftwareRegistryPodPredicate struct {
+	namespace string
+}
+
+func (p blueFieldSoftwareRegistryPodPredicate) Create(e event.CreateEvent) bool {
+	return isBlueFieldSoftwareRegistryPod(e.Object, p.namespace)
+}
+
+func (p blueFieldSoftwareRegistryPodPredicate) Delete(e event.DeleteEvent) bool {
+	return isBlueFieldSoftwareRegistryPod(e.Object, p.namespace)
+}
+
+func (p blueFieldSoftwareRegistryPodPredicate) Update(e event.UpdateEvent) bool {
+	return isBlueFieldSoftwareRegistryPod(e.ObjectOld, p.namespace) ||
+		isBlueFieldSoftwareRegistryPod(e.ObjectNew, p.namespace)
+}
+
+func (p blueFieldSoftwareRegistryPodPredicate) Generic(e event.GenericEvent) bool {
+	return isBlueFieldSoftwareRegistryPod(e.Object, p.namespace)
+}
+
+func isBlueFieldSoftwareRegistryPod(obj client.Object, namespace string) bool {
+	if obj.GetNamespace() != namespace {
+		return false
+	}
+	for key, value := range bfbregistry.RegistryPodLabels() {
+		if obj.GetLabels()[key] != value {
+			return false
+		}
+	}
+	return true
 }

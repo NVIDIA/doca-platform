@@ -51,7 +51,7 @@ func NamespaceEdit(namespace string) UnstructuredEdit {
 			}
 			un.Object = uns
 
-		case ClusterRoleKind:
+		case ClusterRoleKind, ValidatingAdmissionPolicyKind, ValidatingAdmissionPolicyBindingKind:
 			un.SetNamespace("")
 
 		case ClusterRoleBindingKind:

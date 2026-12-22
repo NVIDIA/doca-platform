@@ -34,3 +34,30 @@ spec:
     name: dpf-platform-issuer
     kind: Issuer
     group: cert-manager.io
+---
+# The client certificate of the provisioning controller for the upload server of the node-local
+# layout, which accepts only the common name below. The DPF Operator emits it only for that layout,
+# and mounts the Secret into the provisioning controller.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: dpf-provisioning-registry-client-cert
+  labels:
+    app.kubernetes.io/part-of: bfb-registry
+    dpu.nvidia.com/component: bfb-registry
+spec:
+  secretName: dpf-provisioning-registry-client-secret
+  commonName: dpf-provisioning-controller
+  # 90 days, renewed 30 days early, like the server certificate.
+  duration: 2160h
+  renewBefore: 720h
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  usages:
+  - client auth
+  - digital signature
+  issuerRef:
+    name: dpf-platform-issuer
+    kind: Issuer
+    group: cert-manager.io

@@ -19,23 +19,32 @@ package bfb
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
+	"github.com/nvidia/doca-platform/internal/provisioning/bfbregistry"
 	"github.com/nvidia/doca-platform/internal/provisioning/controllers/bfb/state"
 	cutil "github.com/nvidia/doca-platform/internal/provisioning/controllers/util"
 	"github.com/nvidia/doca-platform/internal/utils/tracing"
 	"github.com/nvidia/doca-platform/pkg/conditions"
 
 	"github.com/fluxcd/pkg/runtime/patch"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	kerrors "k8s.io/apimachinery/pkg/util/errors"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
 const (
@@ -52,6 +61,11 @@ type BFBReconciler struct {
 	client.Client
 	Scheme   *runtime.Scheme
 	Recorder record.EventRecorder
+	// BFBRegistryNodeLocal makes BFB status depend on the serving registry
+	// replicas instead of files mounted into the provisioning controller.
+	BFBRegistryNodeLocal bool
+	// BFBRegistryNamespace is the namespace that contains the registry Pods.
+	BFBRegistryNamespace string
 }
 
 // +kubebuilder:rbac:groups=provisioning.dpu.nvidia.com,resources=bfbs,verbs=get;list;watch;create;update;patch;delete
@@ -97,7 +111,19 @@ func (r *BFBReconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl
 		return ctrl.Result{}, nil
 	}
 
-	currentState := state.GetBFBState(bfb, r.Recorder)
+	var replicas *bfbregistry.Replicas
+	if r.BFBRegistryNodeLocal {
+		var err error
+		replicas, err = bfbregistry.ListReplicas(ctx, r.Client, r.BFBRegistryNamespace)
+		if err != nil {
+			return ctrl.Result{}, fmt.Errorf("list node-local BFB registry replicas: %w", err)
+		}
+		logger.V(1).Info("Evaluated node-local registry replicas",
+			"servingReplicas", len(replicas.Serving),
+			"reachableReplicas", len(replicas.Reachable))
+	}
+
+	currentState := state.GetBFBState(bfb, r.Recorder, replicas)
 	if err := currentState.Handle(ctx, r.Client); err != nil {
 		logger.Error(err, "BFB state handle error", "phase", bfb.Status.Phase)
 		// Return error immediately to trigger exponential backoff
@@ -112,7 +138,88 @@ func (r *BFBReconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *BFBReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).
-		For(&provisioningv1.BFB{}).
+	controllerBuilder := ctrl.NewControllerManagedBy(mgr).
+		For(&provisioningv1.BFB{})
+	if !r.BFBRegistryNodeLocal {
+		return controllerBuilder.Complete(r)
+	}
+	if r.BFBRegistryNamespace == "" {
+		return fmt.Errorf("BFB registry namespace is required for the node-local layout")
+	}
+	return controllerBuilder.
+		Watches(
+			&corev1.Pod{},
+			handler.EnqueueRequestsFromMapFunc(r.registryPodToBFBRequests),
+			builder.WithPredicates(registryPodPredicate{namespace: r.BFBRegistryNamespace})).
 		Complete(r)
+}
+
+func (r *BFBReconciler) registryPodToBFBRequests(
+	ctx context.Context,
+	obj client.Object,
+) []reconcile.Request {
+	pod, ok := obj.(*corev1.Pod)
+	if !ok {
+		return nil
+	}
+	requests := requestsFromAnnotations(pod.Annotations)
+	log.FromContext(ctx).V(1).Info("Enqueued BFBs from registry Pod",
+		"registryPod", client.ObjectKeyFromObject(pod),
+		"bfbs", len(requests))
+	return requests
+}
+
+func requestsFromAnnotations(annotations map[string]string) []reconcile.Request {
+	keys := map[types.NamespacedName]struct{}{}
+	for annotationKey, value := range annotations {
+		if _, ok := bfbregistry.UIDFromAnnotationKey(annotationKey); !ok {
+			continue
+		}
+		annotation, err := bfbregistry.DecodeBFBAnnotation(value)
+		if err != nil {
+			continue
+		}
+		keys[types.NamespacedName{Namespace: annotation.Namespace, Name: annotation.Name}] = struct{}{}
+	}
+
+	requests := make([]reconcile.Request, 0, len(keys))
+	for key := range keys {
+		requests = append(requests, reconcile.Request{NamespacedName: key})
+	}
+	slices.SortFunc(requests, func(a, b reconcile.Request) int {
+		return strings.Compare(a.NamespacedName.String(), b.NamespacedName.String())
+	})
+	return requests
+}
+
+type registryPodPredicate struct {
+	namespace string
+}
+
+func (p registryPodPredicate) Create(e event.CreateEvent) bool {
+	return isRegistryPod(e.Object, p.namespace)
+}
+
+func (p registryPodPredicate) Delete(e event.DeleteEvent) bool {
+	return isRegistryPod(e.Object, p.namespace)
+}
+
+func (p registryPodPredicate) Update(e event.UpdateEvent) bool {
+	return isRegistryPod(e.ObjectOld, p.namespace) || isRegistryPod(e.ObjectNew, p.namespace)
+}
+
+func (p registryPodPredicate) Generic(e event.GenericEvent) bool {
+	return isRegistryPod(e.Object, p.namespace)
+}
+
+func isRegistryPod(obj client.Object, namespace string) bool {
+	if obj.GetNamespace() != namespace {
+		return false
+	}
+	for key, value := range bfbregistry.RegistryPodLabels() {
+		if obj.GetLabels()[key] != value {
+			return false
+		}
+	}
+	return true
 }

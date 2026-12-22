@@ -50,6 +50,7 @@ var (
 	// Key format: "namespace/name/componentType"
 	downloadRetryCounter     = sync.Map{}
 	downloadRetryCounterLock sync.Mutex
+	errDownloadsStopping     = errors.New("component downloads are still stopping")
 )
 
 type blueFieldSoftwareDownloadingState struct {
@@ -63,7 +64,9 @@ func (st *blueFieldSoftwareDownloadingState) Handle(ctx context.Context, _ clien
 	conditions.AddTrue(st.bfs, provisioningv1.BlueFieldSoftwareCondInitialized)
 
 	if isDeleting(st.bfs) {
-		st.cancelAllDownloads()
+		if !st.cancelAllDownloads() {
+			return errDownloadsStopping
+		}
 		st.bfs.Status.Phase = provisioningv1.BlueFieldSoftwareDeleting
 		conditions.AddFalse(st.bfs, provisioningv1.BlueFieldSoftwareCondDownloaded,
 			conditions.ReasonAwaitingDeletion, "BlueFieldSoftware is being deleted")
@@ -75,7 +78,7 @@ func (st *blueFieldSoftwareDownloadingState) Handle(ctx context.Context, _ clien
 		return st.markAllComponentsReady()
 	}
 
-	allCompleted, lastError := st.processComponents(ctx, componentsToDownload)
+	allCompleted, lastError := st.reconcileComponentDownloads(ctx, componentsToDownload)
 	if !allCompleted {
 		return lastError
 	}
@@ -93,7 +96,13 @@ func (st *blueFieldSoftwareDownloadingState) markAllComponentsReady() error {
 	return nil
 }
 
-func (st *blueFieldSoftwareDownloadingState) processComponents(ctx context.Context, components []componentInfo) (bool, error) {
+// reconcileComponentDownloads advances each requested component download once and reports
+// whether every component has completed. It returns immediately when a component reports an
+// error so the reconciler can persist the phase and condition set by processComponent.
+func (st *blueFieldSoftwareDownloadingState) reconcileComponentDownloads(
+	ctx context.Context,
+	components []componentInfo,
+) (bool, error) {
 	allCompleted := true
 	var lastError error
 
@@ -235,7 +244,7 @@ func (st *blueFieldSoftwareDownloadingState) startDownload(ctx context.Context, 
 type componentInfo struct {
 	URL           string
 	ComponentType butil.ComponentType
-	// Key is the PSID for per-PSID components (platform PLDM bundle) and "" for single-valued components.
+	// Key is the PSID for a DPU PLDM bundle and is empty for single-valued components.
 	Key string
 }
 
@@ -247,13 +256,15 @@ func (st *blueFieldSoftwareDownloadingState) fileName(c componentInfo) string {
 	return componentFileName(st.bfs, c)
 }
 
-// componentTaskName returns the download task name for a component, keeping per-PSID
-// DPU bundle downloads distinct.
+// componentTaskName returns the owner-scoped download task name for a component.
 func componentTaskName(bfs *provisioningv1.BlueFieldSoftware, c componentInfo) string {
+	var name string
 	if c.ComponentType == butil.ComponentTypeFwBundle {
-		return butil.PldmTaskName(bfs, c.Key)
+		name = butil.PldmTaskName(bfs, c.Key)
+	} else {
+		name = butil.GenerateComponentTaskName(*bfs, c.ComponentType)
 	}
-	return butil.GenerateComponentTaskName(*bfs, c.ComponentType)
+	return fmt.Sprintf("%s/%s", bfs.UID, name)
 }
 
 // componentFileName returns the on-disk filename for a component's download.
@@ -292,6 +303,18 @@ func specComponentUnits(bfs *provisioningv1.BlueFieldSoftware) []componentInfo {
 	return units
 }
 
+// dpuPLDMComponentUnits returns the components that remain owned by the
+// provisioning controller in the node-local registry layout.
+func dpuPLDMComponentUnits(bfs *provisioningv1.BlueFieldSoftware) []componentInfo {
+	units := make([]componentInfo, 0, len(bfs.Spec.PldmFwBundle))
+	for _, unit := range specComponentUnits(bfs) {
+		if unit.ComponentType == butil.ComponentTypeFwBundle {
+			units = append(units, unit)
+		}
+	}
+	return units
+}
+
 // componentDownloadSatisfied returns true when status reflects a completed download.
 // URL-based components must also still exist on disk.
 func (st *blueFieldSoftwareDownloadingState) componentDownloadSatisfied(component componentInfo) bool {
@@ -307,8 +330,14 @@ func (st *blueFieldSoftwareDownloadingState) componentDownloadSatisfied(componen
 }
 
 func (st *blueFieldSoftwareDownloadingState) getComponentsToDownload() []componentInfo {
+	return st.componentsToDownload(specComponentUnits(st.bfs))
+}
+
+func (st *blueFieldSoftwareDownloadingState) componentsToDownload(
+	units []componentInfo,
+) []componentInfo {
 	var components []componentInfo
-	for _, c := range specComponentUnits(st.bfs) {
+	for _, c := range units {
 		if !st.componentDownloadSatisfied(c) {
 			components = append(components, c)
 		}
@@ -382,24 +411,48 @@ func (st *blueFieldSoftwareDownloadingState) ensureOSISODOCAVersion() {
 	}
 }
 
-func (st *blueFieldSoftwareDownloadingState) cancelAllDownloads() {
-	cancelDownloadsForBFS(st.bfs)
+func (st *blueFieldSoftwareDownloadingState) cancelAllDownloads() bool {
+	return cancelDownloadsForBFS(st.bfs)
 }
 
-func cancelDownloadsForBFS(bfs *provisioningv1.BlueFieldSoftware) {
-	for _, unit := range specComponentUnits(bfs) {
+func cancelDownloadsForBFS(bfs *provisioningv1.BlueFieldSoftware) bool {
+	return cancelDownloadsForUnits(bfs, specComponentUnits(bfs))
+}
+
+func cancelDownloadsForUnits(bfs *provisioningv1.BlueFieldSoftware, units []componentInfo) bool {
+	allStopped := true
+	for _, unit := range units {
 		taskName := componentTaskName(bfs, unit)
 		if cancelFunc, ok := butil.DownloadingTaskMap.Load(taskName + "cancel"); ok {
 			cancelFunc.(context.CancelFunc)()
-			butil.DownloadingTaskMap.Delete(taskName)
-			butil.DownloadingTaskMap.Delete(taskName + "cancel")
 		}
+		task, taskExists := butil.DownloadingTaskMap.Load(taskName)
+		if !taskExists {
+			if _, cancelExists := butil.DownloadingTaskMap.Load(taskName + "cancel"); cancelExists {
+				allStopped = false
+			}
+			continue
+		}
+		if task.(*future.Future).GetState() != future.Ready {
+			allStopped = false
+			continue
+		}
+		butil.DownloadingTaskMap.Delete(taskName)
+		butil.DownloadingTaskMap.Delete(taskName + "cancel")
 	}
+	return allStopped
 }
 
 func cleanupPartialComponentFiles(bfs *provisioningv1.BlueFieldSoftware) error {
+	return cleanupPartialComponentFilesForUnits(bfs, specComponentUnits(bfs))
+}
+
+func cleanupPartialComponentFilesForUnits(
+	bfs *provisioningv1.BlueFieldSoftware,
+	units []componentInfo,
+) error {
 	var errs []error
-	for _, unit := range specComponentUnits(bfs) {
+	for _, unit := range units {
 		if unit.URL == "" || !isURL(unit.URL) {
 			continue
 		}
@@ -445,8 +498,15 @@ func extractionUnits(bfs *provisioningv1.BlueFieldSoftware) []componentInfo {
 // removing them on Error lets a subsequent retry re-extract cleanly instead of leaving
 // partial firmware files on shared bfb storage.
 func cleanupExtractedComponentDirs(bfs *provisioningv1.BlueFieldSoftware) error {
+	return cleanupExtractedComponentDirsForUnits(bfs, extractionUnits(bfs))
+}
+
+func cleanupExtractedComponentDirsForUnits(
+	bfs *provisioningv1.BlueFieldSoftware,
+	units []componentInfo,
+) error {
 	var errs []error
-	for _, unit := range extractionUnits(bfs) {
+	for _, unit := range units {
 		extractDir := extractOutputDirForBFS(bfs, unit.ComponentType, unit.Key)
 		if extractDir == "" {
 			continue
@@ -459,8 +519,21 @@ func cleanupExtractedComponentDirs(bfs *provisioningv1.BlueFieldSoftware) error 
 }
 
 func cleanupInFlightComponentArtifacts(bfs *provisioningv1.BlueFieldSoftware) error {
-	cancelDownloadsForBFS(bfs)
+	if !cancelDownloadsForBFS(bfs) {
+		return errDownloadsStopping
+	}
 	return errors.Join(cleanupPartialComponentFiles(bfs), cleanupExtractedComponentDirs(bfs))
+}
+
+func cleanupNodeLocalInFlightComponentArtifacts(bfs *provisioningv1.BlueFieldSoftware) error {
+	units := dpuPLDMComponentUnits(bfs)
+	if !cancelDownloadsForUnits(bfs, units) {
+		return errDownloadsStopping
+	}
+	return errors.Join(
+		cleanupPartialComponentFilesForUnits(bfs, units),
+		cleanupExtractedComponentDirsForUnits(bfs, units),
+	)
 }
 
 // completedComponentFilePath returns the absolute path of a fully-downloaded component
@@ -481,8 +554,15 @@ func completedComponentFilePath(bfs *provisioningv1.BlueFieldSoftware, unit comp
 // destPath, so it must only run when no retry will reuse the files and no concurrent
 // download can race the removal (terminal Error or deletion). See issue 5104307.
 func cleanupCompletedComponentFiles(bfs *provisioningv1.BlueFieldSoftware) error {
+	return cleanupCompletedComponentFilesForUnits(bfs, specComponentUnits(bfs))
+}
+
+func cleanupCompletedComponentFilesForUnits(
+	bfs *provisioningv1.BlueFieldSoftware,
+	units []componentInfo,
+) error {
 	var errs []error
-	for _, unit := range specComponentUnits(bfs) {
+	for _, unit := range units {
 		filePath := completedComponentFilePath(bfs, unit)
 		if filePath == "" {
 			continue
@@ -544,9 +624,9 @@ func componentDestinationPath(componentType butil.ComponentType, fileName string
 	return generateComponentFilePath(fileName)
 }
 
-// getRetryKey generates a unique key for tracking retry attempts (per PSID for platform bundles)
+// getRetryKey uses the same owner-scoped component identity as the download future.
 func (st *blueFieldSoftwareDownloadingState) getRetryKey(component componentInfo) string {
-	return fmt.Sprintf("%s/%s/%s", st.bfs.Namespace, st.bfs.Name, componentTaskName(st.bfs, component))
+	return componentTaskName(st.bfs, component)
 }
 
 // getRetryCount retrieves the current retry count for a component

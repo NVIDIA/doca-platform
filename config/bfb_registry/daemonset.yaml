@@ -1,0 +1,194 @@
+# The bfb-registry DaemonSet. It runs one registry Pod on every control plane node, in both layouts:
+#
+# - node-local (no ReadWriteMany BFB PVC): this object as it is. Every Pod keeps its own copy of the
+#   files in a hostPath, which its registry-agent downloads, and accepts uploads of the per-DPU files
+#   from the provisioning controller on the upload port.
+# - shared-volume (ReadWriteMany BFB PVC): the Operator mounts the PVC read-only in place of the
+#   hostPath, and removes the init container, the registry-agent, the upload server, the CA trust
+#   bundle and the ServiceAccount.
+#
+# The DaemonSet is not deployed while the registry is disabled. The DPF Operator also replaces the images, the name of the CA trust bundle ConfigMap, the image
+# pull secrets, the tolerations and the node affinity. The labels, the ports, the volume names and
+# the server certificate Secret name must match the constants in internal/provisioning/bfbregistry.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: bfb-registry
+  labels:
+    app.kubernetes.io/part-of: bfb-registry
+    dpu.nvidia.com/component: bfb-registry
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/part-of: bfb-registry
+      dpu.nvidia.com/component: bfb-registry
+  # The Pod of a node is replaced after the old Pod of that node is gone, so the two never write the
+  # hostPath of the node at the same time.
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
+      maxSurge: 0
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: bfb-registry
+        dpu.nvidia.com/component: bfb-registry
+    spec:
+      serviceAccountName: bfb-registry
+      terminationGracePeriodSeconds: 0
+      # Share the PID namespace so the cert-reloader can send SIGHUP (nginx -s reload) to the
+      # nginx master in the other container.
+      shareProcessNamespace: true
+      securityContext:
+        fsGroup: 65532
+      initContainers:
+      # The hostPath is created by the kubelet and owned by root.
+      - name: prepare-local-storage
+        # Replaced with the bfb-registry image of the release.
+        image: bfb-registry
+        command:
+        - /bin/sh
+        - -c
+        - chown -R 65532:65532 /bfb
+        securityContext:
+          runAsUser: 0
+          privileged: true
+        volumeMounts:
+        - name: bfb
+          mountPath: /bfb
+      containers:
+      - name: bfb-registry
+        # Replaced with the bfb-registry image of the release.
+        image: bfb-registry
+        # The upload server is rendered only when NGINX_UPLOAD_PORT is set.
+        command:
+        - /bin/sh
+        - -c
+        - >-
+          envsubst '${NGINX_HTTPS_PORT}' < /nginx/nginx.conf.template > /nginx/nginx.conf &&
+          if [ -n "${NGINX_UPLOAD_PORT}" ]; then
+          mkdir -p /nginx/conf.d &&
+          envsubst '${NGINX_UPLOAD_PORT}' < /nginx/upload.conf.template > /nginx/conf.d/upload.conf;
+          fi &&
+          exec /usr/local/nginx/sbin/nginx -c /nginx/nginx.conf -g "daemon off;"
+        env:
+        - name: NGINX_HTTPS_PORT
+          value: "8443"
+        - name: NGINX_UPLOAD_PORT
+          value: "8444"
+        ports:
+        - name: https
+          containerPort: 8443
+        - name: upload
+          containerPort: 8444
+        securityContext:
+          runAsUser: 65532
+          runAsGroup: 65532
+          privileged: true
+        volumeMounts:
+        - name: bfb
+          mountPath: /bfb
+        - name: config
+          mountPath: /nginx/nginx.conf.template
+          subPath: nginx.conf
+          readOnly: true
+        - name: config
+          mountPath: /nginx/upload.conf.template
+          subPath: upload.conf
+          readOnly: true
+        - name: nginx-tmp
+          mountPath: /nginx
+        # Mounted without a subPath so that the kubelet refreshes it in place when the
+        # certificate is renewed.
+        - name: server-cert
+          mountPath: /etc/bfb-registry/tls
+          readOnly: true
+        - name: ca-trust-bundle
+          mountPath: /etc/bfb-registry/ca
+          readOnly: true
+      - name: cert-reloader
+        # Replaced with the bfb-registry image of the release.
+        image: bfb-registry
+        command:
+        - /usr/local/bin/certreloader
+        - -cert-dir
+        - /etc/bfb-registry/tls
+        - -ca-dir
+        - /etc/bfb-registry/ca
+        - -nginx-bin
+        - /usr/local/nginx/sbin/nginx
+        - -nginx-conf
+        - /nginx/nginx.conf
+        securityContext:
+          runAsUser: 65532
+          runAsGroup: 65532
+          # The nginx container is privileged and therefore runs AppArmor "unconfined", and a
+          # container under another profile may not signal it.
+          appArmorProfile:
+            type: Unconfined
+        volumeMounts:
+        - name: nginx-tmp
+          mountPath: /nginx
+        - name: server-cert
+          mountPath: /etc/bfb-registry/tls
+          readOnly: true
+        - name: ca-trust-bundle
+          mountPath: /etc/bfb-registry/ca
+          readOnly: true
+      - name: registry-agent
+        # Replaced with the bfb-registry image of the release.
+        image: bfb-registry
+        command:
+        - /usr/local/bin/registryagent
+        args:
+        - --bfb-dir=/bfb
+        - --health-probe-bind-address=:8445
+        env:
+        - name: POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        - name: POD_NAMESPACE
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
+        ports:
+        - name: health
+          containerPort: 8445
+        # The Pod joins the Service only after the agent holds every file that clients may request.
+        readinessProbe:
+          httpGet:
+            path: /readyz
+            port: health
+          periodSeconds: 5
+          failureThreshold: 3
+        securityContext:
+          runAsUser: 65532
+          runAsGroup: 65532
+        volumeMounts:
+        - name: bfb
+          mountPath: /bfb
+      volumes:
+      - name: config
+        configMap:
+          name: bfb-registry-config
+      - name: nginx-tmp
+        emptyDir: {}
+      - name: server-cert
+        secret:
+          secretName: bfb-registry-server-cert
+          defaultMode: 288 # 0440 in octal
+          optional: false
+      # Verifies the client certificate of the provisioning controller on the upload port.
+      - name: ca-trust-bundle
+        configMap:
+          # Replaced with the name of the CA trust bundle ConfigMap.
+          name: dpf-ca-trust-bundle
+          items:
+          - key: ca.crt
+            path: ca.crt
+      - name: bfb
+        hostPath:
+          path: /var/lib/nvidia/dpf/bfb
+          type: DirectoryOrCreate

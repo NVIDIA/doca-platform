@@ -52,44 +52,8 @@ func (st *bfbDeletingState) Handle(ctx context.Context, client ctrlclient.Client
 	butil.DownloadingTaskMap.Delete(taskName)
 	butil.DownloadingTaskMap.Delete(taskName + "cancel")
 
-	// Check for DPUSet references (scoped to same namespace)
-	dpusetList := &provisioningv1.DPUSetList{}
-	if err := client.List(ctx, dpusetList, ctrlclient.InNamespace(st.bfb.Namespace)); err != nil {
-		err = fmt.Errorf("failed to list DPUSets for reference checking: %w", err)
-		conditions.AddFalse(st.bfb, provisioningv1.BFBCondDeleted,
-			conditions.ReasonError, conditions.ConditionMessage(err.Error()))
+	if err := ensureBFBHasNoReferences(ctx, client, st.bfb); err != nil {
 		return err
-	}
-
-	// Early exit: check if any DPUSet references this BFB
-	for _, ds := range dpusetList.Items {
-		if ds.Spec.DPUTemplate.Spec.BFB != nil && ds.Spec.DPUTemplate.Spec.BFB.Name == st.bfb.Name {
-			err := fmt.Errorf("BFB %s/%s cannot be deleted, still referenced by DPUSet: %s",
-				st.bfb.Namespace, st.bfb.Name, ds.Name)
-			conditions.AddFalse(st.bfb, provisioningv1.BFBCondDeleted,
-				conditions.ReasonPending, conditions.ConditionMessage(err.Error()))
-			return err
-		}
-	}
-
-	// Check for DPU references (scoped to same namespace)
-	dpuList := &provisioningv1.DPUList{}
-	if err := client.List(ctx, dpuList, ctrlclient.InNamespace(st.bfb.Namespace)); err != nil {
-		err = fmt.Errorf("failed to list DPUs for reference checking: %w", err)
-		conditions.AddFalse(st.bfb, provisioningv1.BFBCondDeleted,
-			conditions.ReasonError, conditions.ConditionMessage(err.Error()))
-		return err
-	}
-
-	// Early exit: check if any DPU references this BFB
-	for _, dpu := range dpuList.Items {
-		if ptr.Deref(dpu.Spec.BFB, "") == st.bfb.Name {
-			err := fmt.Errorf("BFB %s/%s cannot be deleted, still referenced by DPU: %s",
-				st.bfb.Namespace, st.bfb.Name, dpu.Name)
-			conditions.AddFalse(st.bfb, provisioningv1.BFBCondDeleted,
-				conditions.ReasonPending, conditions.ConditionMessage(err.Error()))
-			return err
-		}
 	}
 
 	// No references found, proceed with deletion
@@ -120,5 +84,44 @@ func (st *bfbDeletingState) Handle(ctx context.Context, client ctrlclient.Client
 	// Remove finalizer - patcher will handle the update
 	controllerutil.RemoveFinalizer(st.bfb, provisioningv1.BFBFinalizer)
 
+	return nil
+}
+
+func ensureBFBHasNoReferences(ctx context.Context, client ctrlclient.Client, bfb *provisioningv1.BFB) error {
+	dpusetList := &provisioningv1.DPUSetList{}
+	if err := client.List(ctx, dpusetList, ctrlclient.InNamespace(bfb.Namespace)); err != nil {
+		err = fmt.Errorf("failed to list DPUSets for reference checking: %w", err)
+		conditions.AddFalse(bfb, provisioningv1.BFBCondDeleted,
+			conditions.ReasonError, conditions.ConditionMessage(err.Error()))
+		return err
+	}
+
+	for _, ds := range dpusetList.Items {
+		if ds.Spec.DPUTemplate.Spec.BFB != nil && ds.Spec.DPUTemplate.Spec.BFB.Name == bfb.Name {
+			err := fmt.Errorf("BFB %s/%s cannot be deleted, still referenced by DPUSet: %s",
+				bfb.Namespace, bfb.Name, ds.Name)
+			conditions.AddFalse(bfb, provisioningv1.BFBCondDeleted,
+				conditions.ReasonPending, conditions.ConditionMessage(err.Error()))
+			return err
+		}
+	}
+
+	dpuList := &provisioningv1.DPUList{}
+	if err := client.List(ctx, dpuList, ctrlclient.InNamespace(bfb.Namespace)); err != nil {
+		err = fmt.Errorf("failed to list DPUs for reference checking: %w", err)
+		conditions.AddFalse(bfb, provisioningv1.BFBCondDeleted,
+			conditions.ReasonError, conditions.ConditionMessage(err.Error()))
+		return err
+	}
+
+	for _, dpu := range dpuList.Items {
+		if ptr.Deref(dpu.Spec.BFB, "") == bfb.Name {
+			err := fmt.Errorf("BFB %s/%s cannot be deleted, still referenced by DPU: %s",
+				bfb.Namespace, bfb.Name, dpu.Name)
+			conditions.AddFalse(bfb, provisioningv1.BFBCondDeleted,
+				conditions.ReasonPending, conditions.ConditionMessage(err.Error()))
+			return err
+		}
+	}
 	return nil
 }

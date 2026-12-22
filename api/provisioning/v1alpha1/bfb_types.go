@@ -74,6 +74,14 @@ const (
 	BFBCondDeleted conditions.ConditionType = "Deleted"
 )
 
+const (
+	// BFBReasonReleasingFiles is the reason of the Deleted condition of a
+	// BFB that is being deleted and that no DPU or DPUSet references any
+	// more. It tells the bfb-registry replicas of the node-local layout to
+	// remove the file of the BFB.
+	BFBReasonReleasingFiles conditions.ConditionReason = "ReleasingFiles"
+)
+
 var (
 	// BFBConditions are seeded on every BFB and summarized into Ready.
 	BFBConditions = []conditions.ConditionType{
