@@ -27,8 +27,67 @@ Check the objects status and reflect the ready state
 Reasons can be: Success, Failure, Pending or AwaitingDeletion.
 
 **Ready** (singleton):
-the overall status of the controller – only True if ALL conditions are True.
+the overall status of the controller – only True if ALL conditions are True, apart from the ones that are kept out of the summary.
 Reasons can be: Success, Failure, Pending or AwaitingDeletion.
+
+This rule applies where `Ready` is a summary of the other conditions. Some conditions are reported for information only and do not count toward such a summary, so `Ready` can be True while one of them is False. A controller declares them with the `ExcludeFromSummary` option of `SetSummary`.
+
+### Provisioning Condition Types
+
+The provisioning objects (BFB, BlueFieldSoftware, DPU, DPUSet, DPUCluster, DPUDevice, DPUNode and DPUNodeMaintenance) report `Ready` as their overall status and use `XXXReady` as described above. On DPUDevice and DPUNode, `Ready` is not a summary of the other conditions: the controller sets it by a rule of its own. The other condition types of the provisioning objects follow these naming guidelines:
+
+**Precondition** (`XXXExists`, `XXXRendered`, `XXXAttached`):
+something the object depends on is in place, for example `DPUFlavorExists` or `NodeAttached`.
+
+**Step complete** (past participle):
+a step of the flow has finished, for example `Downloaded`, `OSInstalled` or `Provisioned`.
+
+**Abnormal** (`Error`, `XXXInProgress`, `XXXStalled`, `XXXBlocked`):
+True while something is wrong or an operation is running, False or absent otherwise, for example `FWBMCRShimStalled`. Where `Ready` is a summary, such a condition does not count toward it.
+
+#### DPU Example
+
+A provisioned DPU carries about twenty conditions. The ones below show each kind:
+
+```yaml
+status:
+  phase: Ready
+  conditions:
+  - type: Ready
+    status: "True"
+    reason: Success
+    observedGeneration: 14
+    lastTransitionTime: "2026-12-17T08:39:51Z"
+  - type: Provisioned
+    status: "True"
+    reason: Success
+    observedGeneration: 14
+    lastTransitionTime: "2026-12-17T08:31:03Z"
+  - type: NodeReady
+    status: "True"
+    reason: Success
+    observedGeneration: 14
+    lastTransitionTime: "2026-12-17T08:39:51Z"
+  - type: EWNICsReady
+    status: "True"
+    reason: Success
+    observedGeneration: 14
+    lastTransitionTime: "2026-12-17T08:31:03Z"
+  - type: DPUFlavorExists
+    status: "True"
+    reason: DPUFlavorExists
+    observedGeneration: 3
+    lastTransitionTime: "2026-12-17T07:51:20Z"
+  - type: OSInstalled
+    status: "True"
+    reason: OSInstalled
+    lastTransitionTime: "2026-12-17T07:58:52Z"
+```
+
+* `Ready` is the summary of `Provisioned`, `NodeReady` and `EWNICsReady`.
+* `Provisioned` stands for the whole provisioning flow. The precondition and step conditions, such as `DPUFlavorExists` and `OSInstalled` here, are therefore kept out of the summary.
+* `observedGeneration` is the generation of the DPU at which a condition was last written. It can be absent, as on `OSInstalled` here.
+* No abnormal condition is present: `Error` appears only on a DPU that failed.
 
 
 ### Condition Reasons
