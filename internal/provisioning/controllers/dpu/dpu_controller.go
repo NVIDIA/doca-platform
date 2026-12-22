@@ -348,10 +348,8 @@ func (r *DPUReconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl
 	ctrlCtx := *r.ctrlCtx
 	ctrlCtx.DPFOperatorConfig = dpfOperatorConfig
 
-	// The per-DPU Role is built from the flavor at install time. An in-place edit can
-	// add agent-applied ConfigMaps. Refresh the Role before the phase handler so the
-	// names are granted before phase becomes DPU Config and the agent Run starts.
-	if err := r.ensureInPlaceAgentRole(ctx, dpu); err != nil {
+	// Refresh permissions before the phase handler can move the DPU to DPU Config.
+	if err := r.ensureAgentRBAC(ctx, dpu); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -529,23 +527,27 @@ func (r *DPUReconciler) patchInPlaceJump(ctx context.Context, base, dpu *provisi
 	return nil
 }
 
-// ensureInPlaceAgentRole updates the per-DPU Role from the current DPUFlavor while
-// an in-place round is in progress. CreateOrUpdate leaves the Role unchanged when
-// the rules already match. A DPU that is not in a round is left alone.
-func (r *DPUReconciler) ensureInPlaceAgentRole(ctx context.Context, dpu *provisioningv1.DPU) error {
+// ensureAgentRBAC keeps agent permissions in sync with the live DPUFlavor during
+// installation and in-place reconfiguration. The agent can start during OS Installing
+// and retry in DPU Config with ConfigMap references added after Prepare BFB.
+func (r *DPUReconciler) ensureAgentRBAC(ctx context.Context, dpu *provisioningv1.DPU) error {
 	if !dpu.DeletionTimestamp.IsZero() {
 		return nil
 	}
-	reconfig := dpu.Status.DPUReconfig
-	if reconfig == nil || reconfig.InProgress == nil || !*reconfig.InProgress {
+	if dpu.Status.Phase != provisioningv1.DPUOSInstalling &&
+		dpu.Status.Phase != provisioningv1.DPUConfig &&
+		!cutil.IsInPlaceReconfigInProgress(dpu) {
 		return nil
 	}
 	device := &provisioningv1.DPUDevice{}
-	if err := r.ctrlCtx.Client.Get(ctx, types.NamespacedName{Namespace: dpu.Namespace, Name: dpu.Spec.DPUDeviceName}, device); err != nil {
-		return fmt.Errorf("get DPUDevice %s for in-place agent RBAC: %w", dpu.Spec.DPUDeviceName, err)
+	if err := r.ctrlCtx.Client.Get(ctx, types.NamespacedName{
+		Namespace: dpu.Namespace,
+		Name:      dpu.Spec.DPUDeviceName,
+	}, device); err != nil {
+		return fmt.Errorf("get DPUDevice %s for agent RBAC: %w", dpu.Spec.DPUDeviceName, err)
 	}
 	if err := cutil.EnsureDPUAgentRole(ctx, r.ctrlCtx.Client, dpu, device, r.ctrlCtx.Options.CATrustBundleConfigMapName); err != nil {
-		return fmt.Errorf("ensure in-place agent RBAC: %w", err)
+		return fmt.Errorf("ensure agent RBAC: %w", err)
 	}
 	return nil
 }

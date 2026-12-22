@@ -22,6 +22,7 @@ import (
 
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	"github.com/nvidia/doca-platform/internal/provisioning/controllers/dpu/util"
+	cutil "github.com/nvidia/doca-platform/internal/provisioning/controllers/util"
 
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
@@ -35,7 +36,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
-func TestEnsureInPlaceAgentRole(t *testing.T) {
+// TestEnsureAgentRBACSkipsIdleAndDeletingDPUs checks that neither an idle DPU
+// nor a DPU being deleted gets new agent permissions.
+func TestEnsureAgentRBACSkipsIdleAndDeletingDPUs(t *testing.T) {
 	ctx := context.Background()
 	g := NewWithT(t)
 	scheme := runtime.NewScheme()
@@ -43,42 +46,33 @@ func TestEnsureInPlaceAgentRole(t *testing.T) {
 	g.Expect(corev1.AddToScheme(scheme)).To(Succeed())
 	g.Expect(rbacv1.AddToScheme(scheme)).To(Succeed())
 
-	dpu := inPlaceRBACDPU()
-	flavor := &provisioningv1.DPUFlavor{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "passthrough",
-			Namespace: dpu.Namespace,
-		},
-		Spec: provisioningv1.DPUFlavorSpec{
-			ConfigFiles: []provisioningv1.ConfigFile{
-				agentAppliedMarkerFile(),
-			},
+	dpu := agentRBACDPU()
+	c := fake.NewClientBuilder().WithScheme(scheme).Build()
+	r := &DPUReconciler{
+		ctrlCtx: &util.ControllerContext{
+			Client: c,
+			Scheme: scheme,
 		},
 	}
-	device := &provisioningv1.DPUDevice{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      dpu.Spec.DPUDeviceName,
-			Namespace: dpu.Namespace,
-		},
+	dpu.Status.Phase = provisioningv1.DPUReady
+	dpu.Status.DPUReconfig = &provisioningv1.DPUReconfigStatus{
+		InProgress: ptr.To(false),
 	}
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(dpu, flavor, device).Build()
-	r := &DPUReconciler{ctrlCtx: &util.ControllerContext{Client: c, Scheme: scheme}}
+	g.Expect(r.ensureAgentRBAC(ctx, dpu)).To(Succeed())
 
-	g.Expect(r.ensureInPlaceAgentRole(ctx, dpu)).To(Succeed())
-	g.Expect(configMapNames(ctx, g, c, dpu)).To(ContainElement("dpf-reconfig-marker"))
-
-	idle := dpu.DeepCopy()
-	idle.Status.DPUReconfig.InProgress = ptr.To(false)
-	idleClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(idle, flavor.DeepCopy(), device.DeepCopy()).Build()
-	idleReconciler := &DPUReconciler{ctrlCtx: &util.ControllerContext{Client: idleClient, Scheme: scheme}}
-	g.Expect(idleReconciler.ensureInPlaceAgentRole(ctx, idle)).To(Succeed())
-	err := idleClient.Get(ctx, types.NamespacedName{Name: "da-worker1", Namespace: dpu.Namespace}, &rbacv1.Role{})
+	dpu.Status.Phase = provisioningv1.DPUConfig
+	dpu.DeletionTimestamp = ptr.To(metav1.Now())
+	g.Expect(r.ensureAgentRBAC(ctx, dpu)).To(Succeed())
+	err := c.Get(ctx, types.NamespacedName{
+		Name:      "da-" + dpu.Name,
+		Namespace: dpu.Namespace,
+	}, &rbacv1.Role{})
 	g.Expect(apierrors.IsNotFound(err)).To(BeTrue())
 }
 
-// TestEnsureInPlaceAgentRoleAddsAConfigMapFromTheUpdatedFlavor checks that the
-// agent Role grants access to new ConfigMap references during reconfiguration.
-func TestEnsureInPlaceAgentRoleAddsAConfigMapFromTheUpdatedFlavor(t *testing.T) {
+// TestEnsureAgentRBACTracksFlavor checks that agent permissions follow ConfigMap
+// references added or removed after Prepare BFB, with or without an in-place round.
+func TestEnsureAgentRBACTracksFlavor(t *testing.T) {
 	ctx := context.Background()
 	g := NewWithT(t)
 	scheme := runtime.NewScheme()
@@ -87,33 +81,30 @@ func TestEnsureInPlaceAgentRoleAddsAConfigMapFromTheUpdatedFlavor(t *testing.T) 
 	g.Expect(rbacv1.AddToScheme(scheme)).To(Succeed())
 
 	for _, tc := range []struct {
-		name          string
-		spec          provisioningv1.DPUFlavorSpec
-		configMapName string
+		phase   provisioningv1.DPUPhase
+		inPlace bool
 	}{
 		{
-			name: "agent-applied configFiles",
-			spec: provisioningv1.DPUFlavorSpec{
-				ConfigFiles: []provisioningv1.ConfigFile{agentAppliedMarkerFile()},
-			},
-			configMapName: "dpf-reconfig-marker",
+			phase: provisioningv1.DPUOSInstalling,
 		},
 		{
-			name: "dmsBlueprint",
-			spec: provisioningv1.DPUFlavorSpec{
-				DMSBlueprint: provisioningv1.DMSBlueprintSpec{
-					BlueprintRef: provisioningv1.BlueprintConfigMapRef{
-						Name: "spcx-blueprints-r1",
-					},
-					Profile: "ra22-SPX_Multiplane",
-				},
-			},
-			configMapName: "spcx-blueprints-r1",
+			phase: provisioningv1.DPUConfig,
+		},
+		{
+			phase:   provisioningv1.DPUReady,
+			inPlace: true,
 		},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(string(tc.phase), func(t *testing.T) {
 			g := NewWithT(t)
-			dpu := inPlaceRBACDPU()
+			dpu := agentRBACDPU()
+			dpu.Status.Phase = tc.phase
+			if tc.inPlace {
+				dpu.Status.DPUReconfig = &provisioningv1.DPUReconfigStatus{
+					InProgress: ptr.To(true),
+					Round:      1,
+				}
+			}
 			flavor := &provisioningv1.DPUFlavor{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      dpu.Spec.DPUFlavor,
@@ -133,22 +124,34 @@ func TestEnsureInPlaceAgentRoleAddsAConfigMapFromTheUpdatedFlavor(t *testing.T) 
 					Scheme: scheme,
 				},
 			}
-			g.Expect(r.ensureInPlaceAgentRole(ctx, dpu)).To(Succeed())
-			g.Expect(configMapNames(ctx, g, c, dpu)).NotTo(ContainElement(tc.configMapName))
+			// Prepare BFB creates the Role before the flavor references either ConfigMap.
+			g.Expect(cutil.EnsureDPUAgentRole(ctx, c, dpu, device, "")).To(Succeed())
+			g.Expect(configMapNames(ctx, g, c, dpu)).To(ConsistOf("dpf-ca-trust-bundle"))
 
 			g.Expect(c.Get(ctx, client.ObjectKeyFromObject(flavor), flavor)).To(Succeed())
 			base := flavor.DeepCopy()
-			flavor.Spec = tc.spec
+			flavor.Spec.ConfigFiles = []provisioningv1.ConfigFile{agentAppliedMarkerFile()}
 			g.Expect(c.Patch(ctx, flavor, client.MergeFrom(base))).To(Succeed())
-			g.Expect(r.ensureInPlaceAgentRole(ctx, dpu)).To(Succeed())
-			g.Expect(configMapNames(ctx, g, c, dpu)).To(ContainElement(tc.configMapName))
+			g.Expect(r.ensureAgentRBAC(ctx, dpu)).To(Succeed())
+			g.Expect(configMapNames(ctx, g, c, dpu)).To(ConsistOf("dpf-ca-trust-bundle", "dpf-reconfig-marker"))
+
+			base = flavor.DeepCopy()
+			flavor.Spec.ConfigFiles = nil
+			flavor.Spec.DMSBlueprint = provisioningv1.DMSBlueprintSpec{
+				BlueprintRef: provisioningv1.BlueprintConfigMapRef{
+					Name: "spcx-blueprints-r1",
+				},
+				Profile: "ra22-SPX_Multiplane",
+			}
+			g.Expect(c.Patch(ctx, flavor, client.MergeFrom(base))).To(Succeed())
+			g.Expect(r.ensureAgentRBAC(ctx, dpu)).To(Succeed())
+			g.Expect(configMapNames(ctx, g, c, dpu)).To(ConsistOf("dpf-ca-trust-bundle", "spcx-blueprints-r1"))
 		})
 	}
 }
 
-// inPlaceRBACDPU returns a DPU with an in-place reconfiguration round in
-// progress so the in-place Role refresh path runs.
-func inPlaceRBACDPU() *provisioningv1.DPU {
+// agentRBACDPU returns a DPU with the device and flavor references used by the agent Role tests.
+func agentRBACDPU() *provisioningv1.DPU {
 	return &provisioningv1.DPU{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "worker1",
@@ -158,12 +161,6 @@ func inPlaceRBACDPU() *provisioningv1.DPU {
 		Spec: provisioningv1.DPUSpec{
 			DPUFlavor:     "passthrough",
 			DPUDeviceName: "worker1-device",
-		},
-		Status: provisioningv1.DPUStatus{
-			DPUReconfig: &provisioningv1.DPUReconfigStatus{
-				InProgress: ptr.To(true),
-				Round:      1,
-			},
 		},
 	}
 }
@@ -189,7 +186,10 @@ func agentAppliedMarkerFile() provisioningv1.ConfigFile {
 // agent Role.
 func configMapNames(ctx context.Context, g *WithT, c client.Client, dpu *provisioningv1.DPU) []string {
 	role := &rbacv1.Role{}
-	g.Expect(c.Get(ctx, types.NamespacedName{Name: "da-" + dpu.Name, Namespace: dpu.Namespace}, role)).To(Succeed())
+	g.Expect(c.Get(ctx, types.NamespacedName{
+		Name:      "da-" + dpu.Name,
+		Namespace: dpu.Namespace,
+	}, role)).To(Succeed())
 	var names []string
 	for _, rule := range role.Rules {
 		if len(rule.Resources) == 1 && rule.Resources[0] == "configmaps" {
