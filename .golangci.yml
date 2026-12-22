@@ -7,6 +7,7 @@ linters:
     - copyloopvar
     - dupl
     - errcheck
+    - forbidigo
     - ginkgolinter
     - goconst
     - gocyclo
@@ -22,6 +23,14 @@ linters:
     - unused
     - lll
   settings:
+    forbidigo:
+      analyze-types: true
+      forbid:
+        # The provisioning objects report readiness through the Ready condition. The phase is the internal
+        # state of the controller that owns the object.
+        - pattern: ^v1alpha1\.(BFB|BlueFieldSoftware|DPU|DPUCluster)Status\.(Previous)?Phase$
+          pkg: ^github\.com/nvidia/doca-platform/api/provisioning/v1alpha1$
+          msg: use the appropriate status condition instead of phase, which is internal to the owning controller
     ginkgolinter:
       forbid-focus-container: true
     goconst:
@@ -99,6 +108,21 @@ linters:
       - linters:
           - dupl
         path: _test\.go
+      - linters:
+          - forbidigo
+        # The provisioning controller binary and the cluster manager own the phase of these objects, and
+        # their controllers coordinate through it. Tests set and check it.
+        path: "(^internal/provisioning/(controllers|webhooks)/|^internal/clustermanager/|_test\\.go$|^test/)"
+      - linters:
+          - forbidigo
+        # The host agent and the DPU agent read the phase to pick the step to run. They must not set it;
+        # that is not checked by this rule.
+        path: "^internal/provisioning/(hostagent|dpuagent)/"
+      - linters:
+          - forbidigo
+        # Readers of the phase that are not moved to a condition yet. Do not add a file here: a
+        # file leaves this list when its reads are moved.
+        path: "^(internal/dpfctl/describe\\.go|internal/dpfctl/sosreport/cluster\\.go|internal/dpuservice/controllers/dpuready_controller\\.go|internal/dpuservice/controllers/dpuready_controller_conditions\\.go|internal/dpuservice/controllers/predicate\\.go|internal/operator/controllers/dpfoperatorconfig_controller\\.go|internal/storage/snap/host-controller/dpuclusterhelper/dpuclusterhelper\\.go|pkg/dpucluster/cache\\.go)$"
       - linters:
           - goconst
         # test/e2e files aren't named _test.go (so goconst's own ignore-tests setting doesn't cover
