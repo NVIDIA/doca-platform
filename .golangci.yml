@@ -115,9 +115,9 @@ linters:
         path: "(^internal/provisioning/(controllers|webhooks)/|^internal/clustermanager/|_test\\.go$|^test/)"
       - linters:
           - forbidigo
-        # The host agent and the DPU agent read the phase to pick the step to run. They must not set it;
-        # that is not checked by this rule.
-        path: "^internal/provisioning/(hostagent|dpuagent)/"
+        # The host agent, the DPU agent, and the BFB registry agent read the phase to pick the step to run.
+        # They must not set it; that is not checked by this rule.
+        path: "^internal/provisioning/(hostagent|dpuagent|bfbregistry/registryagent)/"
       - linters:
           - forbidigo
         # Readers of the phase that are not moved to a condition yet. Do not add a file here: a
