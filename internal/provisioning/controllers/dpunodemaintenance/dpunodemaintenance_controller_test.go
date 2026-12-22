@@ -30,6 +30,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -799,4 +800,31 @@ var _ = Describe("countOtherNotReadyDPUNodes", func() {
 		Entry("Ready True with a node effect in progress is counted",
 			[]metav1.Condition{readyCondition(metav1.ConditionTrue, generation), nodeEffectInProgress()}, int32(1)),
 	)
+})
+
+var _ = Describe("removeNodeEffectCustomAction", func() {
+	It("deletes a custom action Job that the cache does not hold yet", func() {
+		ctx := context.Background()
+		job := &batchv1.Job{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "dpu-node-custom-action",
+				Namespace: "dpf-operator-system",
+			},
+		}
+		base := fake.NewClientBuilder().WithObjects(job).Build()
+		// The manager client reads Jobs from the informer cache, which can lag behind a Job that was just created.
+		staleCache := interceptor.NewClient(base, interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, isJob := obj.(*batchv1.Job); isJob {
+					return apierrors.NewNotFound(batchv1.Resource("jobs"), key.Name)
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
+		})
+
+		Expect(removeNodeEffectCustomAction(ctx, staleCache, job.Name, job.Namespace)).To(Succeed())
+
+		err := base.Get(ctx, client.ObjectKeyFromObject(job), &batchv1.Job{})
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "the custom action Job must be deleted, got: %v", err)
+	})
 })

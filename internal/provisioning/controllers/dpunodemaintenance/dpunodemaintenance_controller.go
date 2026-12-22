@@ -864,18 +864,18 @@ func removeNodeEffectCustomLabel(ctx context.Context, k8sClient client.Client, n
 }
 
 func removeNodeEffectCustomAction(ctx context.Context, k8sClient client.Client, customJobName, namespace string) error {
-	nn := types.NamespacedName{
-		Namespace: namespace,
-		Name:      customJobName,
+	// Delete by name without reading the Job first. The client reads from the informer cache, which may
+	// not hold a Job that was just created yet, and a NotFound from the cache would leave the Job behind.
+	job := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      customJobName,
+			Namespace: namespace,
+		},
 	}
-	job := &batchv1.Job{}
-	if err := k8sClient.Get(ctx, nn, job); err == nil {
-		// PropagationPolicy ensures cascading deletion of child pods when job is deleted
-		if err := k8sClient.Delete(ctx, job, client.PropagationPolicy(metav1.DeletePropagationBackground)); err != nil {
-			return fmt.Errorf("failed to delete custom action job %s: %w", customJobName, err)
-		}
-	} else if !apierrors.IsNotFound(err) {
-		return fmt.Errorf("failed to get custom action job %s: %w", customJobName, err)
+	// PropagationPolicy ensures cascading deletion of child pods when job is deleted
+	err := k8sClient.Delete(ctx, job, client.PropagationPolicy(metav1.DeletePropagationBackground))
+	if client.IgnoreNotFound(err) != nil {
+		return fmt.Errorf("failed to delete custom action job %s: %w", customJobName, err)
 	}
 	return nil
 }
