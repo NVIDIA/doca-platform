@@ -629,6 +629,9 @@ var _ = AfterSuite(func() {
 	if cleanupTracker != nil {
 		cleanupTracker.HandleScopeLifecycle(nil, cleanup.GinkgoHook.AfterSuite)
 	}
+	if isGinkgoLabelApplied(Domain.OCP) {
+		restoreOriginalOCPDPUDeployment(ctx, testClient)
+	}
 })
 
 // askdpfDuration reads a duration from the environment, as the script does with

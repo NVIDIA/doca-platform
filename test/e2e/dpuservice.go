@@ -250,8 +250,6 @@ func VerifyDPUServiceTemplateCreationWithAnnotations(ctx context.Context, input 
 }
 
 func VerifyDPUServiceTemplateMetrics(ctx context.Context, input *systemTestInput) {
-	skipMetricNamesInOCPReuse()
-
 	By("Create namespace and DPUServiceTemplate")
 	dpuServiceTemplate := generateDPUServiceTemplate(input, "-metrics")
 	Expect(input.client.Create(ctx, dpuServiceTemplate)).To(Succeed())

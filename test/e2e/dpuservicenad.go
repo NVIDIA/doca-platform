@@ -130,8 +130,6 @@ func validateDPUServiceNADConsumedByPod(ctx context.Context, input *systemTestIn
 }
 
 func ValidateDPUServiceNADMetrics(ctx context.Context) {
-	skipMetricNamesInOCPReuse()
-
 	By("Verify DPUServiceNAD metrics in KSM")
 	expectedMetricsNames := map[string][]string{
 		"dpf_dpuservicenad": {"created", "info", "status_conditions", "status_condition_last_transition_time"},

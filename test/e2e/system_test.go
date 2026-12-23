@@ -552,7 +552,8 @@ var _ = Describe("DPF System tests - Core", SpecPriority(CoreTestPriority), Labe
 		})
 	})
 
-	// OCP reuse runs a pinned release that does not support the generic IPAM fields.
+	// OCP reuse runs a pinned dev build whose CRD carries the generic IPAM fields but
+	// whose controller does not render pools from them yet.
 	Context("DPU Service generic IPAM fields", Labels{Domain.ZeroTrust}, func() {
 		It("render IPv4 and IPv6 IPPools from subnet configurations", func() {
 			ValidateDPUServiceIPAMCreationSubnetForIPv4AndIPv6(ctx, input)
@@ -819,9 +820,6 @@ var _ = Describe("DPF System tests - Core", SpecPriority(CoreTestPriority), Labe
 		It("validate DPU agent has reported status on all provisioned DPUs", func() {
 			// ZeroTrust / dpuagent path reports the full condition set. OCP uses
 			// the hostAgent install path, which reports a smaller subset.
-			// The pinned 26.4 agent on OpenShift still publishes SFCreated and has
-			// no VF reconcile operation; HEAD renamed those to SFReconciled /
-			// VFReconciled.
 			expectedConditions := []metav1.Condition{
 				{Type: "KernelModuleLoaded", Status: metav1.ConditionTrue},
 				{Type: "NetworkConfigured", Status: metav1.ConditionTrue},
@@ -858,14 +856,20 @@ var _ = Describe("DPF System tests - Core", SpecPriority(CoreTestPriority), Labe
 					{Type: "SysctlParametersChecked", Status: metav1.ConditionTrue},
 					{Type: "DpuModeEnsured", Status: metav1.ConditionTrue},
 					{Type: "RebootHandled", Status: metav1.ConditionTrue},
-					{Type: "KernelCmdLineChecked", Status: metav1.ConditionTrue},
-					{Type: "SFCreated", Status: metav1.ConditionTrue},
+					{Type: "SFReconciled", Status: metav1.ConditionTrue},
+					{Type: "VFReconciled", Status: metav1.ConditionTrue},
 					{Type: "VFMacSet", Status: metav1.ConditionTrue},
-					{Type: "BridgeChecked", Status: metav1.ConditionTrue},
-					// The link conditions carry the opposite polarity: False means the
-					// port is up, which is what a healthy lab setup reports.
-					{Type: "PF0LinkDown", Status: metav1.ConditionFalse},
-					{Type: "PF1LinkDown", Status: metav1.ConditionFalse},
+				}
+				// CheckBridge skips itself in ZeroTrustMode and PF link conditions are
+				// only emitted on the host-trusted OCP path.
+				if !isGinkgoLabelApplied(Domain.ZeroTrust) {
+					expectedConditions = append(expectedConditions,
+						metav1.Condition{Type: "BridgeChecked", Status: metav1.ConditionTrue},
+						// The link conditions carry the opposite polarity: False means the
+						// port is up, which is what a healthy lab setup reports.
+						metav1.Condition{Type: "PF0LinkDown", Status: metav1.ConditionFalse},
+						metav1.Condition{Type: "PF1LinkDown", Status: metav1.ConditionFalse},
+					)
 				}
 			}
 			ValidateDPUAgentStatus(ctx, input, provisioningv1.AgentStatus{

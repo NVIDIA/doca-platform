@@ -172,8 +172,6 @@ func ValidateLegacyDPUServiceIPAMCreationSubnetSplit(ctx context.Context, input 
 }
 
 func ValidateDPUServiceIPAMMetrics(ctx context.Context, input *systemTestInput) {
-	skipMetricNamesInOCPReuse()
-
 	By("Creating the DPUServiceIPAM CR")
 	dpuServiceIPAM := buildTestDPUServiceIPAM("switched-application-metrics", input.ipPoolDPUServiceIPAM)
 	Expect(input.client.Create(ctx, dpuServiceIPAM)).To(Succeed())
@@ -267,12 +265,6 @@ func ValidateLegacyDPUServiceIPAMCreationCidrSplit(ctx context.Context, input *s
 
 		// TODO: Check that NVIPAM has reconciled the resources and status reflects that.
 	}).WithTimeout(180 * time.Second).Should(Succeed())
-
-	// The pinned release operator used in OCP reuse mode emits the metric names
-	// without the dpf_ prefix, so only the CIDRPool checks above apply there.
-	if isGinkgoLabelApplied(Domain.OCP) {
-		return
-	}
 
 	By("Verify CIDRPool metrics in DPU cluster KSM")
 	expectedCIDRPoolMetricsNames := map[string][]string{

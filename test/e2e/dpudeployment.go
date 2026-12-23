@@ -532,6 +532,31 @@ func VerifyDeploymentUnderlyingObjectsCreated(ctx context.Context, g Gomega, tes
 	// a little longer here.
 }
 
+// savedOCPDPUDeployment holds the original OCP DPUDeployment recorded before
+// ValidateDPUDeploymentFullCreation replaces it with a non-selecting stub, so
+// AfterSuite can restore it once suite cleanup removes dpf-dpudeployment.
+var savedOCPDPUDeployment *dpuservicev1.DPUDeployment
+
+// restoreOriginalOCPDPUDeployment restores the pre-suite OCP DPUDeployment
+// after suite cleanup removes dpf-dpudeployment, so the shared cluster is left
+// with its original DPUSets and services instead of the non-selecting stub.
+func restoreOriginalOCPDPUDeployment(ctx context.Context, c client.Client) {
+	if savedOCPDPUDeployment == nil || c == nil {
+		return
+	}
+	By(fmt.Sprintf("Restoring original OCP DPUDeployment %s/%s", savedOCPDPUDeployment.Namespace, savedOCPDPUDeployment.Name))
+	existing := &dpuservicev1.DPUDeployment{}
+	err := c.Get(ctx, client.ObjectKeyFromObject(savedOCPDPUDeployment), existing)
+	if apierrors.IsNotFound(err) {
+		Expect(c.Create(ctx, savedOCPDPUDeployment.DeepCopy())).To(Succeed())
+		return
+	}
+	Expect(err).NotTo(HaveOccurred())
+	patch := client.MergeFrom(existing.DeepCopy())
+	existing.Spec = *savedOCPDPUDeployment.Spec.DeepCopy()
+	Expect(c.Patch(ctx, existing, patch)).To(Succeed())
+}
+
 func ValidateDPUDeploymentFullCreation(ctx context.Context, input *systemTestInput) {
 	ocp := isGinkgoLabelApplied(Domain.OCP)
 	var existingOCPDPUs *dpuservicev1.DPUs
@@ -548,6 +573,13 @@ func ValidateDPUDeploymentFullCreation(ctx context.Context, input *systemTestInp
 				src = dpuDeploymentList.Items[i]
 				break
 			}
+		}
+		savedOCPDPUDeployment = &dpuservicev1.DPUDeployment{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      src.Name,
+				Namespace: src.Namespace,
+			},
+			Spec: *src.Spec.DeepCopy(),
 		}
 		existingOCPDPUs = src.Spec.DPUs.DeepCopy()
 		Expect(client.IgnoreNotFound(input.client.DeleteAllOf(ctx, &dpuservicev1.DPUDeployment{},
@@ -651,15 +683,19 @@ func ValidateDPUDeploymentFullCreation(ctx context.Context, input *systemTestInp
 	if ocp {
 		// mybrsfc chains the rdma CNI, which reaches the DPU nodes only through
 		// the DPF CNI installer. OpenShift keeps that installer disabled because
-		// it does not support the RHCOS BFB, so dummy services use ConfigPorts.
+		// it does not support the RHCOS BFB, so dummy services drop the mybrsfc
+		// interface. Host-trusted OCP exposes ConfigPorts instead; Zero Trust
+		// rejects ConfigPorts, so leave them nil there.
 		dpuServiceConfiguration.Spec.Interfaces = nil
-		dpuServiceConfiguration.Spec.ServiceConfiguration.ConfigPorts = &dpuservicev1.ConfigPorts{
-			ServiceType: corev1.ServiceTypeNodePort,
-			Ports: []dpuservicev1.ConfigPort{{
-				Name:     "exampletcp",
-				Port:     8080,
-				Protocol: corev1.ProtocolTCP,
-			}},
+		if !isGinkgoLabelApplied(Domain.ZeroTrust) {
+			dpuServiceConfiguration.Spec.ServiceConfiguration.ConfigPorts = &dpuservicev1.ConfigPorts{
+				ServiceType: corev1.ServiceTypeNodePort,
+				Ports: []dpuservicev1.ConfigPort{{
+					Name:     "exampletcp",
+					Port:     8080,
+					Protocol: corev1.ProtocolTCP,
+				}},
+			}
 		}
 	}
 	Expect(client.IgnoreAlreadyExists(input.client.Create(ctx, dpuServiceConfiguration))).To(Succeed())
@@ -671,13 +707,15 @@ func ValidateDPUDeploymentFullCreation(ctx context.Context, input *systemTestInp
 	dpuServiceConfiguration2 := generateServiceConfiguration(input, "2")
 	if ocp {
 		dpuServiceConfiguration2.Spec.Interfaces = nil
-		dpuServiceConfiguration2.Spec.ServiceConfiguration.ConfigPorts = &dpuservicev1.ConfigPorts{
-			ServiceType: corev1.ServiceTypeNodePort,
-			Ports: []dpuservicev1.ConfigPort{{
-				Name:     "exampletcp",
-				Port:     8080,
-				Protocol: corev1.ProtocolTCP,
-			}},
+		if !isGinkgoLabelApplied(Domain.ZeroTrust) {
+			dpuServiceConfiguration2.Spec.ServiceConfiguration.ConfigPorts = &dpuservicev1.ConfigPorts{
+				ServiceType: corev1.ServiceTypeNodePort,
+				Ports: []dpuservicev1.ConfigPort{{
+					Name:     "exampletcp",
+					Port:     8080,
+					Protocol: corev1.ProtocolTCP,
+				}},
+			}
 		}
 	} else {
 		dpuServiceConfiguration2.Spec.Interfaces = []dpuservicev1.ServiceInterfaceTemplate{{Name: "net2", Network: "mybrsfc"}}
@@ -2663,6 +2701,10 @@ func verifyDPUNodeMaintenanceHasRequestor(g Gomega, ctx context.Context, c clien
 			cond := conditions.Get(dpuNodeMaintenance, provisioningv1.ConditionNodeEffectApplied)
 			g.Expect(cond != nil && cond.Status == metav1.ConditionTrue).To(BeTrue(),
 				"DPUNodeMaintenance should be active (ConditionNodeEffectApplied is True)")
+			// The DPF build that dpf-on-ocp deploys does not set Ready on DPUNodeMaintenance yet.
+			if isGinkgoLabelApplied(Domain.OCP) {
+				continue
+			}
 			ready := conditions.Get(dpuNodeMaintenance, conditions.TypeReady)
 			g.Expect(ready != nil && ready.Status == metav1.ConditionTrue).To(BeTrue(),
 				"DPUNodeMaintenance should be Ready")

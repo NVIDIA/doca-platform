@@ -540,13 +540,6 @@ func skipInOCPReuse(reason string) {
 	}
 }
 
-// skipMetricNamesInOCPReuse skips kube-state-metrics name assertions in OCP reuse
-// mode. That suite runs against a pinned release operator, which emits the metric
-// names without the dpf_ prefix the expectations use.
-func skipMetricNamesInOCPReuse() {
-	skipInOCPReuse("the pinned release operator emits kube-state-metrics names without the dpf_ prefix")
-}
-
 // skipPrometheusInOCPReuse skips PromQL assertions in OCP reuse mode. The test
 // client proxies to the kube-prometheus-stack service, which OpenShift does not
 // deploy: its own monitoring stack answers through thanos-querier, so every query
