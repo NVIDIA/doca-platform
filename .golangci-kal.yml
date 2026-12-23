@@ -672,7 +672,7 @@ linters:
         linters:
           - kubeapilinter
       - path: api/provisioning/v1alpha1/dpucluster_types.go
-        text: "optionalorrequired: (field KeepalivedSpec.VIP|field KeepalivedSpec.VirtualRouterID|field KeepalivedSpec.Interface|embedded field DPUCluster.metav1.ObjectMeta)"
+        text: "optionalorrequired: (field KeepalivedSpec.VirtualRouterID|field KeepalivedSpec.Interface|embedded field DPUCluster.metav1.ObjectMeta)"
         linters:
           - kubeapilinter
       - path: api/provisioning/v1alpha1/dpudevice_types.go

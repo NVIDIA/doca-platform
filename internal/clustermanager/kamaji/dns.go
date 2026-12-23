@@ -57,12 +57,20 @@ const (
 	dnsServiceIPOffset = 10
 )
 
+// dnsEndpointSliceNames are the names of the DNS Service's EndpointSlices, one per family, because
+// an EndpointSlice holds the addresses of one family. The IPv4 one keeps the name it has always had.
+var dnsEndpointSliceNames = map[corev1.IPFamily]string{
+	corev1.IPv4Protocol: KubeDNSServiceName,
+	corev1.IPv6Protocol: KubeDNSServiceName + "-ipv6",
+}
+
 // reconcileDNSService points the DPU cluster DNS Service at the CoreDNS running on the host cluster
 // for this DPUCluster.
 //
 // The Service deliberately has no selector: nothing in the DPU cluster serves DNS any more, so the
-// endpoints are supplied explicitly and name the keepalived VIP on the CoreDNS NodePort. kube-proxy
-// on each DPU node translates the ClusterIP to it.
+// endpoints are supplied explicitly and name the keepalived VIP on the CoreDNS NodePort, one
+// EndpointSlice per family of the cluster. kube-proxy on each DPU node translates the ClusterIP of
+// each family to the VIP of that family.
 //
 // Both objects are written straight to the tenant cluster rather than shipped as a DPUService,
 // because ArgoCD excludes EndpointSlice from the resources it manages, so an EndpointSlice in a
@@ -75,7 +83,7 @@ func (cm *clusterHandler) reconcileDNSService(ctx context.Context, dc *provision
 	if !inventory.IsDPUClusterServedByHostDNS(dc) {
 		return nil
 	}
-	vip := dc.Spec.ClusterEndpoint.Keepalived.VIP
+	keepalived := dc.Spec.ClusterEndpoint.Keepalived
 
 	udpPort, tcpPort, err := cm.coreDNSNodePorts(ctx, dc)
 	if err != nil {
@@ -94,11 +102,17 @@ func (cm *clusterHandler) reconcileDNSService(ctx context.Context, dc *provision
 		return fmt.Errorf("failed to get tenant client for DNS Service, err: %v", err)
 	}
 
-	if err := cm.reconcileDNSServiceObject(ctx, tenantClient, tcp); err != nil {
+	if err := cm.reconcileDNSServiceObject(ctx, tenantClient, dc, tcp); err != nil {
 		return err
 	}
-	if err := cm.reconcileDNSEndpointSlice(ctx, tenantClient, vip, udpPort, tcpPort); err != nil {
-		return err
+	for _, family := range dc.Spec.IPFamilies() {
+		vip := keepalived.VIP
+		if family == corev1.IPv6Protocol {
+			vip = keepalived.VIPv6
+		}
+		if err := cm.reconcileDNSEndpointSlice(ctx, tenantClient, family, vip, udpPort, tcpPort); err != nil {
+			return err
+		}
 	}
 
 	// The DPU cluster no longer serves its own DNS, so Kamaji must stop running a CoreDNS for it.
@@ -199,7 +213,7 @@ func getDNSIPFromServiceCIDR(cidr string) (string, error) {
 // reconcileDNSServiceObject writes the DPU cluster DNS Service. The Service is read first, both
 // because an existing ClusterIP is what kubelet was configured with and must be kept, and so an
 // already correct Service costs no write at all.
-func (cm *clusterHandler) reconcileDNSServiceObject(ctx context.Context, tenantClient client.Client, tcp *kamajiv1.TenantControlPlane) error {
+func (cm *clusterHandler) reconcileDNSServiceObject(ctx context.Context, tenantClient client.Client, dc *provisioningv1.DPUCluster, tcp *kamajiv1.TenantControlPlane) error {
 	logger := log.FromContext(ctx)
 
 	svc := &corev1.Service{
@@ -210,12 +224,9 @@ func (cm *clusterHandler) reconcileDNSServiceObject(ctx context.Context, tenantC
 		// resolve against an address nothing serves. An existing Service is authoritative, and its
 		// ClusterIP is immutable anyway.
 		if svc.Spec.ClusterIP == "" || svc.Spec.ClusterIP == corev1.ClusterIPNone {
-			// expectedTenantControlPlane writes the service CIDR, so it is always set.
-			clusterIP, err := getDNSIPFromServiceCIDR(serviceCIDRFromNetworkProfile(tcp.Spec.NetworkProfile))
-			if err != nil {
+			if err := setDNSServiceClusterIPs(svc, dc, tcp); err != nil {
 				return err
 			}
-			svc.Spec.ClusterIP = clusterIP
 		}
 		applyDNSService(svc)
 		return nil
@@ -227,6 +238,32 @@ func (cm *clusterHandler) reconcileDNSServiceObject(ctx context.Context, tenantC
 		logger.V(1).Info("reconciled DPU cluster DNS Service", "service", klog.KObj(svc),
 			"clusterIP", svc.Spec.ClusterIP, "result", result)
 	}
+	return nil
+}
+
+// setDNSServiceClusterIPs sets the ClusterIP of a new DNS Service. The Service of an IPv6 or
+// DualStack DPU cluster gets the cluster's families and the TenantControlPlane's DNS IPs, one per
+// family, IPv6 first, which kubelet is configured with as clusterDNS. An IPv4 cluster's Service
+// gets the DNS IP of its service CIDR, as before.
+func setDNSServiceClusterIPs(svc *corev1.Service, dc *provisioningv1.DPUCluster, tcp *kamajiv1.TenantControlPlane) error {
+	if policy, families := dc.Spec.ServiceIPFamilies(); policy != nil {
+		// expectedTenantControlPlane writes one per family for these clusters.
+		dnsIPs := tcp.Spec.NetworkProfile.DNSServiceIPs
+		if len(dnsIPs) != len(families) {
+			return fmt.Errorf("TenantControlPlane DNS service IPs %v don't match the DPU cluster families %v", dnsIPs, families)
+		}
+		svc.Spec.IPFamilyPolicy = policy
+		svc.Spec.IPFamilies = families
+		svc.Spec.ClusterIPs = append([]string(nil), dnsIPs...)
+		svc.Spec.ClusterIP = dnsIPs[0]
+		return nil
+	}
+	// expectedTenantControlPlane writes the service CIDR, so it is always set.
+	clusterIP, err := getDNSIPFromServiceCIDR(serviceCIDRFromNetworkProfile(tcp.Spec.NetworkProfile))
+	if err != nil {
+		return err
+	}
+	svc.Spec.ClusterIP = clusterIP
 	return nil
 }
 
@@ -251,20 +288,25 @@ func applyDNSService(svc *corev1.Service) {
 	}
 }
 
-// reconcileDNSEndpointSlice writes the endpoints of the DPU cluster DNS Service. It is read first
-// so an unchanged EndpointSlice, which is the case on almost every reconcile, costs no write.
-func (cm *clusterHandler) reconcileDNSEndpointSlice(ctx context.Context, tenantClient client.Client, vip string, udpPort, tcpPort int32) error {
+// reconcileDNSEndpointSlice writes the endpoints of the DPU cluster DNS Service in one family. It
+// is read first so an unchanged EndpointSlice, which is the case on almost every reconcile, costs
+// no write.
+func (cm *clusterHandler) reconcileDNSEndpointSlice(ctx context.Context, tenantClient client.Client, family corev1.IPFamily, vip string, udpPort, tcpPort int32) error {
 	logger := log.FromContext(ctx)
 
 	if net.ParseIP(vip) == nil {
 		return fmt.Errorf("keepalived VIP %q is not a valid IP", vip)
 	}
+	addressType := discoveryv1.AddressTypeIPv4
+	if family == corev1.IPv6Protocol {
+		addressType = discoveryv1.AddressTypeIPv6
+	}
 
 	endpointSlice := &discoveryv1.EndpointSlice{
-		ObjectMeta: metav1.ObjectMeta{Name: KubeDNSServiceName, Namespace: metav1.NamespaceSystem},
+		ObjectMeta: metav1.ObjectMeta{Name: dnsEndpointSliceNames[family], Namespace: metav1.NamespaceSystem},
 	}
 	result, err := controllerutil.CreateOrPatch(ctx, tenantClient, endpointSlice, func() error {
-		applyDNSEndpointSlice(endpointSlice, vip, udpPort, tcpPort)
+		applyDNSEndpointSlice(endpointSlice, addressType, vip, udpPort, tcpPort)
 		return nil
 	})
 	if err != nil {
@@ -279,14 +321,14 @@ func (cm *clusterHandler) reconcileDNSEndpointSlice(ctx context.Context, tenantC
 
 // applyDNSEndpointSlice sets the fields of the DNS EndpointSlice this cluster manager owns and
 // leaves the rest of the object alone.
-func applyDNSEndpointSlice(endpointSlice *discoveryv1.EndpointSlice, vip string, udpPort, tcpPort int32) {
+func applyDNSEndpointSlice(endpointSlice *discoveryv1.EndpointSlice, addressType discoveryv1.AddressType, vip string, udpPort, tcpPort int32) {
 	if endpointSlice.Labels == nil {
 		endpointSlice.Labels = map[string]string{}
 	}
 	endpointSlice.Labels[discoveryv1.LabelServiceName] = KubeDNSServiceName
 	endpointSlice.Labels[discoveryv1.LabelManagedBy] = kamajiFieldOwner
 
-	endpointSlice.AddressType = discoveryv1.AddressTypeIPv4
+	endpointSlice.AddressType = addressType
 	endpointSlice.Ports = []discoveryv1.EndpointPort{
 		{Name: ptr.To(dnsUDPPortName), Port: ptr.To(udpPort), Protocol: ptr.To(corev1.ProtocolUDP)},
 		{Name: ptr.To(dnsTCPPortName), Port: ptr.To(tcpPort), Protocol: ptr.To(corev1.ProtocolTCP)},

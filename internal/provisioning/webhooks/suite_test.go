@@ -36,6 +36,7 @@ import (
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
@@ -48,6 +49,11 @@ var k8sClient client.Client
 var testEnv *envtest.Environment
 var ctx context.Context
 var cancel context.CancelFunc
+
+// dpfOperatorConfigs holds the DPFOperatorConfig the DPUCluster webhook reads (see configSplitReader).
+// It is a fake client, so that a test can use ipFamilyPolicy IPv6 or DualStack, which the CRD doesn't
+// accept yet. Without an object the policy is IPv4.
+var dpfOperatorConfigs client.Client
 
 func TestAPIs(t *testing.T) {
 	RegisterFailHandler(Fail)
@@ -121,7 +127,15 @@ var _ = BeforeSuite(func() {
 	err = (&DPUDiscoveryValidator{}).SetupWebhookWithManager(mgr)
 	Expect(err).NotTo(HaveOccurred())
 
-	err = (&DPUCluster{Reader: mgr.GetAPIReader()}).SetupWebhookWithManager(mgr)
+	configScheme := runtime.NewScheme()
+	Expect(operatorv1.AddToScheme(configScheme)).To(Succeed())
+	dpfOperatorConfigs = fake.NewClientBuilder().WithScheme(configScheme).Build()
+	err = (&DPUCluster{
+		Reader: configSplitReader{
+			apiServer: mgr.GetAPIReader(),
+			configs:   dpfOperatorConfigs,
+		},
+	}).SetupWebhookWithManager(mgr)
 	Expect(err).NotTo(HaveOccurred())
 
 	// +kubebuilder:scaffold:webhook
@@ -152,6 +166,40 @@ var _ = AfterSuite(func() {
 	err := testEnv.Stop()
 	Expect(err).NotTo(HaveOccurred())
 })
+
+// useIPFamilyPolicy makes the DPUCluster webhook read a DPFOperatorConfig with policy, and with
+// flannel.podCIDRv6 when it isn't empty, until the end of the spec.
+func useIPFamilyPolicy(policy operatorv1.IPFamilyPolicy, podCIDRv6 string) {
+	GinkgoHelper()
+	config := testDPFOperatorConfig("dpfoperatorconfig", policy, podCIDRv6)
+	_ = dpfOperatorConfigs.Delete(context.Background(), config)
+	Expect(dpfOperatorConfigs.Create(context.Background(), config)).To(Succeed())
+	DeferCleanup(func() { _ = dpfOperatorConfigs.Delete(context.Background(), config) })
+}
+
+// configSplitReader is the DPUCluster webhook's Reader in these tests: it reads DPFOperatorConfigs
+// from dpfOperatorConfigs and every other object, such as DPUClusters and DataStores, from the API
+// server, as the webhook does in the provisioning controller.
+type configSplitReader struct {
+	apiServer client.Reader
+	configs   client.Reader
+}
+
+// Get reads a DPFOperatorConfig from configs and any other object from the API server.
+func (r configSplitReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if _, ok := obj.(*operatorv1.DPFOperatorConfig); ok {
+		return r.configs.Get(ctx, key, obj, opts...)
+	}
+	return r.apiServer.Get(ctx, key, obj, opts...)
+}
+
+// List lists DPFOperatorConfigs from configs and any other objects from the API server.
+func (r configSplitReader) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if _, ok := list.(*operatorv1.DPFOperatorConfigList); ok {
+		return r.configs.List(ctx, list, opts...)
+	}
+	return r.apiServer.List(ctx, list, opts...)
+}
 
 func legacyTrustedSFCountAnnotation(count string) map[string]string {
 	//nolint:staticcheck // SA1019: TrustedSFCount remains supported for deprecation tests.

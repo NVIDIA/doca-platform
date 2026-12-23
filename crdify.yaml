@@ -115,3 +115,14 @@ validations:
           kind: "DPUFlavor"
           field: ".spec.hostNetworkInterfaceConfigs[*].nvconfig.device"
           error: "maximum constraint added when there was none previously : 16"
+        # keepalived.vip is an IPv4 address, so it has 1 to 15 characters. The
+        # new limits only reject values that never worked, and a stored cluster
+        # keeps its value while it doesn't change.
+        - apiVersion: "provisioning.dpu.nvidia.com/v1alpha1"
+          kind: "DPUCluster"
+          field: ".spec.clusterEndpoint.keepalived.vip"
+          error: "minimum constraint added when there was none previously : 1"
+        - apiVersion: "provisioning.dpu.nvidia.com/v1alpha1"
+          kind: "DPUCluster"
+          field: ".spec.clusterEndpoint.keepalived.vip"
+          error: "maximum constraint added when there was none previously : 15"

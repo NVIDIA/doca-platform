@@ -265,6 +265,23 @@ var _ = Describe("etcd encryption at rest", func() {
 			Expect(dc.Status.EtcdEncryptionAtRest.StaticKey.ActiveKeyRef).To(Equal(ptr.To(observedSecretKeyRef(sourceSecret, "key"))))
 		})
 
+		It("makes the DPUCluster the owner of the API Service it creates", func() {
+			// Without an owner, deleting a DPUCluster whose reconcile stopped after the Service but
+			// before the TenantControlPlane would leave the Service behind.
+			createOperatorConfig(nil)
+
+			_, _, _, err := handler.reconcileKamaji(ctx, dc)
+			Expect(err).NotTo(HaveOccurred())
+
+			svc := &corev1.Service{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: dc.Name, Namespace: dc.Namespace}, svc)).To(Succeed())
+			Expect(svc.OwnerReferences).To(ContainElement(And(
+				HaveField("Kind", "DPUCluster"),
+				HaveField("Name", dc.Name),
+				HaveField("UID", dc.UID),
+			)))
+		})
+
 		It("rejects an existing Secret that is not owned by the DPUCluster", func() {
 			secretKey := encryptionConfigSecretName(dc)
 			secret := &corev1.Secret{

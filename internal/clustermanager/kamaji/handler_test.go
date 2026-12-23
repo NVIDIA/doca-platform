@@ -18,6 +18,7 @@ package nvidia
 
 import (
 	"fmt"
+	"strings"
 
 	operatorv1 "github.com/nvidia/doca-platform/api/operator/v1alpha1"
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
@@ -421,6 +422,153 @@ var _ = Describe("Kamaji Handler - Reconciliation Functions", func() {
 			Expect(envMap["VIRTUAL_IP"]).To(Equal("10.0.0.200"))
 			Expect(envMap["VIRTUAL_ROUTER_ID"]).To(Equal("100"))
 		})
+
+		// keepalivedDaemonSet returns the keepalived DaemonSet of a DPUCluster.
+		keepalivedDaemonSet := func(dc *provisioningv1.DPUCluster) *appsv1.DaemonSet {
+			ds := &appsv1.DaemonSet{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: fmt.Sprintf("%s-keepalived", dc.Name), Namespace: testNS.Name}, ds)).To(Succeed())
+			return ds
+		}
+
+		// keepalivedObjects returns the keepalived configuration template of a DPUCluster and the
+		// downward API fields its create-conf init container reads.
+		keepalivedObjects := func(dc *provisioningv1.DPUCluster) (string, map[string]string) {
+			name := fmt.Sprintf("%s-keepalived", dc.Name)
+			cm := &corev1.ConfigMap{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: testNS.Name}, cm)).To(Succeed())
+			ds := &appsv1.DaemonSet{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: testNS.Name}, ds)).To(Succeed())
+			fieldRefs := map[string]string{}
+			for _, env := range ds.Spec.Template.Spec.InitContainers[0].Env {
+				if env.ValueFrom != nil && env.ValueFrom.FieldRef != nil {
+					fieldRefs[env.Name] = env.ValueFrom.FieldRef.FieldPath
+				}
+			}
+			return cm.Data["keepalived.conf.tmpl"], fieldRefs
+		}
+
+		It("should keep the keepalived configuration of an IPv4 cluster as it was", func() {
+			// Any change would restart keepalived on every existing DPU cluster at upgrade.
+			_, err := handler.reconcileKeepalived(ctx, keepalivedCluster, int32(30443))
+			Expect(err).NotTo(HaveOccurred())
+
+			conf, fieldRefs := keepalivedObjects(keepalivedCluster)
+			Expect(conf).To(Equal(strings.Join([]string{
+				`vrrp_script chk-control-plane {`,
+				`  script "/usr/bin/curl -k https://NODE_IP:NODE_PORT"`,
+				`  interval 2`,
+				`  rise 3`,
+				`  fall 2`,
+				`  weight 0`,
+				`}`,
+				``,
+				`vrrp_instance dpu-cluster-control-plane {`,
+				`    state BACKUP`,
+				`    interface INTERFACE`,
+				`    virtual_router_id VIRTUAL_ROUTER_ID`,
+				`    priority PRIORITY`,
+				``,
+				`    virtual_ipaddress {`,
+				`       VIRTUAL_IP `,
+				`    }`,
+				``,
+				`    track_script {`,
+				`        chk-control-plane`,
+				`    }`,
+				`}`,
+				``,
+			}, "\n")))
+			Expect(fieldRefs).To(Equal(map[string]string{"NODE_IP": "status.hostIP"}))
+			// No checksum: the Pod's environment holds an IPv4 cluster's configuration.
+			Expect(keepalivedDaemonSet(keepalivedCluster).Spec.Template.Annotations).To(BeEmpty())
+		})
+
+		It("should roll the Pods of an IPv6 cluster when its keepalived configuration changes", func() {
+			dc := &provisioningv1.DPUCluster{
+				ObjectMeta: metav1.ObjectMeta{Name: "keepalived-ipv6-roll", Namespace: testNS.Name},
+				Spec: provisioningv1.DPUClusterSpec{
+					Type:          string(provisioningv1.KamajiCluster),
+					MaxNodes:      100,
+					ServiceCIDRv6: "fd00:10:96::/108",
+					ClusterEndpoint: &provisioningv1.ClusterEndpointSpec{Keepalived: &provisioningv1.KeepalivedSpec{
+						VIPv6:           "fd00:10:110::200",
+						VirtualRouterID: 51,
+						Interface:       "br0",
+					}},
+				},
+			}
+			Expect(k8sClient.Create(ctx, dc)).To(Succeed())
+			DeferCleanup(testutils.CleanupAndWait, ctx, k8sClient, dc)
+			_, err := handler.reconcileKeepalived(ctx, dc, int32(30443))
+			Expect(err).NotTo(HaveOccurred())
+			before := keepalivedDaemonSet(dc).Spec.Template.Annotations["checksum/config"]
+
+			dc.Spec.ClusterEndpoint.Keepalived.Interface = "br1"
+			_, err = handler.reconcileKeepalived(ctx, dc, int32(30443))
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(keepalivedDaemonSet(dc).Spec.Template.Annotations["checksum/config"]).NotTo(Equal(before))
+		})
+
+		DescribeTable("should give an IPv6 or DualStack cluster one VRRP instance for its VIPs",
+			func(name, serviceCIDR, vip string, want, notWant []string) {
+				dc := &provisioningv1.DPUCluster{
+					ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNS.Name},
+					Spec: provisioningv1.DPUClusterSpec{
+						Type:          string(provisioningv1.KamajiCluster),
+						MaxNodes:      100,
+						ServiceCIDRv6: "fd00:10:96::/108",
+						ServiceCIDR:   serviceCIDR,
+						ClusterEndpoint: &provisioningv1.ClusterEndpointSpec{Keepalived: &provisioningv1.KeepalivedSpec{
+							VIP:             vip,
+							VIPv6:           "fd00:10:110::200",
+							VirtualRouterID: 51,
+							Interface:       "br0",
+						}},
+					},
+				}
+				Expect(k8sClient.Create(ctx, dc)).To(Succeed())
+				DeferCleanup(testutils.CleanupAndWait, ctx, k8sClient, dc)
+
+				_, err := handler.reconcileKeepalived(ctx, dc, int32(30443))
+				Expect(err).NotTo(HaveOccurred())
+
+				conf, fieldRefs := keepalivedObjects(dc)
+				for _, s := range want {
+					Expect(conf).To(ContainSubstring(s))
+				}
+				for _, s := range notWant {
+					Expect(conf).NotTo(ContainSubstring(s))
+				}
+
+				By("Verifying each node fills in its own addresses and priority")
+				Expect(fieldRefs).To(Equal(map[string]string{"NODE_IPS": "status.hostIPs", "NODE_NAME": "spec.nodeName"}))
+
+				By("Verifying the Pods carry a checksum of the configuration, and healthy priorities start at 2")
+				ds := keepalivedDaemonSet(dc)
+				Expect(ds.Spec.Template.Annotations).To(HaveKey("checksum/config"))
+				Expect(ds.Spec.Template.Spec.InitContainers[0].Command[2]).To(ContainSubstring("% 253 + 2"))
+			},
+			Entry("IPv6", "keepalived-ipv6", "", "",
+				[]string{
+					"interface br0\n",
+					"virtual_router_id 51\n",
+					"priority @PRIORITY@\n",
+					"virtual_ipaddress {\n       fd00:10:110::200\n    }",
+					`script "/usr/bin/curl -gk https://[@NODE_IP6@]:30443"`,
+				},
+				[]string{"virtual_ipaddress_excluded", "chk-control-plane-ipv4", "@NODE_IP4@"}),
+			Entry("DualStack: the IPv4 VIP moves with the IPv6 one", "keepalived-dualstack", "10.97.0.0/16", "10.0.110.200",
+				[]string{
+					"virtual_ipaddress {\n       fd00:10:110::200\n    }",
+					"virtual_ipaddress_excluded {\n       10.0.110.200\n    }",
+					`script "/usr/bin/curl -gk https://[@NODE_IP6@]:30443"`,
+					`script "/usr/bin/curl -k https://@NODE_IP4@:30443"`,
+					"weight -253\n",
+					"track_script {\n        chk-control-plane\n        chk-control-plane-ipv4\n    }",
+				},
+				nil),
+		)
 	})
 })
 
@@ -932,7 +1080,7 @@ var _ = Describe("Kamaji Handler - TenantControlPlane Creation", func() {
 			}
 			nodePort := int32(30443)
 
-			tcp, err := expectedTenantControlPlane(dpuCluster, scheme.Scheme, nodePort, inventory.DefaultFlannelPodCIDR)
+			tcp, err := expectedTenantControlPlane(dpuCluster, scheme.Scheme, nodePort, []string{inventory.DefaultFlannelPodCIDR})
 
 			By("Verifying TenantControlPlane was created without error")
 			Expect(err).NotTo(HaveOccurred())
@@ -991,7 +1139,7 @@ var _ = Describe("Kamaji Handler - TenantControlPlane Creation", func() {
 			}
 			nodePort := int32(30443)
 
-			tcp, err := expectedTenantControlPlane(dpuCluster, scheme.Scheme, nodePort, inventory.DefaultFlannelPodCIDR)
+			tcp, err := expectedTenantControlPlane(dpuCluster, scheme.Scheme, nodePort, []string{inventory.DefaultFlannelPodCIDR})
 
 			By("Verifying TenantControlPlane was created without error")
 			Expect(err).NotTo(HaveOccurred())
@@ -1021,7 +1169,7 @@ var _ = Describe("Kamaji Handler - TenantControlPlane Creation", func() {
 			}
 			nodePort := int32(30443)
 
-			tcp, err := expectedTenantControlPlane(dpuCluster, scheme.Scheme, nodePort, inventory.DefaultFlannelPodCIDR)
+			tcp, err := expectedTenantControlPlane(dpuCluster, scheme.Scheme, nodePort, []string{inventory.DefaultFlannelPodCIDR})
 
 			By("Verifying TenantControlPlane was created without error")
 			Expect(err).NotTo(HaveOccurred())
@@ -1050,7 +1198,7 @@ var _ = Describe("Kamaji Handler - TenantControlPlane Creation", func() {
 				},
 			}
 
-			tcp, err := expectedTenantControlPlane(dpuCluster, scheme.Scheme, int32(30443), inventory.DefaultFlannelPodCIDR)
+			tcp, err := expectedTenantControlPlane(dpuCluster, scheme.Scheme, int32(30443), []string{inventory.DefaultFlannelPodCIDR})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(tcp.Spec.DataStore).To(Equal("default"))
 		})
@@ -1068,7 +1216,7 @@ var _ = Describe("Kamaji Handler - TenantControlPlane Creation", func() {
 				},
 			}
 
-			tcp, err := expectedTenantControlPlane(dpuCluster, scheme.Scheme, int32(30443), inventory.DefaultFlannelPodCIDR)
+			tcp, err := expectedTenantControlPlane(dpuCluster, scheme.Scheme, int32(30443), []string{inventory.DefaultFlannelPodCIDR})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(tcp.Spec.DataStore).To(Equal("tenant1-etcd"))
 		})
@@ -1086,7 +1234,7 @@ var _ = Describe("Kamaji Handler - TenantControlPlane Creation", func() {
 			}
 			nodePort := int32(30443)
 
-			tcp, err := expectedTenantControlPlane(dpuCluster, scheme.Scheme, nodePort, inventory.DefaultFlannelPodCIDR)
+			tcp, err := expectedTenantControlPlane(dpuCluster, scheme.Scheme, nodePort, []string{inventory.DefaultFlannelPodCIDR})
 
 			By("Verifying TenantControlPlane was created without error")
 			Expect(err).NotTo(HaveOccurred())
@@ -1119,7 +1267,7 @@ var _ = Describe("Kamaji Handler - TenantControlPlane Creation", func() {
 				},
 			}
 
-			tcp, err := expectedTenantControlPlane(dpuCluster, scheme.Scheme, int32(30443), inventory.DefaultFlannelPodCIDR)
+			tcp, err := expectedTenantControlPlane(dpuCluster, scheme.Scheme, int32(30443), []string{inventory.DefaultFlannelPodCIDR})
 			Expect(err).NotTo(HaveOccurred())
 
 			By("Verifying CoreDNS is not deployed into the DPU cluster, it runs on the host cluster")
@@ -1143,7 +1291,7 @@ var _ = Describe("Kamaji Handler - TenantControlPlane Creation", func() {
 				},
 			}
 
-			tcp, err := expectedTenantControlPlane(dpuCluster, scheme.Scheme, int32(30443), inventory.DefaultFlannelPodCIDR)
+			tcp, err := expectedTenantControlPlane(dpuCluster, scheme.Scheme, int32(30443), []string{inventory.DefaultFlannelPodCIDR})
 			Expect(err).NotTo(HaveOccurred())
 
 			Expect(tcp.Spec.Addons.CoreDNS).NotTo(BeNil())
@@ -1191,7 +1339,7 @@ var _ = Describe("Kamaji Handler - CoreDNS addon", func() {
 		Expect(k8sClient.Create(ctx, dpuCluster)).To(Succeed())
 		DeferCleanup(testutils.CleanupAndWait, ctx, k8sClient, dpuCluster)
 
-		tcp, err := expectedTenantControlPlane(dpuCluster, scheme.Scheme, int32(30443), inventory.DefaultFlannelPodCIDR)
+		tcp, err := expectedTenantControlPlane(dpuCluster, scheme.Scheme, int32(30443), []string{inventory.DefaultFlannelPodCIDR})
 		Expect(err).NotTo(HaveOccurred())
 		if withCoreDNS {
 			tcp.Spec.Addons.CoreDNS = &kamajiv1.AddonSpec{}
@@ -1271,7 +1419,7 @@ var _ = Describe("Kamaji Handler - TenantControlPlane upgrade", func() {
 		Expect(k8sClient.Create(ctx, dpuCluster)).To(Succeed())
 		DeferCleanup(testutils.CleanupAndWait, ctx, k8sClient, dpuCluster)
 
-		tcp, err := expectedTenantControlPlane(dpuCluster, scheme.Scheme, int32(30443), inventory.DefaultFlannelPodCIDR)
+		tcp, err := expectedTenantControlPlane(dpuCluster, scheme.Scheme, int32(30443), []string{inventory.DefaultFlannelPodCIDR})
 		Expect(err).NotTo(HaveOccurred())
 		tcp.Spec.Kubernetes.Version = "v1.34.1"
 		tcp.Spec.ControlPlane.Deployment.ExtraArgs.ControllerManager = controllerManagerArgs
@@ -1358,14 +1506,176 @@ var _ = Describe("Kamaji Handler - pod CIDR", func() {
 		// the range flannel routes.
 		createDPFOperatorConfig(ptr.To("192.168.0.0/16"))
 
-		Expect(handler.getFlannelPodCIDR(ctx)).To(Equal("192.168.0.0/16"))
+		Expect(handler.getFlannelPodCIDRs(ctx, []corev1.IPFamily{corev1.IPv4Protocol})).To(Equal([]string{"192.168.0.0/16"}))
 	})
 
 	It("should fall back to the flannel default pod CIDR", func() {
 		createDPFOperatorConfig(nil)
 
-		Expect(handler.getFlannelPodCIDR(ctx)).To(Equal(inventory.DefaultFlannelPodCIDR))
+		Expect(handler.getFlannelPodCIDRs(ctx, []corev1.IPFamily{corev1.IPv4Protocol})).To(Equal([]string{inventory.DefaultFlannelPodCIDR}))
 	})
+})
+
+var _ = Describe("Kamaji Handler - IP families", func() {
+	const (
+		vip           = "10.0.110.200"
+		vipv6         = "fd00:10:110::200"
+		serviceCIDRv6 = "fd00:10:96::/108"
+		serviceCIDR   = "10.97.0.0/16"
+		podCIDR       = "10.244.0.0/16"
+		podCIDRv6     = "fd00:10:244::/56"
+	)
+	var (
+		ipv4      = []corev1.IPFamily{corev1.IPv4Protocol}
+		ipv6      = []corev1.IPFamily{corev1.IPv6Protocol}
+		dualStack = []corev1.IPFamily{corev1.IPv6Protocol, corev1.IPv4Protocol}
+	)
+
+	// kamajiCluster returns a kamaji DPUCluster with the Service ranges given and, when a VIP is
+	// given, Keepalived with the VIPs ("" leaves one out).
+	kamajiCluster := func(name, serviceCIDRv6, serviceCIDR, vip, vipv6 string) *provisioningv1.DPUCluster {
+		dc := &provisioningv1.DPUCluster{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "test-ns"},
+			Spec: provisioningv1.DPUClusterSpec{
+				Type:          string(provisioningv1.KamajiCluster),
+				MaxNodes:      100,
+				ServiceCIDRv6: serviceCIDRv6,
+				ServiceCIDR:   serviceCIDR,
+			},
+		}
+		if vip != "" || vipv6 != "" {
+			// Interface and VirtualRouterID are required by the CRD.
+			dc.Spec.ClusterEndpoint = &provisioningv1.ClusterEndpointSpec{Keepalived: &provisioningv1.KeepalivedSpec{
+				VIP:             vip,
+				VIPv6:           vipv6,
+				Interface:       "br-dpu",
+				VirtualRouterID: 126,
+			}}
+		}
+		return dc
+	}
+
+	DescribeTable("takes each family's flannel pod range, in the order of the cluster's families",
+		func(flannel *operatorv1.FlannelConfiguration, families []corev1.IPFamily, want []string) {
+			Expect(flannelPodCIDRs(flannel, families)).To(Equal(want))
+		},
+		Entry("IPv4 without flannel settings: the default, as before", (*operatorv1.FlannelConfiguration)(nil), ipv4,
+			[]string{inventory.DefaultFlannelPodCIDR}),
+		Entry("IPv4", &operatorv1.FlannelConfiguration{PodCIDR: ptr.To(podCIDR)}, ipv4, []string{podCIDR}),
+		Entry("IPv6", &operatorv1.FlannelConfiguration{PodCIDRv6: ptr.To(podCIDRv6)}, ipv6, []string{podCIDRv6}),
+		Entry("DualStack, IPv6 first",
+			&operatorv1.FlannelConfiguration{
+				PodCIDR:   ptr.To(podCIDR),
+				PodCIDRv6: ptr.To(podCIDRv6),
+			},
+			dualStack, []string{podCIDRv6, podCIDR}),
+	)
+
+	It("fails for an IPv6 or DualStack cluster when DPFOperatorConfig has no flannel.podCIDRv6", func() {
+		_, err := flannelPodCIDRs(&operatorv1.FlannelConfiguration{PodCIDR: ptr.To(podCIDR)}, dualStack)
+		Expect(err).To(MatchError("an IPv6 or DualStack DPU cluster needs flannel.podCIDRv6 in DPFOperatorConfig"))
+	})
+
+	DescribeTable("builds the TenantControlPlane network of the cluster's family",
+		func(dc *provisioningv1.DPUCluster, podCIDRs []string, want kamajiv1.NetworkProfileSpec) {
+			tcp, err := expectedTenantControlPlane(dc, scheme.Scheme, int32(30443), podCIDRs)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(tcp.Spec.NetworkProfile).To(Equal(want))
+		},
+		Entry("IPv4 with Keepalived, as before", kamajiCluster("ipv4", "", "", vip, ""), []string{podCIDR},
+			kamajiv1.NetworkProfileSpec{
+				Address:      vip,
+				Port:         30443,
+				ServiceCIDRs: []string{"10.96.0.0/16"},
+				PodCIDRs:     []string{podCIDR},
+			}),
+		Entry("IPv4 without Keepalived, as before", kamajiCluster("ipv4", "", "", "", ""), []string{podCIDR},
+			kamajiv1.NetworkProfileSpec{ServiceCIDRs: []string{"10.96.0.0/16"}}),
+		Entry("IPv4 with its own serviceCIDR, and the DNS IP of that range", kamajiCluster("ipv4", "", serviceCIDR, vip, ""),
+			[]string{podCIDR},
+			kamajiv1.NetworkProfileSpec{
+				Address:       vip,
+				Port:          30443,
+				ServiceCIDRs:  []string{serviceCIDR},
+				PodCIDRs:      []string{podCIDR},
+				DNSServiceIPs: []string{"10.97.0.10"},
+			}),
+		Entry("IPv6 with Keepalived", kamajiCluster("ipv6", serviceCIDRv6, "", "", vipv6), []string{podCIDRv6},
+			kamajiv1.NetworkProfileSpec{
+				Address:       vipv6,
+				Port:          30443,
+				ServiceCIDRs:  []string{serviceCIDRv6},
+				PodCIDRs:      []string{podCIDRv6},
+				DNSServiceIPs: []string{"fd00:10:96::a"},
+			}),
+		Entry("IPv6 without Keepalived", kamajiCluster("ipv6", serviceCIDRv6, "", "", ""), []string{podCIDRv6},
+			kamajiv1.NetworkProfileSpec{
+				ServiceCIDRs:  []string{serviceCIDRv6},
+				PodCIDRs:      []string{podCIDRv6},
+				DNSServiceIPs: []string{"fd00:10:96::a"},
+			}),
+		Entry("DualStack with Keepalived, IPv6 first", kamajiCluster("dualstack", serviceCIDRv6, serviceCIDR, vip, vipv6),
+			[]string{podCIDRv6, podCIDR},
+			kamajiv1.NetworkProfileSpec{
+				Address:       vipv6,
+				Port:          30443,
+				CertSANs:      []string{vip},
+				ServiceCIDRs:  []string{serviceCIDRv6, serviceCIDR},
+				PodCIDRs:      []string{podCIDRv6, podCIDR},
+				DNSServiceIPs: []string{"fd00:10:96::a", "10.97.0.10"},
+			}),
+		Entry("DualStack without Keepalived", kamajiCluster("dualstack", serviceCIDRv6, serviceCIDR, "", ""),
+			[]string{podCIDRv6, podCIDR},
+			kamajiv1.NetworkProfileSpec{
+				ServiceCIDRs:  []string{serviceCIDRv6, serviceCIDR},
+				PodCIDRs:      []string{podCIDRv6, podCIDR},
+				DNSServiceIPs: []string{"fd00:10:96::a", "10.97.0.10"},
+			}),
+	)
+
+	It("leaves out Kamaji's CoreDNS for an IPv6 cluster, which the host cluster CoreDNS serves through vipv6", func() {
+		tcp, err := expectedTenantControlPlane(kamajiCluster("ipv6", serviceCIDRv6, "", "", vipv6), scheme.Scheme, int32(30443),
+			[]string{podCIDRv6})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(tcp.Spec.Addons.CoreDNS).To(BeNil())
+	})
+
+	It("builds IPv6 and DualStack TenantControlPlanes that the Kamaji CRD accepts", func() {
+		testNS := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "testns-"}}
+		Expect(k8sClient.Create(ctx, testNS)).To(Succeed())
+		DeferCleanup(k8sClient.Delete, ctx, testNS)
+
+		for _, c := range []struct {
+			dc       *provisioningv1.DPUCluster
+			podCIDRs []string
+		}{
+			{kamajiCluster("ipv6", serviceCIDRv6, "", "", vipv6), []string{podCIDRv6}},
+			{kamajiCluster("dualstack", serviceCIDRv6, serviceCIDR, vip, vipv6), []string{podCIDRv6, podCIDR}},
+		} {
+			c.dc.Namespace = testNS.Name
+			Expect(k8sClient.Create(ctx, c.dc)).To(Succeed())
+			DeferCleanup(testutils.CleanupAndWait, ctx, k8sClient, c.dc)
+
+			tcp, err := expectedTenantControlPlane(c.dc, scheme.Scheme, int32(30443), c.podCIDRs)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(k8sClient.Create(ctx, tcp)).To(Succeed())
+			DeferCleanup(k8sClient.Delete, ctx, tcp)
+		}
+	})
+
+	DescribeTable("gives the Kamaji API Service the cluster's families",
+		func(dc *provisioningv1.DPUCluster, wantPolicy *corev1.IPFamilyPolicy, wantFamilies []corev1.IPFamily) {
+			svc := expectedService(dc)
+			Expect(svc.Spec.IPFamilyPolicy).To(Equal(wantPolicy))
+			Expect(svc.Spec.IPFamilies).To(Equal(wantFamilies))
+		},
+		Entry("IPv4: none set, as before", kamajiCluster("ipv4", "", "", vip, ""),
+			(*corev1.IPFamilyPolicy)(nil), []corev1.IPFamily(nil)),
+		Entry("IPv6", kamajiCluster("ipv6", serviceCIDRv6, "", "", vipv6),
+			ptr.To(corev1.IPFamilyPolicySingleStack), ipv6),
+		Entry("DualStack, IPv6 first", kamajiCluster("dualstack", serviceCIDRv6, serviceCIDR, vip, vipv6),
+			ptr.To(corev1.IPFamilyPolicyRequireDualStack), dualStack),
+	)
 })
 
 var _ = Describe("Kamaji Handler - DPU cluster images", func() {
@@ -1408,7 +1718,7 @@ var _ = Describe("Kamaji Handler - DPU cluster images", func() {
 		Expect(k8sClient.Create(ctx, dpuCluster)).To(Succeed())
 		DeferCleanup(testutils.CleanupAndWait, ctx, k8sClient, dpuCluster)
 
-		tcp, err := expectedTenantControlPlane(dpuCluster, scheme.Scheme, int32(30443), inventory.DefaultFlannelPodCIDR)
+		tcp, err := expectedTenantControlPlane(dpuCluster, scheme.Scheme, int32(30443), []string{inventory.DefaultFlannelPodCIDR})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(tcp.Spec.Addons.CoreDNS).NotTo(BeNil())
 		return tcp
@@ -1506,7 +1816,7 @@ var _ = Describe("Kamaji Handler - DPU cluster images", func() {
 		dpuCluster := &provisioningv1.DPUCluster{
 			ObjectMeta: metav1.ObjectMeta{Name: "default-images-cluster", Namespace: testNS.Name},
 		}
-		tcp, err := expectedTenantControlPlane(dpuCluster, scheme.Scheme, int32(30443), inventory.DefaultFlannelPodCIDR)
+		tcp, err := expectedTenantControlPlane(dpuCluster, scheme.Scheme, int32(30443), []string{inventory.DefaultFlannelPodCIDR})
 		Expect(err).NotTo(HaveOccurred())
 		expected := tcp.DeepCopy()
 

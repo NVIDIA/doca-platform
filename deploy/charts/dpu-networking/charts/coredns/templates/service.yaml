@@ -14,6 +14,13 @@ metadata:
     {{- include "coredns.annotations" . | nindent 4 }}
 spec:
   type: NodePort
+  {{- with .Values.service.ipFamilyPolicy }}
+  ipFamilyPolicy: {{ . }}
+  {{- end }}
+  {{- with .Values.service.ipFamilies }}
+  ipFamilies:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
   ports:
   - name: dns
     port: 53

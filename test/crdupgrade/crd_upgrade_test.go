@@ -57,6 +57,11 @@ const upgradeLabel = "crd-upgrade-test"
 var _ = Describe("CRD upgrade from the previous release", Ordered, func() {
 	// stored holds each object as the API server stored it with the previous release's CRDs.
 	var stored []*unstructured.Unstructured
+	// emptyVIP is a DPUCluster the previous release stored with an empty keepalived.vip, which its
+	// schema allowed. The current Go types drop the empty value on a full update, as the
+	// controllers' finalizer writes do, so it is kept out of stored, whose spec values must all
+	// survive.
+	var emptyVIP *unstructured.Unstructured
 
 	BeforeAll(func() {
 		By("creating objects with the previous release's CRDs")
@@ -69,10 +74,20 @@ var _ = Describe("CRD upgrade from the previous release", Ordered, func() {
 			Expect(unstructured.SetNestedField(legacy.Object, podCIDR, "spec", "flannel", "podCIDR")).To(Succeed())
 			objects = append(objects, legacy)
 		}
+		var legacyVIP *unstructured.Unstructured
+		for _, obj := range objects {
+			if obj.GetKind() == "DPUCluster" && obj.GetName() == "dpu-cplane-tenant1" {
+				legacyVIP = obj.DeepCopy()
+				legacyVIP.SetName("legacy-empty-vip")
+				Expect(unstructured.SetNestedField(legacyVIP.Object, "", "spec", "clusterEndpoint", "keepalived", "vip")).To(Succeed())
+			}
+		}
+		Expect(legacyVIP).NotTo(BeNil())
 		createNamespaces(objects)
 		for _, obj := range objects {
 			stored = append(stored, createAsStored(obj))
 		}
+		emptyVIP = createAsStored(legacyVIP)
 
 		By("installing the current CRDs")
 		installCurrentCRDs(stored)
@@ -110,6 +125,16 @@ var _ = Describe("CRD upgrade from the previous release", Ordered, func() {
 			changeStatus(current)
 			Expect(testClient.Status().Update(ctx, current)).To(Succeed(), keyOf(old))
 		}
+	})
+
+	It("accepts a full update of a DPUCluster stored with an empty vip", func() {
+		obj, err := testClient.Scheme().New(emptyVIP.GroupVersionKind())
+		Expect(err).NotTo(HaveOccurred())
+		typed, ok := obj.(client.Object)
+		Expect(ok).To(BeTrue())
+		Expect(testClient.Get(ctx, client.ObjectKeyFromObject(emptyVIP), typed)).To(Succeed())
+		typed.SetLabels(map[string]string{upgradeLabel: "true"})
+		Expect(testClient.Update(ctx, typed)).To(Succeed())
 	})
 
 	It("preserves unchanged legacy pod ranges but validates replacements", func() {

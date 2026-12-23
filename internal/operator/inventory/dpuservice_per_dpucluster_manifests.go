@@ -100,21 +100,41 @@ func newCoreDNSObjects(data []byte) *dpuServicePerDPUClusterObjects {
 			if vars.CoreDNS.UpstreamNameservers != "" {
 				edits = append(edits, dpuServiceAddValueEdit(vars.CoreDNS.UpstreamNameservers, operatorv1.CoreDNSName.String(), "upstreamNameservers"))
 			}
-			return edits
+			return append(edits, coreDNSServiceFamilyEdits(cluster)...)
 		},
+	}
+}
+
+// coreDNSServiceFamilyEdits give the CoreDNS NodePort Service of an IPv6 or DualStack DPU cluster
+// the cluster's families, IPv6 first, because kube-proxy opens a NodePort only in the families of
+// its Service. The Service of an IPv4 cluster keeps the host cluster default, as before.
+func coreDNSServiceFamilyEdits(cluster *provisioningv1.DPUCluster) []StructuredEdit {
+	policy, families := cluster.Spec.ServiceIPFamilies()
+	if policy == nil {
+		return nil
+	}
+	// A list of interface{}, because the values are held as unstructured content.
+	ipFamilies := make([]interface{}, 0, len(families))
+	for _, family := range families {
+		ipFamilies = append(ipFamilies, string(family))
+	}
+	return []StructuredEdit{
+		dpuServiceAddValueEdit(string(*policy), operatorv1.CoreDNSName.String(), "service", "ipFamilyPolicy"),
+		dpuServiceAddValueEdit(ipFamilies, operatorv1.CoreDNSName.String(), "service", "ipFamilies"),
 	}
 }
 
 // IsDPUClusterServedByHostDNS reports whether a DPUCluster has its DNS served from the host
 // cluster. That takes a Kamaji cluster, because the kamaji cluster manager is what points the DPU
-// cluster DNS Service at the host, and a keepalived VIP, because that is the address DPU nodes
-// reach the CoreDNS NodePort on. Any other DPUCluster keeps serving DNS itself.
+// cluster DNS Service at the host, and a keepalived VIP (vip, or vipv6 for an IPv6 or DualStack
+// cluster), because that is the address DPU nodes reach the CoreDNS NodePort on. Any other
+// DPUCluster keeps serving DNS itself.
 func IsDPUClusterServedByHostDNS(cluster *provisioningv1.DPUCluster) bool {
 	if cluster.Spec.Type != string(provisioningv1.KamajiCluster) {
 		return false
 	}
 	endpoint := cluster.Spec.ClusterEndpoint
-	return endpoint != nil && endpoint.Keepalived != nil && endpoint.Keepalived.VIP != ""
+	return endpoint != nil && endpoint.Keepalived != nil && (endpoint.Keepalived.VIP != "" || endpoint.Keepalived.VIPv6 != "")
 }
 
 // getCoreDNSNodeSelector returns the nodes the CoreDNS serving a DPUCluster runs on. It is the node

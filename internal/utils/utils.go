@@ -104,7 +104,7 @@ var ErrDPFOperatorConfigNotFound = errors.New("no DPFOperatorConfig exists")
 
 // GetDPFOperatorConfig returns the DPFOperatorConfig object. It returns an error if there is more
 // than one DPFOperatorConfig object or if there is no DPFOperatorConfig object.
-func GetDPFOperatorConfig(ctx context.Context, c client.Client) (*operatorv1.DPFOperatorConfig, error) {
+func GetDPFOperatorConfig(ctx context.Context, c client.Reader) (*operatorv1.DPFOperatorConfig, error) {
 	dpfOperatorConfigList := operatorv1.DPFOperatorConfigList{}
 	if err := c.List(ctx, &dpfOperatorConfigList); err != nil {
 		return nil, fmt.Errorf("listing DPFOperatorConfigs: %w", err)

@@ -20,6 +20,7 @@ import (
 	"context"
 	"time"
 
+	operatorv1 "github.com/nvidia/doca-platform/api/operator/v1alpha1"
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -145,11 +146,14 @@ spec:
 			}).WithTimeout(10 * time.Second).Should(ConsistOf([]string{provisioningv1.FinalizerInternalCleanUp}))
 		})
 
-		DescribeTable("sets status.ipFamilies to IPv4",
-			func(clusterType string) {
-				obj := createObj("obj-dpucluster-families-" + clusterType)
+		DescribeTable("sets status.ipFamilies from the Service ranges",
+			func(name, clusterType, serviceCIDRv6, serviceCIDR string, policy operatorv1.IPFamilyPolicy, want []corev1.IPFamily) {
+				useIPFamilyPolicy(policy)
+				obj := createObj("obj-dpucluster-families-" + name)
 				obj.Spec.Type = clusterType
 				obj.Spec.MaxNodes = 10
+				obj.Spec.ServiceCIDRv6 = serviceCIDRv6
+				obj.Spec.ServiceCIDR = serviceCIDR
 				Expect(k8sClient.Create(ctx, obj)).To(Succeed())
 				DeferCleanup(k8sClient.Delete, ctx, obj)
 
@@ -157,10 +161,16 @@ spec:
 				Eventually(func(g Gomega) []corev1.IPFamily {
 					g.Expect(k8sClient.Get(ctx, getObjKey(obj), objFetched)).To(Succeed())
 					return objFetched.Status.IPFamilies
-				}).WithTimeout(10 * time.Second).Should(Equal([]corev1.IPFamily{corev1.IPv4Protocol}))
+				}).WithTimeout(10 * time.Second).Should(Equal(want))
 			},
-			Entry("on a static cluster", "static"),
-			Entry("on a kamaji cluster", "kamaji"),
+			Entry("IPv4 on a static cluster", "static", "static", "", "", operatorv1.IPFamilyPolicyIPv4,
+				[]corev1.IPFamily{corev1.IPv4Protocol}),
+			Entry("IPv4 on a kamaji cluster", "kamaji", "kamaji", "", "", operatorv1.IPFamilyPolicyIPv4,
+				[]corev1.IPFamily{corev1.IPv4Protocol}),
+			Entry("IPv6", "ipv6", "static", "fd00:10:96::/108", "", operatorv1.IPFamilyPolicyIPv6,
+				[]corev1.IPFamily{corev1.IPv6Protocol}),
+			Entry("DualStack, IPv6 first", "dualstack", "static", "fd00:10:96::/108", "10.96.0.0/16", operatorv1.IPFamilyPolicyDualStack,
+				[]corev1.IPFamily{corev1.IPv6Protocol, corev1.IPv4Protocol}),
 		)
 
 		It("sets status.ipFamilies on a cluster whose status doesn't have it, as after an upgrade", func() {

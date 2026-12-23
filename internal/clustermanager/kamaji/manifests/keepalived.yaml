@@ -3,6 +3,55 @@ kind: ConfigMap
 metadata:
   name: "{{.Name}}"
 data:
+{{- if .VirtualIPv6}}
+  # An IPv6 or DualStack DPU cluster: one VRRP instance (VRRPv3 for IPv6) holds vipv6 and, in
+  # DualStack, vip as an excluded address, so both VIPs always move together. The create-conf init
+  # container fills in the node addresses and the priority on each node.
+  keepalived.conf.tmpl: |
+    vrrp_script chk-control-plane {
+      script "/usr/bin/curl -gk https://[@NODE_IP6@]:{{.NodePort}}"
+      interval 2
+      rise 3
+      fall 2
+      weight 0
+    }
+{{- if .VirtualIP}}
+
+    # A failing IPv4 check drops the node to the lowest priority, so a node where both checks pass
+    # takes the VIPs, but it doesn't release them: an IPv4 outage on every node keeps the IPv6 VIP.
+    vrrp_script chk-control-plane-ipv4 {
+      script "/usr/bin/curl -k https://@NODE_IP4@:{{.NodePort}}"
+      interval 2
+      rise 3
+      fall 2
+      weight -253
+    }
+{{- end}}
+
+    vrrp_instance dpu-cluster-control-plane {
+        state BACKUP
+        interface {{.Interface}}
+        virtual_router_id {{.VirtualRouterID}}
+        priority @PRIORITY@
+
+        virtual_ipaddress {
+           {{.VirtualIPv6}}
+        }
+{{- if .VirtualIP}}
+
+        virtual_ipaddress_excluded {
+           {{.VirtualIP}}
+        }
+{{- end}}
+
+        track_script {
+            chk-control-plane
+{{- if .VirtualIP}}
+            chk-control-plane-ipv4
+{{- end}}
+        }
+    }
+{{- else}}
   keepalived.conf.tmpl: |
     vrrp_script chk-control-plane {
       script "/usr/bin/curl -k https://NODE_IP:NODE_PORT"
@@ -26,6 +75,7 @@ data:
             chk-control-plane
         }
     }
+{{- end}}
 
 ---
 
@@ -39,6 +89,12 @@ spec:
       app.kubernetes.io/name: "{{.Name}}"
   template:
     metadata:
+{{- if .VirtualIPv6}}
+      annotations:
+        # An IPv6 or DualStack cluster's configuration is in the ConfigMap rather than in the Pod's
+        # environment, so this checksum changes the Pod template, and rolls the Pods, when it changes.
+        checksum/config: {{ printf "%s/%d/%d/%s/%s" .Interface .VirtualRouterID .NodePort .VirtualIPv6 .VirtualIP | sha256sum }}
+{{- end}}
       labels:
         app.kubernetes.io/name: "{{.Name}}"
     spec:
@@ -63,9 +119,40 @@ spec:
         - -c
         - |
           #! /bin/sh
+{{- if .VirtualIPv6}}
+          # NODE_IPS lists the node's addresses, one per family, for example
+          # "fd00:10:110::11,10.0.110.11".
+          NODE_IP6=""
+          NODE_IP4=""
+          for ip in $(echo "${NODE_IPS}" | tr ',' ' '); do
+            case "${ip}" in
+              *:*) [ -n "${NODE_IP6}" ] || NODE_IP6="${ip}" ;;
+              *) [ -n "${NODE_IP4}" ] || NODE_IP4="${ip}" ;;
+            esac
+          done
+          if [ -z "${NODE_IP6}" ]{{if .VirtualIP}} || [ -z "${NODE_IP4}" ]{{end}}; then
+            echo "node addresses ${NODE_IPS} lack a family of this DPU cluster" >&2
+            exit 1
+          fi
+          # An IPv6 address has no last octet to take the priority from, so it comes from the node name,
+          # from 2 to 254: a node whose IPv4 check fails drops to 1, below every healthy node.
+          PRIORITY=$(( $(printf '%s' "${NODE_NAME}" | cksum | cut -d' ' -f1) % 253 + 2 ))
+          sed "s/@PRIORITY@/${PRIORITY}/g; s/@NODE_IP6@/${NODE_IP6}/g; s/@NODE_IP4@/${NODE_IP4}/g" /conf-template/keepalived.conf.tmpl > /conf/keepalived.conf
+{{- else}}
           PRIORITY=$(echo ${NODE_IP} | cut -d. -f4)
           sed "s/INTERFACE/${INTERFACE}/g; s/VIRTUAL_ROUTER_ID/${VIRTUAL_ROUTER_ID}/g; s/PRIORITY/${PRIORITY}/g; s/NODE_PORT/${NODE_PORT}/g; s/VIRTUAL_IP/${VIRTUAL_IP}/g; s/NODE_IP/${NODE_IP}/g" /conf-template/keepalived.conf.tmpl > /conf/keepalived.conf
+{{- end}}
         env:
+{{- if .VirtualIPv6}}
+        - name: NODE_IPS
+          valueFrom:
+            fieldRef:
+              fieldPath: status.hostIPs
+        - name: NODE_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: spec.nodeName
+{{- else}}
         - name: NODE_IP
           valueFrom:
             fieldRef:
@@ -78,6 +165,7 @@ spec:
           value: "{{.NodePort}}"
         - name: VIRTUAL_IP
           value: "{{.VirtualIP}}"
+{{- end}}
         resources:
           limits:
             memory: 512Mi

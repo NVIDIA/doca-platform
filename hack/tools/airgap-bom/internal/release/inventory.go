@@ -33,6 +33,7 @@ import (
 	"github.com/nvidia/doca-platform/internal/release"
 	"github.com/nvidia/doca-platform/pkg/dpucluster"
 
+	"github.com/Masterminds/sprig/v3"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -213,13 +214,14 @@ func operatorChartImages(ctx context.Context, opts Options, charts map[string]st
 // deploys for a DPUCluster with a keepalived VIP, relative to the repository root.
 const keepalivedManifest = "internal/clustermanager/kamaji/manifests/keepalived.yaml"
 
-// keepalivedImages renders the keepalived manifest template with placeholder values.
+// keepalivedImages renders the keepalived manifest template with placeholder values. It parses the
+// template with the sprig functions, as the Kamaji cluster manager does.
 func keepalivedImages(opts Options) ([]bom.Image, error) {
 	data, err := os.ReadFile(filepath.Join(opts.RepoRoot, keepalivedManifest))
 	if err != nil {
 		return nil, err
 	}
-	tmpl, err := template.New("keepalived").Option("missingkey=error").Parse(string(data))
+	tmpl, err := template.New("keepalived").Funcs(sprig.FuncMap()).Option("missingkey=error").Parse(string(data))
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", keepalivedManifest, err)
 	}
@@ -229,6 +231,7 @@ func keepalivedImages(opts Options) ([]bom.Image, error) {
 		"Interface":        "br-dpu",
 		"VirtualRouterID":  1,
 		"VirtualIP":        "10.0.0.1",
+		"VirtualIPv6":      "", // the IPv4 variant; the IPv6 and DualStack one uses the same images
 		"NodePort":         30443,
 		"NodeSelector":     map[string]string{},
 		"ImagePullSecrets": []string{},

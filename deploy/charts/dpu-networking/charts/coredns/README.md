@@ -23,6 +23,8 @@ CoreDNS serving a DPU cluster, running on the host cluster
 | resources.limits.memory | string | `"256Mi"` |  |
 | resources.requests.cpu | string | `"100m"` |  |
 | resources.requests.memory | string | `"128Mi"` |  |
+| service.ipFamilies | list | `[]` | ipFamilies of the NodePort Service DPU nodes reach CoreDNS on, the preferred family first. Set together with service.ipFamilyPolicy. |
+| service.ipFamilyPolicy | string | `""` | ipFamilyPolicy of the NodePort Service DPU nodes reach CoreDNS on. The operator sets it, with service.ipFamilies, for an IPv6 or DualStack DPU cluster, because kube-proxy opens a NodePort only in the families of its Service. Empty leaves both to the host cluster default. |
 | serviceAccount.annotations | object | `{}` |  |
 | serviceAccount.labels | object | `{}` |  |
 | serviceAccount.name | string | `nil` |  |

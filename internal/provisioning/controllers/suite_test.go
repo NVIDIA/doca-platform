@@ -65,6 +65,7 @@ import (
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
@@ -90,6 +91,12 @@ var (
 	redfishClients        *rfclient.Provider
 	closeBFBServer        func()
 	closePLDMUnpackServer func()
+
+	// dpuClusterWebhookConfigs holds the DPFOperatorConfig the DPUCluster webhook reads. It is a
+	// fake client, so that a test can use ipFamilyPolicy IPv6 or DualStack, which the CRD doesn't
+	// accept yet, and so that the DPFOperatorConfig objects other tests create don't change it.
+	// Without an object the policy is IPv4.
+	dpuClusterWebhookConfigs client.Client
 )
 
 const (
@@ -247,6 +254,10 @@ var _ = BeforeSuite(func() {
 	err = (&provisioningwebhooks.DPUDiscoveryValidator{}).SetupWebhookWithManager(k8sManager)
 	Expect(err).NotTo(HaveOccurred())
 
+	dpuClusterWebhookConfigs = fake.NewClientBuilder().WithScheme(scheme).Build()
+	err = (&provisioningwebhooks.DPUCluster{Reader: dpuClusterWebhookConfigs}).SetupWebhookWithManager(k8sManager)
+	Expect(err).NotTo(HaveOccurred())
+
 	dpuclusterReconciler := &dpucluster.DPUClusterReconciler{
 		Client:    k8sManager.GetClient(),
 		Scheme:    k8sManager.GetScheme(),
@@ -364,6 +375,19 @@ var _ = AfterSuite(func() {
 	})()
 	Expect(err).NotTo(HaveOccurred())
 })
+
+// useIPFamilyPolicy makes the DPUCluster webhook read a DPFOperatorConfig with policy until the end
+// of the spec.
+func useIPFamilyPolicy(policy operatorv1.IPFamilyPolicy) {
+	GinkgoHelper()
+	config := &operatorv1.DPFOperatorConfig{
+		ObjectMeta: metav1.ObjectMeta{Name: "dpfoperatorconfig", Namespace: operatorcontroller.DefaultDPFOperatorConfigSingletonNamespace},
+		Spec:       operatorv1.DPFOperatorConfigSpec{Networking: &operatorv1.Networking{IPFamilyPolicy: policy}},
+	}
+	_ = dpuClusterWebhookConfigs.Delete(context.Background(), config)
+	Expect(dpuClusterWebhookConfigs.Create(context.Background(), config)).To(Succeed())
+	DeferCleanup(func() { _ = dpuClusterWebhookConfigs.Delete(context.Background(), config) })
+}
 
 const (
 	BFB512KBPath = "/bf-bundle-dummy-512KB.bfb"

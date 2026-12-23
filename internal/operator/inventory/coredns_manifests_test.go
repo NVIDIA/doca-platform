@@ -75,6 +75,13 @@ func TestDPUClusterServedByHostDNS(t *testing.T) {
 			endpoint:    &provisioningv1.ClusterEndpointSpec{Keepalived: &provisioningv1.KeepalivedSpec{}},
 			want:        false,
 		},
+		{
+			// An IPv6 DPU cluster has only vipv6, which its DPU nodes reach the CoreDNS NodePort on.
+			name:        "kamaji with only an IPv6 keepalived VIP",
+			clusterType: provisioningv1.KamajiCluster,
+			endpoint:    &provisioningv1.ClusterEndpointSpec{Keepalived: &provisioningv1.KeepalivedSpec{VIPv6: "fd00:10:110::200"}},
+			want:        true,
+		},
 	}
 
 	for _, tt := range tests {
@@ -179,6 +186,61 @@ func TestCoreDNSValues(t *testing.T) {
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(found).To(BeTrue())
 		g.Expect(got).To(Equal("192.0.2.53"))
+	})
+
+	t.Run("gives the NodePort Service of an IPv6 or DualStack cluster the cluster's families", func(t *testing.T) {
+		// kube-proxy opens a NodePort only in the families of its Service, and DPU nodes of an
+		// IPv6 cluster reach this CoreDNS at vipv6.
+		for _, tt := range []struct {
+			name         string
+			serviceCIDR  string
+			vip          string
+			wantPolicy   string
+			wantFamilies []string
+		}{
+			{
+				name:         "IPv6",
+				wantPolicy:   "SingleStack",
+				wantFamilies: []string{"IPv6"},
+			},
+			{
+				name:         "DualStack",
+				serviceCIDR:  "10.97.0.0/16",
+				vip:          "10.0.110.200",
+				wantPolicy:   "RequireDualStack",
+				wantFamilies: []string{"IPv6", "IPv4"},
+			},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				g := NewWithT(t)
+				cluster := dpuCluster(nil)
+				cluster.Spec.ServiceCIDRv6 = "fd00:10:96::/108"
+				cluster.Spec.ServiceCIDR = tt.serviceCIDR
+				cluster.Spec.ClusterEndpoint.Keepalived.VIP = tt.vip
+				cluster.Spec.ClusterEndpoint.Keepalived.VIPv6 = "fd00:10:110::200"
+
+				values := coreDNSValues(cluster, nil)
+
+				policy, found, err := unstructured.NestedString(values, operatorv1.CoreDNSName.String(), "service", "ipFamilyPolicy")
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(found).To(BeTrue())
+				g.Expect(policy).To(Equal(tt.wantPolicy))
+				families, found, err := unstructured.NestedStringSlice(values, operatorv1.CoreDNSName.String(), "service", "ipFamilies")
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(found).To(BeTrue())
+				g.Expect(families).To(Equal(tt.wantFamilies))
+			})
+		}
+	})
+
+	t.Run("leaves the NodePort Service of an IPv4 cluster to the host cluster default, as before", func(t *testing.T) {
+		g := NewWithT(t)
+
+		values := coreDNSValues(dpuCluster(nil), nil)
+
+		_, found, err := unstructured.NestedMap(values, operatorv1.CoreDNSName.String(), "service")
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(found).To(BeFalse())
 	})
 }
 

@@ -68,7 +68,7 @@ var _ = Describe("Kamaji Handler - DPU cluster DNS Service", func() {
 	// createHostCoreDNS creates the host cluster CoreDNS the operator renders for a DPUCluster: the
 	// Deployment answering queries and the Service exposing it on a NodePort.
 	//
-	// Callers pass fixed NodePorts in 30000-30019, the static band (30000-30085 for the default
+	// Callers pass fixed NodePorts in 30000-30023, the static band (30000-30085 for the default
 	// 30000-32767 range). Auto-assignment draws from the dynamic band above it first, so a
 	// hard-coded port here never collides with one the API server picks for production Services
 	// (e.g. expectedService in handler.go). Do not move these back into the 32xxx range.
@@ -142,7 +142,7 @@ var _ = Describe("Kamaji Handler - DPU cluster DNS Service", func() {
 		// Built the way the cluster manager builds it, so the DNS Service IP is derived from the
 		// service CIDR the DPU cluster is really created with.
 		var err error
-		tcp, err = expectedTenantControlPlane(dpuCluster, scheme.Scheme, int32(30443), inventory.DefaultFlannelPodCIDR)
+		tcp, err = expectedTenantControlPlane(dpuCluster, scheme.Scheme, int32(30443), []string{inventory.DefaultFlannelPodCIDR})
 		Expect(err).NotTo(HaveOccurred())
 	})
 
@@ -156,7 +156,7 @@ var _ = Describe("Kamaji Handler - DPU cluster DNS Service", func() {
 		DeferCleanup(testutils.CleanupAndWait, ctx, k8sClient, dpuCluster)
 
 		var err error
-		tcp, err = expectedTenantControlPlane(dpuCluster, scheme.Scheme, int32(30443), inventory.DefaultFlannelPodCIDR)
+		tcp, err = expectedTenantControlPlane(dpuCluster, scheme.Scheme, int32(30443), []string{inventory.DefaultFlannelPodCIDR})
 		Expect(err).NotTo(HaveOccurred())
 		tcp.Spec.Addons.CoreDNS = &kamajiv1.AddonSpec{}
 		Expect(k8sClient.Create(ctx, tcp)).To(Succeed())
@@ -355,6 +355,80 @@ var _ = Describe("Kamaji Handler - DPU cluster DNS Service", func() {
 		err := tenantClient.Get(ctx, types.NamespacedName{Name: KubeDNSServiceName, Namespace: metav1.NamespaceSystem}, svc)
 		Expect(err).To(HaveOccurred())
 	})
+
+	// endpointSlices reads back the DNS EndpointSlices written into the tenant cluster, one line
+	// each: name, address type, addresses and the UDP and TCP ports.
+	endpointSlices := func() []string {
+		slices := &discoveryv1.EndpointSliceList{}
+		Expect(tenantClient.List(ctx, slices, client.InNamespace(metav1.NamespaceSystem))).To(Succeed())
+		lines := make([]string, 0, len(slices.Items))
+		for _, slice := range slices.Items {
+			ports := map[string]int32{}
+			for _, port := range slice.Ports {
+				ports[*port.Name] = *port.Port
+			}
+			addresses := []string{}
+			for _, endpoint := range slice.Endpoints {
+				addresses = append(addresses, endpoint.Addresses...)
+			}
+			lines = append(lines, fmt.Sprintf("%s %s %v dns=%d dns-tcp=%d",
+				slice.Name, slice.AddressType, addresses, ports[dnsUDPPortName], ports[dnsTCPPortName]))
+		}
+		return lines
+	}
+
+	DescribeTable("should give the DNS Service of an IPv6 or DualStack cluster its families, with an EndpointSlice per family",
+		func(serviceCIDR, vip string, udpPort, tcpPort int32, wantPolicy corev1.IPFamilyPolicy,
+			wantFamilies []corev1.IPFamily, wantClusterIPs, wantSlices []string) {
+			dpuCluster.Spec.ServiceCIDRv6 = "fd00:10:96::/108"
+			dpuCluster.Spec.ServiceCIDR = serviceCIDR
+			dpuCluster.Spec.ClusterEndpoint.Keepalived = &provisioningv1.KeepalivedSpec{
+				VIP:   vip,
+				VIPv6: "fd00:10:110::200",
+			}
+			podCIDRs := []string{"fd00:10:244::/56"}
+			if serviceCIDR != "" {
+				podCIDRs = append(podCIDRs, inventory.DefaultFlannelPodCIDR)
+			}
+			var err error
+			tcp, err = expectedTenantControlPlane(dpuCluster, scheme.Scheme, int32(30443), podCIDRs)
+			Expect(err).NotTo(HaveOccurred())
+			dpfOperatorConfig := createDPFOperatorConfig(testNS.Name)
+			createHostCoreDNS(dpuCluster, dpfOperatorConfig.Namespace, udpPort, tcpPort, 1)
+
+			reconcileDNS()
+
+			By("Verifying the Service has the cluster's families and its DNS IPs, IPv6 first")
+			svc := &corev1.Service{}
+			Expect(tenantClient.Get(ctx, types.NamespacedName{Name: KubeDNSServiceName, Namespace: metav1.NamespaceSystem}, svc)).To(Succeed())
+			Expect(svc.Spec.IPFamilyPolicy).To(Equal(&wantPolicy))
+			Expect(svc.Spec.IPFamilies).To(Equal(wantFamilies))
+			Expect(svc.Spec.ClusterIPs).To(Equal(wantClusterIPs))
+			Expect(svc.Spec.ClusterIP).To(Equal(wantClusterIPs[0]))
+			Expect(svc.Spec.Selector).To(BeEmpty())
+
+			By("Verifying each family's EndpointSlice names that family's VIP on the CoreDNS NodePorts")
+			Expect(endpointSlices()).To(ConsistOf(wantSlices))
+		},
+		Entry("IPv6", "", "", int32(30020), int32(30021), corev1.IPFamilyPolicySingleStack,
+			[]corev1.IPFamily{corev1.IPv6Protocol}, []string{"fd00:10:96::a"},
+			[]string{"kube-dns-ipv6 IPv6 [fd00:10:110::200] dns=30020 dns-tcp=30021"}),
+		Entry("DualStack", "10.97.0.0/16", "10.0.110.200", int32(30022), int32(30023), corev1.IPFamilyPolicyRequireDualStack,
+			[]corev1.IPFamily{corev1.IPv6Protocol, corev1.IPv4Protocol}, []string{"fd00:10:96::a", "10.97.0.10"},
+			[]string{
+				"kube-dns-ipv6 IPv6 [fd00:10:110::200] dns=30022 dns-tcp=30023",
+				"kube-dns IPv4 [10.0.110.200] dns=30022 dns-tcp=30023",
+			}),
+	)
+
+	It("should fail rather than guess when the TenantControlPlane has no DNS IP for each family", func() {
+		dpuCluster.Spec.ServiceCIDRv6 = "fd00:10:96::/108"
+		dpuCluster.Spec.ClusterEndpoint.Keepalived = &provisioningv1.KeepalivedSpec{VIPv6: "fd00:10:110::200"}
+
+		// The TenantControlPlane built in BeforeEach is an IPv4 one, without DNS service IPs.
+		err := setDNSServiceClusterIPs(&corev1.Service{}, dpuCluster, tcp)
+		Expect(err).To(MatchError("TenantControlPlane DNS service IPs [] don't match the DPU cluster families [IPv6]"))
+	})
 })
 
 var _ = DescribeTable("getDNSIPFromServiceCIDR",
@@ -368,6 +442,7 @@ var _ = DescribeTable("getDNSIPFromServiceCIDR",
 		Expect(got).To(Equal(want))
 	},
 	Entry("kubeadm default", "10.96.0.0/16", "10.96.0.10", false),
+	Entry("IPv6: the tenth address, as kubeadm derives it", "fd00:10:96::/108", "fd00:10:96::a", false),
 	Entry("non default CIDR", "172.16.0.0/16", "172.16.0.10", false),
 	Entry("unaligned CIDR is masked first", "10.96.0.5/16", "10.96.0.10", false),
 	Entry("CIDR too small for a DNS IP", "10.96.0.0/29", "", true),

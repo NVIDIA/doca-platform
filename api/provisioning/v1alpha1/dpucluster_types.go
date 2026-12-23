@@ -60,6 +60,16 @@ const (
 	// ConditionEtcdEncryptionRotationBlocked indicates static key rotation is
 	// blocked.
 	ConditionEtcdEncryptionRotationBlocked ConditionType = "EtcdEncryptionRotationBlocked"
+	// ConditionEndpointReady indicates the management cluster serves the IP
+	// families of the cluster, so the API Service of the cluster exists.
+	ConditionEndpointReady ConditionType = "EndpointReady"
+)
+
+const (
+	// ReasonFamilyUnavailable is the EndpointReady reason when the management
+	// cluster doesn't serve an IP family the cluster uses. Nothing else is
+	// created for the cluster until it does.
+	ReasonFamilyUnavailable = "FamilyUnavailable"
 )
 
 // ClusterPhase describes current state of DPUCluster.
@@ -98,6 +108,7 @@ var (
 		conditions.ConditionType(ConditionKeepalivedReady),
 		conditions.ConditionType(ConditionEtcdEncryptionRotationInProgress),
 		conditions.ConditionType(ConditionEtcdEncryptionRotationBlocked),
+		conditions.ConditionType(ConditionEndpointReady),
 	)
 )
 
@@ -131,9 +142,50 @@ const (
 // NOTE: json tags are required.  Any new fields you add must have json tags
 // for the fields to be serialized.
 
-// DPUClusterSpec defines the desired state of DPUCluster
+// IPFamilies returns the IP families of a DPU cluster with this spec,
+// preferred first: [IPv4] without serviceCIDRv6, [IPv6] with serviceCIDRv6
+// only, and [IPv6, IPv4] with serviceCIDRv6 and serviceCIDR.
+func (s *DPUClusterSpec) IPFamilies() []corev1.IPFamily {
+	switch {
+	case s.ServiceCIDRv6 == "":
+		return []corev1.IPFamily{corev1.IPv4Protocol}
+	case s.ServiceCIDR == "":
+		return []corev1.IPFamily{corev1.IPv6Protocol}
+	}
+	return []corev1.IPFamily{corev1.IPv6Protocol, corev1.IPv4Protocol}
+}
+
+// ServiceIPFamilies returns the ipFamilyPolicy and ipFamilies that DPF gives
+// the Services of an IPv6 or DualStack cluster: SingleStack [IPv6], or
+// RequireDualStack [IPv6, IPv4]. kube-proxy opens a NodePort only in the
+// families of its Service. An IPv4 cluster gets nil for both, so its Services
+// keep the management cluster's default, as before.
+func (s *DPUClusterSpec) ServiceIPFamilies() (*corev1.IPFamilyPolicy, []corev1.IPFamily) {
+	families := s.IPFamilies()
+	if families[0] != corev1.IPv6Protocol {
+		return nil, nil
+	}
+	policy := corev1.IPFamilyPolicySingleStack
+	if len(families) > 1 {
+		policy = corev1.IPFamilyPolicyRequireDualStack
+	}
+	return &policy, families
+}
+
+// DPUClusterSpec defines the desired state of DPUCluster. The IP family of the
+// cluster comes from its Service ranges: IPv4 without serviceCIDRv6, IPv6 with
+// serviceCIDRv6 only, DualStack with serviceCIDRv6 and serviceCIDR.
 // +kubebuilder:validation:XValidation:rule="!has(self.dataStore) || self.type == 'kamaji'",message="dataStore can only be set for clusters of type kamaji"
 // +kubebuilder:validation:XValidation:rule="has(self.dataStore) == has(oldSelf.dataStore) && (!has(self.dataStore) || self.dataStore == oldSelf.dataStore)",message="dataStore is immutable"
+// +kubebuilder:validation:XValidation:rule="!has(self.clusterEndpoint) || !has(self.clusterEndpoint.keepalived) || (has(self.serviceCIDRv6) && !has(self.serviceCIDR)) || has(self.clusterEndpoint.keepalived.vip) || (oldSelf.hasValue() && has(oldSelf.value().clusterEndpoint) && has(oldSelf.value().clusterEndpoint.keepalived) && !(has(oldSelf.value().clusterEndpoint.keepalived.vip) && size(oldSelf.value().clusterEndpoint.keepalived.vip) != 0))",optionalOldSelf=true,message="IPv4 and DualStack DPU clusters require keepalived.vip"
+// +kubebuilder:validation:XValidation:rule="!has(self.clusterEndpoint) || !has(self.clusterEndpoint.keepalived) || !has(self.clusterEndpoint.keepalived.vip) || !has(self.serviceCIDRv6) || has(self.serviceCIDR)",message="keepalived.vip is only allowed for IPv4 and DualStack DPU clusters"
+// +kubebuilder:validation:XValidation:rule="!has(self.clusterEndpoint) || !has(self.clusterEndpoint.keepalived) || !has(self.serviceCIDRv6) || has(self.clusterEndpoint.keepalived.vipv6)",message="IPv6 and DualStack DPU clusters require keepalived.vipv6"
+// +kubebuilder:validation:XValidation:rule="!has(self.clusterEndpoint) || !has(self.clusterEndpoint.keepalived) || !has(self.clusterEndpoint.keepalived.vipv6) || has(self.serviceCIDRv6)",message="keepalived.vipv6 is only allowed for IPv6 and DualStack DPU clusters, which set serviceCIDRv6"
+// +kubebuilder:validation:XValidation:rule="has(self.serviceCIDR) == has(oldSelf.serviceCIDR) && (!has(self.serviceCIDR) || self.serviceCIDR == oldSelf.serviceCIDR)",message="serviceCIDR is immutable"
+// +kubebuilder:validation:XValidation:rule="has(self.serviceCIDRv6) == has(oldSelf.serviceCIDRv6) && (!has(self.serviceCIDRv6) || self.serviceCIDRv6 == oldSelf.serviceCIDRv6)",message="serviceCIDRv6 is immutable"
+// +kubebuilder:validation:XValidation:rule="!has(self.serviceCIDRv6) || (has(self.clusterEndpoint) && has(self.clusterEndpoint.keepalived)) == (has(oldSelf.clusterEndpoint) && has(oldSelf.clusterEndpoint.keepalived))",message="clusterEndpoint.keepalived can't be added or removed after the DPUCluster is created"
+// +kubebuilder:validation:XValidation:rule="!has(self.serviceCIDRv6) || !has(self.clusterEndpoint) || !has(self.clusterEndpoint.keepalived) || !has(oldSelf.clusterEndpoint) || !has(oldSelf.clusterEndpoint.keepalived) || (has(self.clusterEndpoint.keepalived.vip) == has(oldSelf.clusterEndpoint.keepalived.vip) && (!has(self.clusterEndpoint.keepalived.vip) || self.clusterEndpoint.keepalived.vip == oldSelf.clusterEndpoint.keepalived.vip))",message="vip is immutable"
+// +kubebuilder:validation:XValidation:rule="!has(self.clusterEndpoint) || !has(self.clusterEndpoint.keepalived) || !has(oldSelf.clusterEndpoint) || !has(oldSelf.clusterEndpoint.keepalived) || (has(self.clusterEndpoint.keepalived.vipv6) == has(oldSelf.clusterEndpoint.keepalived.vipv6) && (!has(self.clusterEndpoint.keepalived.vipv6) || self.clusterEndpoint.keepalived.vipv6 == oldSelf.clusterEndpoint.keepalived.vipv6))",message="vipv6 is immutable"
 type DPUClusterSpec struct {
 	// Type of the cluster with few supported values
 	// static - existing cluster that is deployed by user. For DPUCluster of
@@ -171,6 +223,24 @@ type DPUClusterSpec struct {
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
 	// +optional
 	DataStore string `json:"dataStore,omitempty"`
+
+	// ServiceCIDRv6 is the IPv6 Service range of an IPv6 or DualStack DPU
+	// cluster, /108 to /120. Setting it makes the cluster IPv6, or DualStack
+	// together with serviceCIDR. Immutable.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=43
+	// +kubebuilder:validation:XValidation:rule="isCIDR(self) && cidr(self).ip().family() == 6 && string(cidr(self).masked()) == self && cidr(self).prefixLength() >= 108 && cidr(self).prefixLength() <= 120",message="serviceCIDRv6 must be a canonical IPv6 CIDR with no host bits, /108 to /120"
+	// +optional
+	ServiceCIDRv6 string `json:"serviceCIDRv6,omitempty"`
+
+	// ServiceCIDR is the IPv4 Service range of an IPv4 or DualStack DPU
+	// cluster, /12 to /24. Required for DualStack, together with serviceCIDRv6.
+	// An IPv4 DPU cluster without it uses 10.96.0.0/16, as before. Immutable.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=18
+	// +kubebuilder:validation:XValidation:rule="isCIDR(self) && cidr(self).ip().family() == 4 && string(cidr(self).masked()) == self && cidr(self).prefixLength() >= 12 && cidr(self).prefixLength() <= 24",message="serviceCIDR must be a canonical IPv4 CIDR with no host bits, /12 to /24"
+	// +optional
+	ServiceCIDR string `json:"serviceCIDR,omitempty"`
 }
 
 // DPUClusterStatus defines the observed state of DPUCluster
@@ -197,8 +267,7 @@ type DPUClusterStatus struct {
 	Conditions []metav1.Condition `json:"conditions"`
 
 	// IPFamilies are the IP families the cluster runs with, preferred first:
-	// [IPv4], [IPv6] or [IPv6, IPv4]. The DPUCluster controller sets them on
-	// every reconcile, and they never change. Today every DPU cluster is IPv4.
+	// [IPv4], [IPv6] or [IPv6, IPv4].
 	// +kubebuilder:validation:MaxItems=2
 	// +optional
 	IPFamilies []corev1.IPFamily `json:"ipFamilies,omitempty"`
@@ -263,8 +332,26 @@ type ClusterEndpointSpec struct {
 }
 
 type KeepalivedSpec struct {
-	// VIP is the virtual IP owned by the keepalived instances
-	VIP string `json:"vip"`
+	// VIP is the IPv4 virtual IP owned by the keepalived instances: the API
+	// address of an IPv4 DPU cluster, and the IPv4 address of a DualStack one.
+	// Required for IPv4 and DualStack DPU clusters, and not allowed for IPv6
+	// ones. Immutable in DualStack DPU clusters.
+	// For backward compatibility, the API allows changing this field in
+	// IPv4-only DPU clusters.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=15
+	// +optional
+	VIP string `json:"vip,omitempty"`
+
+	// VIPv6 is the IPv6 virtual IP owned by the keepalived instances: the API
+	// address of an IPv6 or DualStack DPU cluster. Required for those, and not
+	// allowed for IPv4 ones. In DualStack, vip and vipv6 are in one VRRP
+	// instance, so they always move together. Immutable.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=39
+	// +kubebuilder:validation:XValidation:rule="isIP(self) && ip(self).family() == 6 && ip.isCanonical(self) && ip(self).isGlobalUnicast()",message="vipv6 must be a canonical global or unique-local IPv6 address"
+	// +optional
+	VIPv6 string `json:"vipv6,omitempty"`
 
 	// VirtualRouterID is the virtual_router_id in keepalived.conf
 	// +kubebuilder:validation:Minimum=1

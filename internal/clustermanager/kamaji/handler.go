@@ -78,8 +78,8 @@ const (
 	kamajiFieldOwner               = "kamaji-cluster-manager"
 	bindAddressFlag                = "--bind-address"
 
-	// serviceCIDR is the Service range every DPU cluster is created with. The DNS Service the DPU
-	// cluster resolves against derives its ClusterIP from it.
+	// serviceCIDR is the Service range of an IPv4 DPU cluster that doesn't set spec.serviceCIDR. The
+	// DNS Service the DPU cluster resolves against derives its ClusterIP from it.
 	serviceCIDR = "10.96.0.0/16"
 
 	// TLSCipherSuites defines the allowed TLS cipher suites for kube-apiserver
@@ -233,10 +233,14 @@ func (p *dpuClusterTenantClientProvider) Client(ctx context.Context, dc *provisi
 func (cm *clusterHandler) ReconcileCluster(ctx context.Context, dc *provisioningv1.DPUCluster) (string, []metav1.Condition, error) {
 	var conds []metav1.Condition
 	kubeconfig, nodePort, cond, err := cm.reconcileKamaji(ctx, dc)
-	// The condition is kept even on error, so a failure that has one to report says what went
-	// wrong on the DPUCluster rather than only in the log.
+	// The conditions gathered so far are kept on every error, so a failure that has one to report
+	// says what went wrong on the DPUCluster rather than only in the log, and a later failure doesn't
+	// hide an earlier condition, for example EndpointReady turning True.
 	if cond != nil {
 		conds = append(conds, *cond)
+	}
+	if endpointCond := cm.endpointReadyCondition(ctx, dc, err); endpointCond != nil {
+		conds = append(conds, *endpointCond)
 	}
 	if err != nil {
 		return "", conds, err
@@ -244,7 +248,7 @@ func (cm *clusterHandler) ReconcileCluster(ctx context.Context, dc *provisioning
 
 	rotationResult, err := cm.reconcileStaticKeyRotation(ctx, dc)
 	if err != nil {
-		return "", nil, err
+		return "", conds, err
 	}
 	if rotationResult != nil {
 		conds = append(conds, rotationResult.conditions...)
@@ -252,7 +256,7 @@ func (cm *clusterHandler) ReconcileCluster(ctx context.Context, dc *provisioning
 
 	cond, err = cm.reconcileKeepalived(ctx, dc, nodePort)
 	if err != nil {
-		return "", nil, err
+		return "", conds, err
 	}
 	if cond != nil {
 		conds = append(conds, *cond)
@@ -261,7 +265,7 @@ func (cm *clusterHandler) ReconcileCluster(ctx context.Context, dc *provisioning
 	// TODO: add conditions for monitoring
 	err = cm.reconcileMonitoring(ctx, dc, nodePort)
 	if err != nil {
-		return "", nil, err
+		return "", conds, err
 	}
 
 	return kubeconfig, conds, err
@@ -349,10 +353,13 @@ func (cm *clusterHandler) reconcileKeepalived(ctx context.Context, dc *provision
 	}
 
 	values := struct {
-		Name             string
-		Interface        string
-		VirtualRouterID  int
-		VirtualIP        string
+		Name            string
+		Interface       string
+		VirtualRouterID int
+		VirtualIP       string
+		// VirtualIPv6 is set for an IPv6 or DualStack cluster, which gets its own keepalived
+		// configuration. An IPv4 cluster's is as before.
+		VirtualIPv6      string
 		NodePort         int32
 		NodeSelector     map[string]string
 		ImagePullSecrets []string
@@ -362,6 +369,7 @@ func (cm *clusterHandler) reconcileKeepalived(ctx context.Context, dc *provision
 		Interface:        dc.Spec.ClusterEndpoint.Keepalived.Interface,
 		VirtualRouterID:  dc.Spec.ClusterEndpoint.Keepalived.VirtualRouterID,
 		VirtualIP:        dc.Spec.ClusterEndpoint.Keepalived.VIP,
+		VirtualIPv6:      dc.Spec.ClusterEndpoint.Keepalived.VIPv6,
 		NodePort:         nodePort,
 		NodeSelector:     dc.Spec.ClusterEndpoint.Keepalived.NodeSelector,
 		ImagePullSecrets: imagePullSecrets,
@@ -421,6 +429,29 @@ func (cm *clusterHandler) reconcileKamaji(ctx context.Context, dc *provisioningv
 		tcpCreated = false
 	}
 
+	if !svcCreated && !tcpCreated {
+		newSvc := expectedService(dc)
+		// The DPUCluster owns the Service, as it owns the ConfigMaps and the TenantControlPlane, so
+		// deleting a DPUCluster whose reconcile stopped before the TenantControlPlane doesn't leave
+		// the Service behind.
+		if err := controllerutil.SetOwnerReference(dc, newSvc, cm.Scheme); err != nil {
+			return "", 0, nil, fmt.Errorf("failed to set owner reference on service, err: %v", err)
+		}
+		if err := cm.Client.Create(ctx, newSvc); err != nil {
+			if isFamilyNotServed(err) {
+				err = &familyUnavailableError{err: err}
+			}
+			return "", 0, nil, fmt.Errorf("failed to create service, err: %w", err)
+		}
+		if err := cm.Client.Get(ctx, nn, svc); err != nil {
+			return "", 0, nil, fmt.Errorf("failed to get service after creation, err: %v", err)
+		}
+	}
+
+	// The ConfigMaps come after the API Service, so a new cluster whose IP families the management
+	// cluster doesn't serve gets nothing else (EndpointReady=False, FamilyUnavailable). They come
+	// before the TenantControlPlane, which uses them.
+
 	// Reconcile audit policy ConfigMap
 	if err := cm.reconcileAuditPolicyConfigMap(ctx, dc); err != nil {
 		return "", 0, nil, err
@@ -429,15 +460,6 @@ func (cm *clusterHandler) reconcileKamaji(ctx context.Context, dc *provisioningv
 	// Reconcile EventRateLimit ConfigMap
 	if err := cm.reconcileEventRateLimitConfigMap(ctx, dc); err != nil {
 		return "", 0, nil, err
-	}
-
-	if !svcCreated && !tcpCreated {
-		if err := cm.Client.Create(ctx, expectedService(dc)); err != nil {
-			return "", 0, nil, fmt.Errorf("failed to create service, err: %v", err)
-		}
-		if err := cm.Client.Get(ctx, nn, svc); err != nil {
-			return "", 0, nil, fmt.Errorf("failed to get service after creation, err: %v", err)
-		}
 	}
 	var nodePort int32
 	if !tcpCreated {
@@ -458,7 +480,7 @@ func (cm *clusterHandler) reconcileKamaji(ctx context.Context, dc *provisioningv
 		if err != nil {
 			return "", 0, nil, fmt.Errorf("failed to reconcile etcd encryption config, err: %v", err)
 		}
-		podCIDR, err := cm.getFlannelPodCIDR(ctx)
+		podCIDRs, err := cm.getFlannelPodCIDRs(ctx, dc.Spec.IPFamilies())
 		if err != nil {
 			return "", 0, nil, err
 		}
@@ -466,7 +488,7 @@ func (cm *clusterHandler) reconcileKamaji(ctx context.Context, dc *provisioningv
 		if err != nil {
 			return "", 0, nil, err
 		}
-		tcp, err = expectedTenantControlPlane(dc, cm.Scheme, nodePort, podCIDR)
+		tcp, err = expectedTenantControlPlane(dc, cm.Scheme, nodePort, podCIDRs)
 		if err != nil {
 			return "", 0, nil, fmt.Errorf("failed to generate expected TCP, err: %v", err)
 		}
@@ -561,18 +583,41 @@ func withIPv4BindAddress(args []string) []string {
 	return append(out, bindAddressFlag+"=0.0.0.0")
 }
 
-// getFlannelPodCIDR returns the Pod range DPU clusters are created with. It has to be the range
-// flannel is configured with, otherwise the control plane hands out node podCIDRs that flannel
-// does not route.
-func (cm *clusterHandler) getFlannelPodCIDR(ctx context.Context) (string, error) {
+// getFlannelPodCIDRs returns the Pod ranges a DPU cluster with families is created with, in the
+// order of families. They have to be the ranges flannel is configured with, otherwise the control
+// plane hands out node podCIDRs that flannel does not route.
+func (cm *clusterHandler) getFlannelPodCIDRs(ctx context.Context, families []corev1.IPFamily) ([]string, error) {
 	dpfOperatorConfig, err := utils.GetDPFOperatorConfig(ctx, cm.Client)
 	if err != nil {
-		return "", fmt.Errorf("failed to get DPFOperatorConfig for the pod CIDR, err: %v", err)
+		return nil, fmt.Errorf("failed to get DPFOperatorConfig for the pod CIDR, err: %v", err)
 	}
-	if dpfOperatorConfig.Spec.Flannel != nil && ptr.Deref(dpfOperatorConfig.Spec.Flannel.PodCIDR, "") != "" {
-		return *dpfOperatorConfig.Spec.Flannel.PodCIDR, nil
+	return flannelPodCIDRs(dpfOperatorConfig.Spec.Flannel, families)
+}
+
+// flannelPodCIDRs returns the flannel Pod range of each family, in the order of families. The IPv4
+// range falls back to the flannel default, as it always has. DPFOperatorConfig requires podCIDRv6
+// under the IPv6 and DualStack policies, which are the only ones with IPv6 DPU clusters.
+func flannelPodCIDRs(flannel *operatorv1.FlannelConfiguration, families []corev1.IPFamily) ([]string, error) {
+	if flannel == nil {
+		flannel = &operatorv1.FlannelConfiguration{}
 	}
-	return inventory.DefaultFlannelPodCIDR, nil
+	podCIDRs := make([]string, 0, len(families))
+	for _, family := range families {
+		if family == corev1.IPv6Protocol {
+			podCIDRv6 := ptr.Deref(flannel.PodCIDRv6, "")
+			if podCIDRv6 == "" {
+				return nil, fmt.Errorf("an IPv6 or DualStack DPU cluster needs flannel.podCIDRv6 in DPFOperatorConfig")
+			}
+			podCIDRs = append(podCIDRs, podCIDRv6)
+			continue
+		}
+		podCIDR := ptr.Deref(flannel.PodCIDR, "")
+		if podCIDR == "" {
+			podCIDR = inventory.DefaultFlannelPodCIDR
+		}
+		podCIDRs = append(podCIDRs, podCIDR)
+	}
+	return podCIDRs, nil
 }
 
 // getDPUClusterImages returns the image configuration of the DPU cluster, or nil if the Kamaji defaults should be
@@ -974,6 +1019,10 @@ func expectedService(dc *provisioningv1.DPUCluster) *corev1.Service {
 			},
 		},
 	}
+	// kube-proxy opens a NodePort only in the families of its Service, so the Service of an IPv6
+	// or DualStack DPU cluster gets the cluster's families, IPv6 first. An IPv4 cluster's Service
+	// is created as before.
+	svc.Spec.IPFamilyPolicy, svc.Spec.IPFamilies = dc.Spec.ServiceIPFamilies()
 	return svc
 }
 
@@ -1045,7 +1094,7 @@ plugins:
 	return cm, nil
 }
 
-func expectedTenantControlPlane(dc *provisioningv1.DPUCluster, scheme *runtime.Scheme, nodePort int32, podCIDR string) (*kamajiv1.TenantControlPlane, error) {
+func expectedTenantControlPlane(dc *provisioningv1.DPUCluster, scheme *runtime.Scheme, nodePort int32, podCIDRs []string) (*kamajiv1.TenantControlPlane, error) {
 	nn := kamajiTCPName(dc)
 	tcp := &kamajiv1.TenantControlPlane{
 		ObjectMeta: metav1.ObjectMeta{
@@ -1215,15 +1264,61 @@ func expectedTenantControlPlane(dc *provisioningv1.DPUCluster, scheme *runtime.S
 	// ServiceCIDR is set explicitly rather than left to the Kamaji default, because the DNS Service
 	// created in the DPU cluster derives its kube-dns ClusterIP from it.
 	tcp.Spec.NetworkProfile.ServiceCIDRs = []string{serviceCIDR}
+	if dc.Spec.ServiceCIDRv6 == "" && dc.Spec.ServiceCIDR != "" {
+		// An IPv4 cluster with its own range. The DNS IP is set too, as for IPv6 and DualStack
+		// clusters, so that kubelet's clusterDNS is the address the DNS Service gets.
+		dnsIP, err := getDNSIPFromServiceCIDR(dc.Spec.ServiceCIDR)
+		if err != nil {
+			return nil, err
+		}
+		tcp.Spec.NetworkProfile.ServiceCIDRs = []string{dc.Spec.ServiceCIDR}
+		tcp.Spec.NetworkProfile.DNSServiceIPs = []string{dnsIP}
+	}
 	if dc.Spec.ClusterEndpoint != nil && dc.Spec.ClusterEndpoint.Keepalived != nil {
 		tcp.Spec.NetworkProfile.Address = dc.Spec.ClusterEndpoint.Keepalived.VIP
 		tcp.Spec.NetworkProfile.Port = nodePort
-		tcp.Spec.NetworkProfile.PodCIDRs = []string{podCIDR}
+		tcp.Spec.NetworkProfile.PodCIDRs = podCIDRs
+	}
+	if dc.Spec.IPFamilies()[0] == corev1.IPv6Protocol {
+		if err := setIPv6NetworkProfile(&tcp.Spec.NetworkProfile, dc, podCIDRs); err != nil {
+			return nil, err
+		}
 	}
 	if err := controllerutil.SetOwnerReference(dc, tcp, scheme); err != nil {
 		return nil, fmt.Errorf("failed to set owner reference, err: %v", err)
 	}
 	return tcp, nil
+}
+
+// setIPv6NetworkProfile sets the network of an IPv6 or DualStack DPU cluster, every list in the
+// order of the cluster's families, IPv6 first. An IPv4 cluster keeps the network it has always had.
+func setIPv6NetworkProfile(profile *kamajiv1.NetworkProfileSpec, dc *provisioningv1.DPUCluster, podCIDRs []string) error {
+	profile.ServiceCIDRs = []string{dc.Spec.ServiceCIDRv6}
+	if dc.Spec.ServiceCIDR != "" {
+		profile.ServiceCIDRs = append(profile.ServiceCIDRs, dc.Spec.ServiceCIDR)
+	}
+	// Set without Keepalived too, because the Kamaji default is an IPv4 range.
+	profile.PodCIDRs = podCIDRs
+	// The kube-dns Service DPF writes gets the tenth address of the range (prefix::a for IPv6), as
+	// kubeadm derives it, but Kamaji would give kubelet prefix::10. Setting the DNS IPs, one per
+	// range, keeps the two equal.
+	profile.DNSServiceIPs = make([]string, 0, len(profile.ServiceCIDRs))
+	for _, cidr := range profile.ServiceCIDRs {
+		dnsIP, err := getDNSIPFromServiceCIDR(cidr)
+		if err != nil {
+			return err
+		}
+		profile.DNSServiceIPs = append(profile.DNSServiceIPs, dnsIP)
+	}
+	if endpoint := dc.Spec.ClusterEndpoint; endpoint != nil && endpoint.Keepalived != nil {
+		// The API server is at the VIP of the first family. A DualStack cluster also has an IPv4
+		// VIP, which moves with it, so the API server certificate names that address too.
+		profile.Address = endpoint.Keepalived.VIPv6
+		if endpoint.Keepalived.VIP != "" {
+			profile.CertSANs = []string{endpoint.Keepalived.VIP}
+		}
+	}
+	return nil
 }
 
 func tcpToDPUCluster(ctx context.Context, o client.Object) []reconcile.Request {

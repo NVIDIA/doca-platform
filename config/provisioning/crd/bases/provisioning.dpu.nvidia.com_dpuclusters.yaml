@@ -65,7 +65,10 @@ spec:
           metadata:
             type: object
           spec:
-            description: DPUClusterSpec defines the desired state of DPUCluster
+            description: |-
+              DPUClusterSpec defines the desired state of DPUCluster. The IP family of the
+              cluster comes from its Service ranges: IPv4 without serviceCIDRv6, IPv6 with
+              serviceCIDRv6 only, DualStack with serviceCIDRv6 and serviceCIDR.
             properties:
               clusterEndpoint:
                 description: ClusterEndpoint contains configurations of the cluster
@@ -90,9 +93,30 @@ spec:
                           Note: keepalived instances are always deployed on control plane nodes
                         type: object
                       vip:
-                        description: VIP is the virtual IP owned by the keepalived
-                          instances
+                        description: |-
+                          VIP is the IPv4 virtual IP owned by the keepalived instances: the API
+                          address of an IPv4 DPU cluster, and the IPv4 address of a DualStack one.
+                          Required for IPv4 and DualStack DPU clusters, and not allowed for IPv6
+                          ones. Immutable in DualStack DPU clusters.
+                          For backward compatibility, the API allows changing this field in
+                          IPv4-only DPU clusters.
+                        maxLength: 15
+                        minLength: 1
                         type: string
+                      vipv6:
+                        description: |-
+                          VIPv6 is the IPv6 virtual IP owned by the keepalived instances: the API
+                          address of an IPv6 or DualStack DPU cluster. Required for those, and not
+                          allowed for IPv4 ones. In DualStack, vip and vipv6 are in one VRRP
+                          instance, so they always move together. Immutable.
+                        maxLength: 39
+                        minLength: 1
+                        type: string
+                        x-kubernetes-validations:
+                        - message: vipv6 must be a canonical global or unique-local
+                            IPv6 address
+                          rule: isIP(self) && ip(self).family() == 6 && ip.isCanonical(self)
+                            && ip(self).isGlobalUnicast()
                       virtualRouterID:
                         description: VirtualRouterID is the virtual_router_id in keepalived.conf
                         maximum: 255
@@ -100,7 +124,6 @@ spec:
                         type: integer
                     required:
                     - interface
-                    - vip
                     - virtualRouterID
                     type: object
                 type: object
@@ -126,6 +149,34 @@ spec:
                 maximum: 3000
                 minimum: 1
                 type: integer
+              serviceCIDR:
+                description: |-
+                  ServiceCIDR is the IPv4 Service range of an IPv4 or DualStack DPU
+                  cluster, /12 to /24. Required for DualStack, together with serviceCIDRv6.
+                  An IPv4 DPU cluster without it uses 10.96.0.0/16, as before. Immutable.
+                maxLength: 18
+                minLength: 1
+                type: string
+                x-kubernetes-validations:
+                - message: serviceCIDR must be a canonical IPv4 CIDR with no host
+                    bits, /12 to /24
+                  rule: isCIDR(self) && cidr(self).ip().family() == 4 && string(cidr(self).masked())
+                    == self && cidr(self).prefixLength() >= 12 && cidr(self).prefixLength()
+                    <= 24
+              serviceCIDRv6:
+                description: |-
+                  ServiceCIDRv6 is the IPv6 Service range of an IPv6 or DualStack DPU
+                  cluster, /108 to /120. Setting it makes the cluster IPv6, or DualStack
+                  together with serviceCIDR. Immutable.
+                maxLength: 43
+                minLength: 1
+                type: string
+                x-kubernetes-validations:
+                - message: serviceCIDRv6 must be a canonical IPv6 CIDR with no host
+                    bits, /108 to /120
+                  rule: isCIDR(self) && cidr(self).ip().family() == 6 && string(cidr(self).masked())
+                    == self && cidr(self).prefixLength() >= 108 && cidr(self).prefixLength()
+                    <= 120
               type:
                 description: |-
                   Type of the cluster with few supported values
@@ -146,6 +197,46 @@ spec:
             - message: dataStore is immutable
               rule: has(self.dataStore) == has(oldSelf.dataStore) && (!has(self.dataStore)
                 || self.dataStore == oldSelf.dataStore)
+            - message: IPv4 and DualStack DPU clusters require keepalived.vip
+              optionalOldSelf: true
+              rule: '!has(self.clusterEndpoint) || !has(self.clusterEndpoint.keepalived)
+                || (has(self.serviceCIDRv6) && !has(self.serviceCIDR)) || has(self.clusterEndpoint.keepalived.vip)
+                || (oldSelf.hasValue() && has(oldSelf.value().clusterEndpoint) &&
+                has(oldSelf.value().clusterEndpoint.keepalived) && !(has(oldSelf.value().clusterEndpoint.keepalived.vip)
+                && size(oldSelf.value().clusterEndpoint.keepalived.vip) != 0))'
+            - message: keepalived.vip is only allowed for IPv4 and DualStack DPU clusters
+              rule: '!has(self.clusterEndpoint) || !has(self.clusterEndpoint.keepalived)
+                || !has(self.clusterEndpoint.keepalived.vip) || !has(self.serviceCIDRv6)
+                || has(self.serviceCIDR)'
+            - message: IPv6 and DualStack DPU clusters require keepalived.vipv6
+              rule: '!has(self.clusterEndpoint) || !has(self.clusterEndpoint.keepalived)
+                || !has(self.serviceCIDRv6) || has(self.clusterEndpoint.keepalived.vipv6)'
+            - message: keepalived.vipv6 is only allowed for IPv6 and DualStack DPU
+                clusters, which set serviceCIDRv6
+              rule: '!has(self.clusterEndpoint) || !has(self.clusterEndpoint.keepalived)
+                || !has(self.clusterEndpoint.keepalived.vipv6) || has(self.serviceCIDRv6)'
+            - message: serviceCIDR is immutable
+              rule: has(self.serviceCIDR) == has(oldSelf.serviceCIDR) && (!has(self.serviceCIDR)
+                || self.serviceCIDR == oldSelf.serviceCIDR)
+            - message: serviceCIDRv6 is immutable
+              rule: has(self.serviceCIDRv6) == has(oldSelf.serviceCIDRv6) && (!has(self.serviceCIDRv6)
+                || self.serviceCIDRv6 == oldSelf.serviceCIDRv6)
+            - message: clusterEndpoint.keepalived can't be added or removed after
+                the DPUCluster is created
+              rule: '!has(self.serviceCIDRv6) || (has(self.clusterEndpoint) && has(self.clusterEndpoint.keepalived))
+                == (has(oldSelf.clusterEndpoint) && has(oldSelf.clusterEndpoint.keepalived))'
+            - message: vip is immutable
+              rule: '!has(self.serviceCIDRv6) || !has(self.clusterEndpoint) || !has(self.clusterEndpoint.keepalived)
+                || !has(oldSelf.clusterEndpoint) || !has(oldSelf.clusterEndpoint.keepalived)
+                || (has(self.clusterEndpoint.keepalived.vip) == has(oldSelf.clusterEndpoint.keepalived.vip)
+                && (!has(self.clusterEndpoint.keepalived.vip) || self.clusterEndpoint.keepalived.vip
+                == oldSelf.clusterEndpoint.keepalived.vip))'
+            - message: vipv6 is immutable
+              rule: '!has(self.clusterEndpoint) || !has(self.clusterEndpoint.keepalived)
+                || !has(oldSelf.clusterEndpoint) || !has(oldSelf.clusterEndpoint.keepalived)
+                || (has(self.clusterEndpoint.keepalived.vipv6) == has(oldSelf.clusterEndpoint.keepalived.vipv6)
+                && (!has(self.clusterEndpoint.keepalived.vipv6) || self.clusterEndpoint.keepalived.vipv6
+                == oldSelf.clusterEndpoint.keepalived.vipv6))'
           status:
             default:
               phase: Pending
@@ -263,8 +354,7 @@ spec:
               ipFamilies:
                 description: |-
                   IPFamilies are the IP families the cluster runs with, preferred first:
-                  [IPv4], [IPv6] or [IPv6, IPv4]. The DPUCluster controller sets them on
-                  every reconcile, and they never change. Today every DPU cluster is IPv4.
+                  [IPv4], [IPv6] or [IPv6, IPv4].
                 items:
                   description: |-
                     IPFamily represents the IP Family (IPv4 or IPv6). This type is used

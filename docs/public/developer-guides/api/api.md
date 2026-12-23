@@ -2686,7 +2686,9 @@ DPUClusterList contains a list of DPUCluster
 
 
 
-DPUClusterSpec defines the desired state of DPUCluster
+DPUClusterSpec defines the desired state of DPUCluster. The IP family of the
+cluster comes from its Service ranges: IPv4 without serviceCIDRv6, IPv6 with
+serviceCIDRv6 only, DualStack with serviceCIDRv6 and serviceCIDR.
 
 
 
@@ -2700,6 +2702,8 @@ _Appears in:_
 | `kubeconfig` _string_ | Kubeconfig is the secret that contains the admin kubeconfig |  | Optional: \{\} <br /> |
 | `clusterEndpoint` _[ClusterEndpointSpec](#clusterendpointspec)_ | ClusterEndpoint contains configurations of the cluster entry point |  | Optional: \{\} <br /> |
 | `dataStore` _string_ | DataStore is the name of the Kamaji DataStore that stores the control<br />plane data of this cluster. DPF does not create the DataStore, it must<br />already exist. When unset, the "default" DataStore is used. Only applies<br />to clusters of type kamaji. The field is immutable after creation. |  | MaxLength: 253 <br />MinLength: 1 <br />Pattern: `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` <br />Optional: \{\} <br /> |
+| `serviceCIDRv6` _string_ | ServiceCIDRv6 is the IPv6 Service range of an IPv6 or DualStack DPU<br />cluster, /108 to /120. Setting it makes the cluster IPv6, or DualStack<br />together with serviceCIDR. Immutable. |  | MaxLength: 43 <br />MinLength: 1 <br />Optional: \{\} <br /> |
+| `serviceCIDR` _string_ | ServiceCIDR is the IPv4 Service range of an IPv4 or DualStack DPU<br />cluster, /12 to /24. Required for DualStack, together with serviceCIDRv6.<br />An IPv4 DPU cluster without it uses 10.96.0.0/16, as before. Immutable. |  | MaxLength: 18 <br />MinLength: 1 <br />Optional: \{\} <br /> |
 
 
 #### DPUClusterStaticKeyEncryptionStatus
@@ -2737,7 +2741,7 @@ _Appears in:_
 | `nodesCount` _integer_ | NodesCount is the number of DPUs assigned to the cluster |  | Minimum: 0 <br />Optional: \{\} <br /> |
 | `etcdEncryptionAtRest` _[DPUClusterEtcdEncryptionAtRestStatus](#dpuclusteretcdencryptionatreststatus)_ | EtcdEncryptionAtRest exposes the observed encryption-at-rest state for<br />the cluster. |  | Optional: \{\} <br /> |
 | `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.34/#condition-v1-meta) array_ |  |  | Optional: \{\} <br /> |
-| `ipFamilies` _[IPFamily](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.34/#ipfamily-v1-core) array_ | IPFamilies are the IP families the cluster runs with, preferred first:<br />[IPv4], [IPv6] or [IPv6, IPv4]. The DPUCluster controller sets them on<br />every reconcile, and they never change. Today every DPU cluster is IPv4. |  | MaxItems: 2 <br />Optional: \{\} <br /> |
+| `ipFamilies` _[IPFamily](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.34/#ipfamily-v1-core) array_ | IPFamilies are the IP families the cluster runs with, preferred first:<br />[IPv4], [IPv6] or [IPv6, IPv4]. |  | MaxItems: 2 <br />Optional: \{\} <br /> |
 
 
 
@@ -4046,7 +4050,8 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `vip` _string_ | VIP is the virtual IP owned by the keepalived instances |  |  |
+| `vip` _string_ | VIP is the IPv4 virtual IP owned by the keepalived instances: the API<br />address of an IPv4 DPU cluster, and the IPv4 address of a DualStack one.<br />Required for IPv4 and DualStack DPU clusters, and not allowed for IPv6<br />ones. Immutable in DualStack DPU clusters.<br />For backward compatibility, the API allows changing this field in<br />IPv4-only DPU clusters. |  | MaxLength: 15 <br />MinLength: 1 <br />Optional: \{\} <br /> |
+| `vipv6` _string_ | VIPv6 is the IPv6 virtual IP owned by the keepalived instances: the API<br />address of an IPv6 or DualStack DPU cluster. Required for those, and not<br />allowed for IPv4 ones. In DualStack, vip and vipv6 are in one VRRP<br />instance, so they always move together. Immutable. |  | MaxLength: 39 <br />MinLength: 1 <br />Optional: \{\} <br /> |
 | `virtualRouterID` _integer_ | VirtualRouterID is the virtual_router_id in keepalived.conf |  | Maximum: 255 <br />Minimum: 1 <br /> |
 | `interface` _string_ | Interface specifies on which interface the VIP should be assigned |  | MinLength: 1 <br /> |
 | `nodeSelector` _object (keys:string, values:string)_ | NodeSelector is used to specify a subnet of control plane nodes to<br />deploy keepalived instances.<br />Note: keepalived instances are always deployed on control plane nodes |  | Optional: \{\} <br /> |
