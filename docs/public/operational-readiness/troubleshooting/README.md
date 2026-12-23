@@ -72,6 +72,9 @@ How to retrieve the admin kubeconfig for a Kamaji-backed `DPUCluster` when direc
 
 ## Common Issues
 
+### BMC Factory Reset
+If a `DPUDevice` is stuck at `BMCFactoryResetReady=False` (for example with `FactoryResetFailed` and `"BMC rejected ResetToDefaults: ..."` from an HTTP `500` / `InternalError` response, such as when an interrupted DPU update leaves a systemd reboot guard active on `reboot.target`), see the [BMC Factory Reset Troubleshooting](../../advanced-configuration/bmc-factory-reset.md#troubleshooting) section for diagnostic checks and recovery steps.
+
 ### Service Function Chaining (SFC)
 If a `ServiceChain` or `ServiceChainSet` is stuck at `Ready=False` or flapping between `Ready` and `Pending`, the most common cause is a `ServiceInterface` uniqueness conflict. See the [DPUServiceChain Constraints](../../developer-guides/api/dpuservicechain.md#constraints) section for detailed error messages, root causes, and resolution steps.
 

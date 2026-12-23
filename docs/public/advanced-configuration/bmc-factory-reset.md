@@ -158,6 +158,42 @@ credential Secret nor the factory default".** This is a *submission* failure:
 The BMC holds a password DPF does not know. Put the correct password in the credential secret, or
 reset the BMC out of band, and DPF submits on the next reconcile.
 
+**The device is stuck at `FactoryResetFailed` with `"BMC rejected ResetToDefaults: ..."` (HTTP
+`500` / `InternalError` from the BMC on `ResetToDefaults`).** This is a *submission* failure
+(`status.bmcFactoryResetRequestTime` remains unset and DPF keeps retrying). When the BMC returns a
+standard Redfish error body, the condition message quotes the Redfish message (for example,
+`BMC rejected ResetToDefaults: The request failed due to an internal service error... (Base.1.x.InternalError)`)
+rather than the raw `500` status code; otherwise it reports
+`BMC rejected ResetToDefaults with status 500 Internal Server Error`. Because an HTTP `500` /
+`InternalError` from `ResetToDefaults` does not identify the underlying cause on its own, confirm
+the cause on the BMC before taking disruptive action.
+
+One known cause is a systemd reboot guard (`RefuseManualStart=yes` on `reboot.target`) left active
+on the BMC after a previous DPU update was interrupted mid-way. In that state, the BMC accepts and
+arms the factory reset and then tries to reboot itself; systemd refuses the reboot request, which
+surfaces as a D-Bus `Invalid argument` error and becomes an HTTP `500` response. Because the BMC
+never reboots, the factory reset wipe stays queued and never applies.
+
+**1.** Check whether the reboot guard is active on the BMC. Run on the BMC:
+
+```bash
+systemctl show reboot.target -p RefuseManualStart
+```
+
+**2.** If the command reports `RefuseManualStart=yes`, perform a **full power cycle** of the system
+(so that the DPU and its BMC lose power and boot back up) to release the reboot guard. A full power
+cycle interrupts the host and its workloads, so plan or drain the host first. A software reboot of
+the BMC cannot clear the guard because `reboot.target` is blocked. Once the BMC comes back without
+the guard, DPF completes the factory reset and continues initialization on the next reconcile.
+
+**3.** If the command reports `RefuseManualStart=no` (or the guard is absent), do **not** power
+cycle the host for this issue; the HTTP `500` has a different cause. Inspect the BMC journal (for
+example `journalctl -u bmcweb` and recent journal entries) directly on the BMC and check the
+`BMCFactoryResetReady` condition message and `dpf-provisioning-controller-manager` logs to diagnose
+the failure. If escalating to support, collect BMC logs or a diagnostic dump directly from the BMC
+(`dpfctl dump bmc` requires the DPF-issued BMC server certificate, which is installed only after the
+factory reset completes).
+
 **The device is stuck at `FactoryResetFailed` after the reset was accepted.**
 `status.bmcFactoryResetRequestTime` is set, so DPF will not submit `ResetToDefaults` again. Both
 the factory default password and the Secret password were rejected while confirming the reset;
