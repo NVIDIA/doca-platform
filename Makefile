@@ -138,7 +138,7 @@ export KATA_DEPLOY_TAG=3.32.0@sha256:47c4cf29c9e8cf9bb7debab58761b672e1d4c93ee5e
 # VPC dependencies to be able to build/push images and charts.
 # VPC_REF is the dpf-vpc commit to build. airgap-bom keeps a hand-written list of the VPC charts and
 # their images for the air-gap BOM. On a VPC_REF bump, update it if the VPC charts or images changed.
-VPC_REF=1503db30daa20f4561256e01ff8f3335686df729
+VPC_REF=4104f1a85723bb74613c7a5a1aeee7ff1b9e06b4
 VPC_DIR=$(REPOSDIR)/ovn-vpc/ovn-vpc-$(VPC_REF)
 # Token used for gitlab reporistory access, usually needed for CI/CD pipelines.
 # dev envs usually have those set in git credentials.
