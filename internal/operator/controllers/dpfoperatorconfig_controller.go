@@ -38,6 +38,7 @@ import (
 	"github.com/nvidia/doca-platform/pkg/conditions"
 	"github.com/nvidia/doca-platform/pkg/deprecation"
 	"github.com/nvidia/doca-platform/pkg/dpucluster"
+	"github.com/nvidia/doca-platform/pkg/utils/predicates"
 
 	"github.com/Masterminds/semver/v3"
 	"github.com/fluxcd/pkg/runtime/patch"
@@ -196,6 +197,8 @@ func (r *DPFOperatorConfigReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&provisioningv1.DPUCluster{}, handler.EnqueueRequestsFromMapFunc(r.ResourceToDPFOperatorConfig)).
 		Watches(&provisioningv1.DPU{}, handler.EnqueueRequestsFromMapFunc(r.ResourceToDPFOperatorConfig)).
 		Watches(&dpuservicev1.DPUService{}, handler.EnqueueRequestsFromMapFunc(r.DPUServiceToDPFOperatorConfig)).
+		Watches(&dpuservicev1.DPUServiceNAD{}, handler.EnqueueRequestsFromMapFunc(r.ResourceToDPFOperatorConfig),
+			builder.WithPredicates(predicates.ReadyConditionChanged())).
 		Watches(&appsv1.Deployment{}, handler.EnqueueRequestsFromMapFunc(r.DeploymentToDPFOperatorConfig)).
 		Watches(&appsv1.DaemonSet{}, handler.EnqueueRequestsFromMapFunc(r.DaemonSetToDPFOperatorConfig)).
 		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.ProvisioningCASecretToDPFOperatorConfig)).
