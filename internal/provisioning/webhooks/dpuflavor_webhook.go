@@ -121,13 +121,13 @@ func (r *DPUFlavor) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 	// Only violations introduced or worsened by this update are rejected. Pre-existing violations
 	// that remain unchanged or are reduced are reported as warnings so unrelated or corrective edits keep working.
 	var warnings admission.Warnings
-	existing := make(map[string]int)
+	existing := make(map[string]vfLimitViolation)
 	for _, v := range hostVFLimitViolations(oldFlavor) {
-		existing[v.key] = v.severity
+		existing[v.key] = v
 	}
 	var introduced []string
 	for _, v := range hostVFLimitViolations(dpuFlavor) {
-		if oldSeverity, ok := existing[v.key]; ok && v.severity <= oldSeverity {
+		if old, ok := existing[v.key]; ok && (v.class < old.class || (v.class == old.class && v.severity <= old.severity)) {
 			warnings = append(warnings, fmt.Sprintf("existing host VF limit violation kept or reduced: %s", v.message))
 			continue
 		}
@@ -355,9 +355,10 @@ func validateHostNetworkInterfaceConfigs(flavor *provisioningv1.DPUFlavor) error
 }
 
 // vfLimitViolation represents one VF limit contradiction, keyed by target and kind so updates
-// can compare severity without rejecting reductions in an already-grandfathered violation.
+// can compare class and severity without rejecting reductions in an already-grandfathered violation.
 type vfLimitViolation struct {
 	key      string
+	class    int
 	severity int
 	message  string
 }
@@ -463,26 +464,20 @@ func dpuVirtualFunctionLimitViolations(flavor *provisioningv1.DPUFlavor) []vfLim
 		}
 	}
 
+	// Admission cannot tell which port a PCI address maps to, so the PCI demand is summed once and
+	// charged to every candidate port by pciVFWorstCaseViolations.
+	pciTotal := int64(0)
+	for dev, count := range perDeviceCount {
+		if isPCIAddressSelector(dev) {
+			pciTotal += count
+		}
+	}
+
 	var violations []vfLimitViolation
 	for _, dev := range slices.Sorted(maps.Keys(devices)) {
 		total := perDeviceCount[dev] + wildcardCount
 		if isPCIAddressSelector(dev) && perDeviceCount[dev] > 0 && (hasPortSpecificFirmwareLimit || (hasAnyFirmwareLimit && hasPortNameVFSelector)) {
-			// A PCI address maps to one physical port, but the port is not known at admission. When every
-			// port's limit is known and below the demand, the overage holds whichever port the address maps
-			// to, so report it as a definite violation. The ambiguity record is kept alongside it, so an
-			// update that raises the limits keeps the same key and is not rejected as a new violation.
-			if maxLimit, ok := maxPortFirmwareVFLimit(flavor.Spec.NVConfig); ok && total > int64(maxLimit) {
-				violations = append(violations, vfLimitViolation{
-					key:      fmt.Sprintf("dpu-vf-pci-overage:%s", dev),
-					severity: int(total - int64(maxLimit)),
-					message:  fmt.Sprintf("virtualFunctions count (%d) on device %s exceeds the firmware VF limit (%d) of every port", total, dev, maxLimit),
-				})
-			}
-			violations = append(violations, vfLimitViolation{
-				key:      fmt.Sprintf("dpu-vf-pci:%s", dev),
-				severity: int(total),
-				message:  fmt.Sprintf("virtualFunctions device %s uses a PCI address that cannot be verified against per-port firmware VF limits or port-name selectors at admission", dev),
-			})
+			violations = append(violations, pciVFWorstCaseViolations(flavor.Spec.NVConfig, dev, wildcardCount, perDeviceCount, pciTotal)...)
 			continue
 		}
 		limit, ok := dpuFirmwareVFLimitForDevice(flavor.Spec.NVConfig, dev)
@@ -543,26 +538,64 @@ func dpuFirmwareVFLimitForDevice(nvconfigs []provisioningv1.NVConfig, dev string
 	return cutil.ExtractNVConfigIntParam(single, "NUM_OF_VFS")
 }
 
-// maxPortFirmwareVFLimit returns the largest firmware VF limit across the DPU ports, and false unless every
-// port has a known, non-negative limit. The ports are p0 and p1 plus any port-name entry in nvconfigs.
-func maxPortFirmwareVFLimit(nvconfigs []provisioningv1.NVConfig) (int, bool) {
+// pciUnverifiableClass ranks an unverifiable PCI-address group above any bounded overage (class 0),
+// while keeping raw demand comparable within the unverifiable class so demand increases are still rejected.
+const pciUnverifiableClass = 1
+
+// pciVFWorstCaseViolations bounds a PCI-address VF group against every port it could map to. Each candidate
+// port is charged the wildcard demand, its own port-name demand, and the whole PCI-address demand, so the
+// result holds whichever port the address resolves to. It returns one overage when any candidate port could
+// exceed its limit, and nothing when every candidate port fits. When a candidate port has no known limit, the
+// worst case cannot be bounded and the group is reported as unverifiable.
+func pciVFWorstCaseViolations(nvconfigs []provisioningv1.NVConfig, dev string, wildcardCount int64, perDeviceCount map[string]int64, pciTotal int64) []vfLimitViolation {
+	worstOverage := int64(0)
+	var worstPort string
+	var worstTotal int64
+	var worstLimit int
+	for _, port := range pciVFCandidatePorts(nvconfigs, perDeviceCount) {
+		limit, ok := dpuFirmwareVFLimitForDevice(nvconfigs, port)
+		if !ok || limit < 0 {
+			return []vfLimitViolation{{
+				key:      fmt.Sprintf("dpu-vf-pci:%s", dev),
+				class:    pciUnverifiableClass,
+				severity: int(perDeviceCount[dev] + wildcardCount),
+				message:  fmt.Sprintf("virtualFunctions device %s uses a PCI address that cannot be verified: the firmware VF limit of port %s is unknown at admission", dev, port),
+			}}
+		}
+		total := wildcardCount + perDeviceCount[port] + pciTotal
+		if overage := total - int64(limit); overage > worstOverage {
+			worstOverage, worstPort, worstTotal, worstLimit = overage, port, total, limit
+		}
+	}
+	if worstOverage == 0 {
+		return nil
+	}
+	// Both outcomes share the key "dpu-vf-pci:<dev>" so an update of a flavor admitted before this check
+	// existed is grandfathered by the same record, not rejected as a new violation.
+	return []vfLimitViolation{{
+		key:      fmt.Sprintf("dpu-vf-pci:%s", dev),
+		severity: int(worstOverage),
+		message:  fmt.Sprintf("virtualFunctions device %s may map to port %s, which would then carry %d VFs against its firmware VF limit (%d)", dev, worstPort, worstTotal, worstLimit),
+	}}
+}
+
+// pciVFCandidatePorts returns the sorted DPU ports a PCI-address VF group could map to: p0 and p1, plus every
+// port-name selector named in spec.nvconfig or in a VF group.
+func pciVFCandidatePorts(nvconfigs []provisioningv1.NVConfig, perDeviceCount map[string]int64) []string {
+	// CMX names its ports B<n>p<m>, which admission cannot map to PCI addresses, so they are not candidates here.
+	// Bare p0 and p1 stay as conservative candidates, so a CMX PCI group is unverifiable unless p0 and p1 have a firmware limit.
 	ports := map[string]struct{}{"p0": {}, "p1": {}}
 	for i := range nvconfigs {
 		if dev := normalizeNVConfigDevice(nvconfigs[i].Device); isPortNameSelector(dev) {
 			ports[dev] = struct{}{}
 		}
 	}
-	maxLimit := 0
-	for i, port := range slices.Sorted(maps.Keys(ports)) {
-		limit, ok := dpuFirmwareVFLimitForDevice(nvconfigs, port)
-		if !ok || limit < 0 {
-			return 0, false
-		}
-		if i == 0 || limit > maxLimit {
-			maxLimit = limit
+	for dev := range perDeviceCount {
+		if isPortNameSelector(dev) {
+			ports[dev] = struct{}{}
 		}
 	}
-	return maxLimit, true
+	return slices.Sorted(maps.Keys(ports))
 }
 
 // matchNVConfigForDevice returns the NVConfig entry that applies to dev: an exact device match if one exists, otherwise the wildcard entry, or nil when neither exists.

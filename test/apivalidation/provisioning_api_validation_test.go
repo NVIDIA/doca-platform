@@ -1588,8 +1588,96 @@ func TestValidateUpdatePCIOverageCorrectionIsAllowed(t *testing.T) {
 	// Lowering the limits from 8 back to 4 introduces the overage and must be rejected.
 	raisedFlavor := pciFlavor("8")
 	_, err := (&webhooks.DPUFlavor{}).ValidateUpdate(context.Background(), raisedFlavor, pciFlavor("4"))
-	if err == nil || !strings.Contains(err.Error(), "exceeds the firmware VF limit (4) of every port") {
+	if err == nil || !strings.Contains(err.Error(), "may map to port p0, which would then carry 6 VFs against its firmware VF limit (4)") {
 		t.Fatalf("expected lowering port limits from 8 to 4 to be rejected, got %v", err)
+	}
+}
+
+// TestValidateUpdatePCIOverageAndUnverifiableTransitions verifies that an edit moving a PCI-address group between an
+// overage and an unverifiable outcome is ranked by outcome, not by comparing excess VFs with raw demand.
+func TestValidateUpdatePCIOverageAndUnverifiableTransitions(t *testing.T) {
+	// The p0 group pushes p0 to 11 in the worst case, so the PCI group's overage is 11 - 4 = 7 while its raw
+	// demand is only 1. Comparing the excess with the raw demand would then keep the edits below in the wrong direction.
+	overage := &provisioningv1.DPUFlavor{
+		Spec: provisioningv1.DPUFlavorSpec{
+			NVConfig: []provisioningv1.NVConfig{
+				{
+					Device:     ptr.To("p0"),
+					Parameters: []string{"NUM_OF_VFS=4"},
+				},
+				{
+					Device:     ptr.To("p1"),
+					Parameters: []string{"NUM_OF_VFS=4"},
+				},
+			},
+			VirtualFunctions: []provisioningv1.VirtualFunction{
+				{
+					Device: ptr.To("p0"),
+					Count:  ptr.To(int32(10)),
+				},
+				{
+					Device: ptr.To("0000:03:00.0"),
+					Count:  ptr.To(int32(1)),
+				},
+			},
+		},
+	}
+	// Removing the p1 limit leaves the PCI group unverifiable. That is a worsening and must be rejected.
+	unverifiable := overage.DeepCopy()
+	unverifiable.Spec.NVConfig = unverifiable.Spec.NVConfig[:1]
+	_, err := (&webhooks.DPUFlavor{}).ValidateUpdate(context.Background(), overage, unverifiable)
+	if err == nil || !strings.Contains(err.Error(), "cannot be verified") {
+		t.Fatalf("expected overage-to-unverifiable update to be rejected, got %v", err)
+	}
+
+	// The reverse edit replaces an unverifiable group with a known overage. It reduces the violation and is kept.
+	if _, err := (&webhooks.DPUFlavor{}).ValidateUpdate(context.Background(), unverifiable, overage); err != nil {
+		t.Fatalf("expected unverifiable-to-overage update to be kept as reduced, got %v", err)
+	}
+
+	// Increasing demand within an existing unverifiable group worsens it and must be rejected.
+	increased := unverifiable.DeepCopy()
+	increased.Spec.VirtualFunctions[1].Count = ptr.To(int32(9))
+	_, err = (&webhooks.DPUFlavor{}).ValidateUpdate(context.Background(), unverifiable, increased)
+	if err == nil || !strings.Contains(err.Error(), "cannot be verified") {
+		t.Fatalf("expected increasing demand in an unverifiable PCI group to be rejected, got %v", err)
+	}
+
+	// An unrelated edit on an existing unverifiable group keeps the same demand and stays grandfathered.
+	unchanged := unverifiable.DeepCopy()
+	unchanged.Labels = map[string]string{"owner": "ovn-k"}
+	if _, err := (&webhooks.DPUFlavor{}).ValidateUpdate(context.Background(), unverifiable, unchanged); err != nil {
+		t.Fatalf("expected unrelated edit on an unverifiable PCI group to be grandfathered, got %v", err)
+	}
+}
+
+// TestValidateUpdateGrandfathersPCIOverageOnUnrelatedEdit verifies that a flavor already over the worst-case limit of a
+// PCI-address VF group can still be edited in unrelated fields, because the violation is kept rather than introduced.
+func TestValidateUpdateGrandfathersPCIOverageOnUnrelatedEdit(t *testing.T) {
+	oldFlavor := &provisioningv1.DPUFlavor{
+		Spec: provisioningv1.DPUFlavorSpec{
+			NVConfig: []provisioningv1.NVConfig{
+				{
+					Device:     ptr.To("p0"),
+					Parameters: []string{"NUM_OF_VFS=4"},
+				},
+				{
+					Device:     ptr.To("p1"),
+					Parameters: []string{"NUM_OF_VFS=4"},
+				},
+			},
+			VirtualFunctions: []provisioningv1.VirtualFunction{
+				{
+					Device: ptr.To("0000:03:00.0"),
+					Count:  ptr.To(int32(6)),
+				},
+			},
+		},
+	}
+	newFlavor := oldFlavor.DeepCopy()
+	newFlavor.Labels = map[string]string{"owner": "ovn-k"}
+	if _, err := (&webhooks.DPUFlavor{}).ValidateUpdate(context.Background(), oldFlavor, newFlavor); err != nil {
+		t.Fatalf("expected an unrelated edit to a grandfathered PCI overage to be allowed, got %v", err)
 	}
 }
 
@@ -1672,7 +1760,7 @@ func validateFlavorCreateErr(flavor *provisioningv1.DPUFlavor) string {
 }
 
 // TestDPUVirtualFunctionLimitViolationsParsingAndPCIOverage verifies hex firmware limits, negative firmware limits,
-// and PCI-address VF groups that exceed every port's firmware limit.
+// and PCI-address VF groups that could exceed the firmware limit of a port they map to.
 func TestDPUVirtualFunctionLimitViolationsParsingAndPCIOverage(t *testing.T) {
 	pciVFs := func(count int32) []provisioningv1.VirtualFunction {
 		return []provisioningv1.VirtualFunction{{Device: ptr.To("0000:03:00.0"), Count: ptr.To(count)}}
@@ -1708,16 +1796,21 @@ func TestDPUVirtualFunctionLimitViolationsParsingAndPCIOverage(t *testing.T) {
 			wantViolations: []string{"firmware VF limit on device * is negative (-1)"},
 		},
 		{
-			name:           "PCI address demand above every port limit is a definite overage",
+			name:           "PCI address demand above every port limit is an overage",
 			nvconfig:       nvconfigPorts("NUM_OF_VFS=4", "NUM_OF_VFS=4"),
 			vfs:            pciVFs(6),
-			wantViolations: []string{"exceeds the firmware VF limit (4) of every port"},
+			wantViolations: []string{"may map to port p0, which would then carry 6 VFs against its firmware VF limit (4)"},
 		},
 		{
-			name:           "PCI address demand within the largest port limit stays unverifiable",
+			name:           "PCI address demand over the smaller port limit is an overage on that port",
 			nvconfig:       nvconfigPorts("NUM_OF_VFS=8", "NUM_OF_VFS=4"),
 			vfs:            pciVFs(6),
-			wantViolations: []string{"cannot be verified against per-port firmware VF limits"},
+			wantViolations: []string{"may map to port p1, which would then carry 6 VFs against its firmware VF limit (4)"},
+		},
+		{
+			name:     "PCI address demand within every port limit is allowed",
+			nvconfig: nvconfigPorts("NUM_OF_VFS=8", "NUM_OF_VFS=8"),
+			vfs:      pciVFs(6),
 		},
 	}
 
@@ -1730,6 +1823,9 @@ func TestDPUVirtualFunctionLimitViolationsParsingAndPCIOverage(t *testing.T) {
 				},
 			}
 			gotErr := validateFlavorCreateErr(flavor)
+			if len(tc.wantViolations) == 0 && gotErr != "" {
+				t.Fatalf("expected no error, got %q", gotErr)
+			}
 			for _, want := range tc.wantViolations {
 				if !strings.Contains(gotErr, want) {
 					t.Fatalf("expected error containing %q, got %q", want, gotErr)
@@ -1990,7 +2086,7 @@ func TestHostVFLimitViolationsDefaultsNUMOfVFsWhenAbsent(t *testing.T) {
 	}
 }
 
-// TestDPUVirtualFunctionLimitViolationsPCISelectors verifies that PCI-address VF selectors are rejected when combined with per-port firmware limits or port-name VF selectors, and checked against wildcard limits otherwise.
+// TestDPUVirtualFunctionLimitViolationsPCISelectors verifies that PCI-address VF selectors are bounded against every port they could map to: rejected when a candidate port could overflow, allowed when every candidate port fits, and unverifiable when a candidate port has no known firmware limit.
 func TestDPUVirtualFunctionLimitViolationsPCISelectors(t *testing.T) {
 	tests := []struct {
 		name           string
@@ -2015,7 +2111,7 @@ func TestDPUVirtualFunctionLimitViolationsPCISelectors(t *testing.T) {
 			wantViolations: []string{"uses a PCI address that cannot be verified"},
 		},
 		{
-			name: "PCI selector rejected when mixed with port-name selector under wildcard limit",
+			name: "PCI selector rejected when its worst-case port exceeds the wildcard limit",
 			nvconfig: []provisioningv1.NVConfig{
 				{
 					Device:     ptr.To("*"),
@@ -2032,7 +2128,81 @@ func TestDPUVirtualFunctionLimitViolationsPCISelectors(t *testing.T) {
 					Count:  ptr.To(int32(4)),
 				},
 			},
-			wantViolations: []string{"uses a PCI address that cannot be verified"},
+			// The PCI address may map to p0, which would then hold 6 + 4 = 10 VFs against a limit of 8.
+			wantViolations: []string{"may map to port p0, which would then carry 10 VFs against its firmware VF limit (8)"},
+		},
+		{
+			name: "PCI selector allowed when mixed with port-name selectors and every port fits under wildcard limit",
+			nvconfig: []provisioningv1.NVConfig{
+				{
+					Device:     ptr.To("*"),
+					Parameters: []string{"SRIOV_EN=1", "PF_NUM_OF_VF_VALID=1", "PF_NUM_OF_VF=16"},
+				},
+			},
+			vfs: []provisioningv1.VirtualFunction{
+				{
+					Device: ptr.To("*"),
+					Count:  ptr.To(int32(3)),
+				},
+				{
+					Device: ptr.To("p0"),
+					Count:  ptr.To(int32(2)),
+				},
+				{
+					Device: ptr.To("p1"),
+					Count:  ptr.To(int32(2)),
+				},
+				{
+					Device: ptr.To("0000:03:00.1"),
+					Count:  ptr.To(int32(1)),
+				},
+			},
+		},
+		{
+			name: "PCI selector rejected when a candidate port with a per-port limit would overflow",
+			nvconfig: []provisioningv1.NVConfig{
+				{
+					Device:     ptr.To("p0"),
+					Parameters: []string{"NUM_OF_VFS=4"},
+				},
+				{
+					Device:     ptr.To("p1"),
+					Parameters: []string{"NUM_OF_VFS=8"},
+				},
+			},
+			vfs: []provisioningv1.VirtualFunction{
+				{
+					Device: ptr.To("0000:03:00.0"),
+					Count:  ptr.To(int32(6)),
+				},
+			},
+			wantViolations: []string{"may map to port p0, which would then carry 6 VFs against its firmware VF limit (4)"},
+		},
+		{
+			// Each PCI group alone fits the limit of 8, but both may map to the same port, so the
+			// combined demand of 10 must be checked. Charging only each group's own count would pass.
+			name: "PCI selectors are checked against their combined demand on a shared port",
+			nvconfig: []provisioningv1.NVConfig{
+				{
+					Device:     ptr.To("p0"),
+					Parameters: []string{"NUM_OF_VFS=8"},
+				},
+				{
+					Device:     ptr.To("p1"),
+					Parameters: []string{"NUM_OF_VFS=8"},
+				},
+			},
+			vfs: []provisioningv1.VirtualFunction{
+				{
+					Device: ptr.To("0000:03:00.0"),
+					Count:  ptr.To(int32(5)),
+				},
+				{
+					Device: ptr.To("0000:03:00.1"),
+					Count:  ptr.To(int32(5)),
+				},
+			},
+			wantViolations: []string{"may map to port p0, which would then carry 10 VFs against its firmware VF limit (8)"},
 		},
 		{
 			name: "PCI-only selector allowed when within wildcard limit",
