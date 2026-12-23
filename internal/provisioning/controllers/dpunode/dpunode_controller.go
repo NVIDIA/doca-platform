@@ -75,9 +75,15 @@ const (
 	DPUNodeRebootMethodEnvVar string = "DPUNODE_REBOOT_METHOD"
 	// DPUNodeRebootMethodsPerDPUEnvVar is the env var name injected into
 	// custom-script reboot pods that holds a comma-separated <dpu-name>=<method>
-	// mapping for every DPU associated with the DPUNode, sorted by DPU name.
+	// mapping for every DPU of the DPUNode in DPURebooting phase, sorted by DPU name.
 	// DPUs that have not reported a RebootMethod yet appear as "<dpu-name>=Unknown".
 	DPUNodeRebootMethodsPerDPUEnvVar string = "DPUNODE_REBOOT_METHODS_PER_DPU"
+	// DPUNodeDPUPhasesEnvVar is the env var name injected into custom-script
+	// reboot pods that holds a comma-separated <dpu-name>=<phase> mapping for
+	// every DPU of the DPUNode, in any phase, sorted by DPU name. A host reboot
+	// also takes down DPUs that are not rebooting, so the script needs it to
+	// decide whether rebooting the host is safe for them.
+	DPUNodeDPUPhasesEnvVar string = "DPUNODE_DPU_PHASES"
 	// DPUNodeRebootMethodAnnotation mirrors DPUNodeRebootMethodEnvVar as a
 	// pod-template annotation, exposed inside the pod through the existing
 	// dpf-pod-info downward-API mount at /etc/dpf-pod-info/annotations.
@@ -85,7 +91,9 @@ const (
 	// DPUNodeRebootMethodsPerDPUAnnotation mirrors
 	// DPUNodeRebootMethodsPerDPUEnvVar as a pod-template annotation.
 	DPUNodeRebootMethodsPerDPUAnnotation string = cutil.DPUProvisioningPrefix + "reboot-methods-per-dpu"
-	reasonExternalRebootWaitManual       string = "WaitingForManualPowerCycleOrReboot"
+	// DPUNodeDPUPhasesAnnotation mirrors DPUNodeDPUPhasesEnvVar as a pod-template annotation.
+	DPUNodeDPUPhasesAnnotation     string = cutil.DPUProvisioningPrefix + "dpu-phases"
+	reasonExternalRebootWaitManual string = "WaitingForManualPowerCycleOrReboot"
 
 	// DPUNodeRebootCycleIDKey identifies one host reboot cycle: a label on that
 	// cycle's Job and an annotation on the DPUNode. Comparing the two tells this
@@ -829,18 +837,26 @@ func (r *DPUNodeReconciler) createScriptJob(ctx context.Context, dpuNode *provis
 		aggregatedRebootMethod = provisioningv1.RebootMethodSystemLevelReset
 	}
 
+	phasesByName, err := cutil.GetDPUPhasesByName(ctx, r.Client, dpuNode)
+	if err != nil {
+		return fmt.Errorf("failed to get DPU phases of DPUNode %s: %w", dpuNode.Name, err)
+	}
+	dpuPhases := formatDPUPhases(phasesByName)
+
 	// Add DPUNODE_NAME to pod template containers env
 	for i := range podTemplate.Spec.Containers {
 		podTemplate.Spec.Containers[i].Env = r.ensureEnv(podTemplate.Spec.Containers[i].Env, DPUNodeNameEnvVar, dpuNode.Name)
-		podTemplate.Spec.Containers[i].Env = r.ensureEnv(podTemplate.Spec.Containers[i].Env, DPUNodeRebootMethodEnvVar, string(aggregatedRebootMethod))
-		podTemplate.Spec.Containers[i].Env = r.ensureEnv(podTemplate.Spec.Containers[i].Env, DPUNodeRebootMethodsPerDPUEnvVar, perDPURebootMethods)
+		podTemplate.Spec.Containers[i].Env = setEnv(podTemplate.Spec.Containers[i].Env, DPUNodeRebootMethodEnvVar, string(aggregatedRebootMethod))
+		podTemplate.Spec.Containers[i].Env = setEnv(podTemplate.Spec.Containers[i].Env, DPUNodeRebootMethodsPerDPUEnvVar, perDPURebootMethods)
+		podTemplate.Spec.Containers[i].Env = setEnv(podTemplate.Spec.Containers[i].Env, DPUNodeDPUPhasesEnvVar, dpuPhases)
 	}
 
 	// Add DPUNODE_NAME to pod template init containers env
 	for i := range podTemplate.Spec.InitContainers {
 		podTemplate.Spec.InitContainers[i].Env = r.ensureEnv(podTemplate.Spec.InitContainers[i].Env, DPUNodeNameEnvVar, dpuNode.Name)
-		podTemplate.Spec.InitContainers[i].Env = r.ensureEnv(podTemplate.Spec.InitContainers[i].Env, DPUNodeRebootMethodEnvVar, string(aggregatedRebootMethod))
-		podTemplate.Spec.InitContainers[i].Env = r.ensureEnv(podTemplate.Spec.InitContainers[i].Env, DPUNodeRebootMethodsPerDPUEnvVar, perDPURebootMethods)
+		podTemplate.Spec.InitContainers[i].Env = setEnv(podTemplate.Spec.InitContainers[i].Env, DPUNodeRebootMethodEnvVar, string(aggregatedRebootMethod))
+		podTemplate.Spec.InitContainers[i].Env = setEnv(podTemplate.Spec.InitContainers[i].Env, DPUNodeRebootMethodsPerDPUEnvVar, perDPURebootMethods)
+		podTemplate.Spec.InitContainers[i].Env = setEnv(podTemplate.Spec.InitContainers[i].Env, DPUNodeDPUPhasesEnvVar, dpuPhases)
 	}
 
 	// Add dpuNode annotations to pod template annotations
@@ -861,6 +877,7 @@ func (r *DPUNodeReconciler) createScriptJob(ctx context.Context, dpuNode *provis
 	// overwritten because the DPUNode controller is the single source of truth.
 	podTemplate.Annotations[DPUNodeRebootMethodAnnotation] = string(aggregatedRebootMethod)
 	podTemplate.Annotations[DPUNodeRebootMethodsPerDPUAnnotation] = perDPURebootMethods
+	podTemplate.Annotations[DPUNodeDPUPhasesAnnotation] = dpuPhases
 
 	// Add dpuNode labels to pod template labels
 	if podTemplate.Labels == nil {
@@ -1175,6 +1192,28 @@ func (r *DPUNodeReconciler) ensureEnv(envs []corev1.EnvVar, name, value string) 
 	return append(envs, corev1.EnvVar{Name: name, Value: value})
 }
 
+// setEnv sets name to value, replacing any value or ValueFrom the pod template
+// already defines for it. Every other entry with the same name is dropped,
+// since the kubelet uses the last one.
+func setEnv(envs []corev1.EnvVar, name, value string) []corev1.EnvVar {
+	out := make([]corev1.EnvVar, 0, len(envs)+1)
+	set := false
+	for _, e := range envs {
+		if e.Name != name {
+			out = append(out, e)
+			continue
+		}
+		if !set {
+			out = append(out, corev1.EnvVar{Name: name, Value: value})
+			set = true
+		}
+	}
+	if !set {
+		out = append(out, corev1.EnvVar{Name: name, Value: value})
+	}
+	return out
+}
+
 func (r *DPUNodeReconciler) ensureMount(mnts []corev1.VolumeMount, name, path string) []corev1.VolumeMount {
 	for _, m := range mnts {
 		if m.Name == name {
@@ -1307,6 +1346,27 @@ func aggregateDPURebootMethods(dpus []*provisioningv1.DPU) rebootMethodAggregati
 	}
 	agg.PerDPU = strings.Join(pairs, ",")
 	return agg
+}
+
+// formatDPUPhases returns a comma-separated <name>=<phase> mapping for phases,
+// sorted by DPU name. An empty phase (not reported yet, or no DPU object)
+// appears as "<name>=Unknown".
+func formatDPUPhases(phases map[string]provisioningv1.DPUPhase) string {
+	names := make([]string, 0, len(phases))
+	for name := range phases {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	pairs := make([]string, 0, len(names))
+	for _, name := range names {
+		phase := string(phases[name])
+		if phase == "" {
+			phase = "Unknown"
+		}
+		pairs = append(pairs, fmt.Sprintf("%s=%s", name, phase))
+	}
+	return strings.Join(pairs, ",")
 }
 
 func (r *DPUNodeReconciler) handleHostAgentUpgrade(ctx context.Context, dpuNode *provisioningv1.DPUNode, isKubernetes bool) ctrl.Result {

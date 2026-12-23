@@ -992,6 +992,26 @@ func GetDPUPhases(ctx context.Context, client crclient.Client, dpuNode *provisio
 	return nil
 }
 
+// GetDPUPhasesByName returns the phase of every DPU listed in dpuNode.Spec.DPUs,
+// keyed by DPU name. A DPU whose object does not exist maps to an empty phase:
+// the device is still in the host, so it must not be dropped.
+func GetDPUPhasesByName(ctx context.Context, client crclient.Client, dpuNode *provisioningv1.DPUNode) (map[string]provisioningv1.DPUPhase, error) {
+	phases := make(map[string]provisioningv1.DPUPhase, len(dpuNode.Spec.DPUs))
+	for _, dpuDevice := range dpuNode.Spec.DPUs {
+		name := GenerateDPUName(dpuNode.Name, dpuDevice.Name)
+		dpu := &provisioningv1.DPU{}
+		if err := client.Get(ctx, types.NamespacedName{Namespace: dpuNode.Namespace, Name: name}, dpu); err != nil {
+			if apierrors.IsNotFound(err) {
+				phases[name] = ""
+				continue
+			}
+			return nil, err
+		}
+		phases[name] = dpu.Status.Phase
+	}
+	return phases, nil
+}
+
 func GetDPUsWithPhase(ctx context.Context, client crclient.Client, dpuNode *provisioningv1.DPUNode, phase provisioningv1.DPUPhase) ([]*provisioningv1.DPU, error) {
 	dpus := make([]*provisioningv1.DPU, 0)
 	for _, dpuDevice := range dpuNode.Spec.DPUs {

@@ -234,8 +234,14 @@ can use this signal to choose the right host action without having to read the D
 | Env var | `DPUNODE_NAME` | Name of the `DPUNode` the Job is reconciling. |
 | Env var | `DPUNODE_REBOOT_METHOD` | Host operation required for this DPUNode in the current reconcile, with the meaning described in [Aggregated reboot method](#aggregated-reboot-method). Mirrored on the DPUNode itself as `status.rebootMethod`. Treat any value other than `PowerCycle` as `SystemLevelReset`. |
 | Env var | `DPUNODE_REBOOT_METHODS_PER_DPU` | Comma-separated `<dpu-name>=<method>` mapping for every DPU in phase `Rebooting`, **sorted by DPU name** for stability. DPUs that have not reported a method appear as `<dpu-name>=Unknown` (this mapping is informational and is *not* defaulted, so scripts can still tell which DPUs have not reported). Empty when no DPU is in `Rebooting` phase yet. |
+| Env var | `DPUNODE_DPU_PHASES` | Comma-separated `<dpu-name>=<phase>` mapping for **every** DPU of the DPUNode, in any phase (for example `Ready`, `Rebooting`, `OS Installing`), **sorted by DPU name**. A DPU listed in `spec.dpus` that has not reported a phase yet, or has no `DPU` object, appears as `<dpu-name>=Unknown`. Treat `Unknown` as a DPU that may still be running. See [DPUs that are not rebooting](#dpus-that-are-not-rebooting). |
 | Annotation | `provisioning.dpu.nvidia.com/reboot-method-aggregated` | Same value as `DPUNODE_REBOOT_METHOD`. Surfaced inside the pod through the existing `dpf-pod-info` downward-API mount at `/etc/dpf-pod-info/annotations`. |
-| Annotation | `provisioning.dpu.nvidia.com/reboot-methods-per-dpu` | Same value as `DPUNODE_REBOOT_METHODS_PER_DPU`. The DPUNode controller is the source of truth and overwrites any user-provided value for these two keys in the pod template. |
+| Annotation | `provisioning.dpu.nvidia.com/reboot-methods-per-dpu` | Same value as `DPUNODE_REBOOT_METHODS_PER_DPU`. |
+| Annotation | `provisioning.dpu.nvidia.com/dpu-phases` | Same value as `DPUNODE_DPU_PHASES`. |
+
+The DPUNode controller is the source of truth for these annotations and for the
+`DPUNODE_REBOOT_METHOD`, `DPUNODE_REBOOT_METHODS_PER_DPU` and `DPUNODE_DPU_PHASES`
+env vars, and overwrites any user-provided value for them in the pod template.
 
 `DPUNODE_REBOOT_METHOD` is never empty and never `Unknown`. When no DPU has
 reported yet, it is set to `SystemLevelReset` -- the safe middle ground that
@@ -247,6 +253,29 @@ brings the host OS down without escalating to a full `PowerCycle`.
 Host (host agent) execution-time escalation and is **not** propagated into
 either of these surfaces. Scripts that need to honor the annotation must read
 it directly from the `DPU` resource themselves.
+
+#### DPUs that are not rebooting
+
+A host reboot affects every DPU in the host, not only the DPUs that requested
+it. On a DPUNode with more than one DPU, a sibling DPU can be `Ready` and
+running workloads when another DPU reaches `Rebooting`. The DPUNode controller
+does not hold the reboot for a `Ready` sibling, and does not shut its Arm down
+before the host reboot. A `PowerCycle` therefore cuts the power to that sibling
+while it is running.
+
+**The script owner decides what to do with sibling DPUs.** Use
+`DPUNODE_DPU_PHASES` to find the DPUs that are not in `Rebooting` phase, and
+before running a disruptive operation such as `PowerCycle`, either:
+
+* drain or gracefully shut down the workloads and the DPU OS on those siblings
+  (for example through the DPU BMC), or
+* exit with a failure to refuse the reboot. The controller then marks the
+  rebooting DPUs as failed; see
+  [Script reboot job failures and recovery](#script-reboot-job-failures-and-recovery).
+
+`DPUNODE_DPU_PHASES` is a snapshot taken when the Job is created. Phase names
+can contain spaces (for example `OS Installing`), so split the value on commas
+only.
 
 ```yaml
 ---
@@ -268,8 +297,17 @@ data:
           echo "Performing custom reboot procedure for DPUNode $DPUNODE_NAME..."
           echo "Aggregated reboot method: $DPUNODE_REBOOT_METHOD"
           echo "Per-DPU methods: $DPUNODE_REBOOT_METHODS_PER_DPU"
+          echo "All DPU phases: $DPUNODE_DPU_PHASES"
           case "$DPUNODE_REBOOT_METHOD" in
             PowerCycle)
+              # Siblings that are not rebooting lose power too: shut them
+              # down gracefully first, or exit 1 to refuse the reboot.
+              IFS=',' read -ra entries <<< "$DPUNODE_DPU_PHASES"
+              for entry in "${entries[@]}"; do
+                if [ "${entry#*=}" != "Rebooting" ]; then
+                  echo "DPU ${entry%%=*} is in phase ${entry#*=} and will be power cycled"
+                fi
+              done
               # Bring the host OS, DPU BMC and DPU OS down, wait, then power
               # the server back up (for example via the host BMC).
               ;;

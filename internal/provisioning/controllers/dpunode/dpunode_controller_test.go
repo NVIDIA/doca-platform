@@ -1048,6 +1048,41 @@ spec:
 					"aaa-dpu=SystemLevelReset,mmm-dpu=Unknown,zzz-dpu=SystemReboot"))
 			})
 
+			It("exposes the phase of every DPU of the DPUNode, including siblings that are not rebooting", func() {
+				dpuNodeName := "phases"
+				rebooting := makeDPU(dpuNodeName+"-dpu-a", dpuNodeName, rebootMethodPtr(provisioningv1.RebootMethodPowerCycle))
+				rebooting.Status.Phase = provisioningv1.DPURebooting
+				ready := makeDPU(dpuNodeName+"-dpu-a-x", dpuNodeName, nil)
+				ready.Status.Phase = provisioningv1.DPUReady
+				installing := makeDPU(dpuNodeName+"-dpu-b", dpuNodeName, nil)
+				installing.Status.Phase = provisioningv1.DPUOSInstalling
+				noPhase := makeDPU(dpuNodeName+"-dpu-c", dpuNodeName, nil)
+				dpuNode, rec, c := rebootMethodTestSetup(dpuNodeName, rebooting, ready, installing, noPhase)
+				// dpu-missing has no DPU object but is still in the host, so it must be listed as Unknown.
+				dpuNode.Spec.DPUs = []provisioningv1.DPURef{
+					{Name: "dpu-c"}, {Name: "dpu-a-x"}, {Name: "dpu-missing"}, {Name: "dpu-b"}, {Name: "dpu-a"},
+				}
+
+				Expect(rec.createScriptJob(ctx, dpuNode, []*provisioningv1.DPU{rebooting}, testRebootCycleID)).To(Succeed())
+
+				job := &batchv1.Job{}
+				Expect(c.Get(ctx, types.NamespacedName{
+					Name: rec.generateJobName(dpuNode), Namespace: "test-namespace",
+				}, job)).To(Succeed())
+
+				expected := "phases-dpu-a=Rebooting,phases-dpu-a-x=Ready,phases-dpu-b=OS Installing,phases-dpu-c=Unknown,phases-dpu-missing=Unknown"
+				for _, ctr := range append(job.Spec.Template.Spec.Containers, job.Spec.Template.Spec.InitContainers...) {
+					v, ok := envValue(ctr.Env, DPUNodeDPUPhasesEnvVar)
+					Expect(ok).To(BeTrue(), "container %q missing %s", ctr.Name, DPUNodeDPUPhasesEnvVar)
+					Expect(v).To(Equal(expected))
+				}
+				Expect(job.Spec.Template.Annotations).To(HaveKeyWithValue(DPUNodeDPUPhasesAnnotation, expected))
+
+				perDPU, _ := envValue(job.Spec.Template.Spec.Containers[0].Env, DPUNodeRebootMethodsPerDPUEnvVar)
+				Expect(perDPU).To(Equal("phases-dpu-a=PowerCycle"),
+					"per-DPU reboot methods must still cover only the rebooting DPUs")
+			})
+
 			It("overwrites user-provided reboot-method annotations because the controller is the source of truth", func() {
 				dpuNodeName := "agg-override"
 				stalePodTemplate := corev1.PodTemplateSpec{
@@ -1055,6 +1090,7 @@ spec:
 						Annotations: map[string]string{
 							DPUNodeRebootMethodAnnotation:        "BogusUserValue",
 							DPUNodeRebootMethodsPerDPUAnnotation: "stale=value",
+							DPUNodeDPUPhasesAnnotation:           "stale=value",
 						},
 					},
 					Spec: corev1.PodSpec{
@@ -1103,6 +1139,101 @@ spec:
 					DPUNodeRebootMethodAnnotation, string(provisioningv1.RebootMethodPowerCycle)))
 				Expect(job.Spec.Template.Annotations).To(HaveKeyWithValue(
 					DPUNodeRebootMethodsPerDPUAnnotation, "dpu-a=PowerCycle"))
+				Expect(job.Spec.Template.Annotations).To(HaveKeyWithValue(DPUNodeDPUPhasesAnnotation, ""))
+			})
+
+			It("overwrites user-provided reboot context env vars because the controller is the source of truth", func() {
+				dpuNodeName := "env-override"
+				staleEnv := []corev1.EnvVar{
+					{Name: DPUNodeRebootMethodEnvVar, Value: "BogusUserValue"},
+					{Name: DPUNodeRebootMethodsPerDPUEnvVar, Value: "stale=value"},
+					{Name: DPUNodeDPUPhasesEnvVar, ValueFrom: &corev1.EnvVarSource{
+						FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.name"},
+					}},
+					{Name: "USER_VAR", Value: "keep"},
+					// The kubelet uses the last entry of a name, so duplicates must go too.
+					{Name: DPUNodeDPUPhasesEnvVar, Value: "stale=value"},
+					{Name: DPUNodeRebootMethodEnvVar, ValueFrom: &corev1.EnvVarSource{
+						FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.name"},
+					}},
+				}
+				stalePodTemplate := corev1.PodTemplateSpec{
+					Spec: corev1.PodSpec{
+						Containers: []corev1.Container{
+							{
+								Name:  "main",
+								Image: "busybox:latest",
+								Env:   staleEnv,
+							},
+						},
+						InitContainers: []corev1.Container{
+							{
+								Name:  "init",
+								Image: "busybox:latest",
+								Env:   staleEnv,
+							},
+						},
+						RestartPolicy: corev1.RestartPolicyNever,
+					},
+				}
+				stalePodTemplateJSON, err := json.Marshal(stalePodTemplate)
+				Expect(err).NotTo(HaveOccurred())
+
+				configMap := &corev1.ConfigMap{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "stopgap-cm-" + dpuNodeName,
+						Namespace: "test-namespace",
+					},
+					Data: map[string]string{PodTemplateConfigMapKey: string(stalePodTemplateJSON)},
+				}
+				dpuNode := &provisioningv1.DPUNode{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      dpuNodeName,
+						Namespace: "test-namespace",
+					},
+					Spec: provisioningv1.DPUNodeSpec{
+						NodeRebootMethod: &provisioningv1.NodeRebootMethod{
+							Script: &provisioningv1.Script{Name: configMap.Name},
+						},
+						DPUs: []provisioningv1.DPURef{{Name: "dpu-a"}, {Name: "dpu-b"}},
+					},
+				}
+				rebooting := makeDPU(dpuNodeName+"-dpu-a", dpuNodeName, rebootMethodPtr(provisioningv1.RebootMethodPowerCycle))
+				rebooting.Status.Phase = provisioningv1.DPURebooting
+				ready := makeDPU(dpuNodeName+"-dpu-b", dpuNodeName, nil)
+				ready.Status.Phase = provisioningv1.DPUReady
+
+				newClient := fake.NewClientBuilder().
+					WithScheme(stopgapScheme).
+					WithObjects(configMap, dpuNode, rebooting, ready).
+					WithStatusSubresource(&provisioningv1.DPU{}).
+					Build()
+				rec := &DPUNodeReconciler{Client: newClient}
+
+				Expect(rec.createScriptJob(ctx, dpuNode, []*provisioningv1.DPU{rebooting}, testRebootCycleID)).To(Succeed())
+
+				job := &batchv1.Job{}
+				Expect(newClient.Get(ctx, types.NamespacedName{
+					Name: rec.generateJobName(dpuNode), Namespace: "test-namespace",
+				}, job)).To(Succeed())
+
+				for _, ctr := range append(job.Spec.Template.Spec.Containers, job.Spec.Template.Spec.InitContainers...) {
+					Expect(ctr.Env).To(ContainElements(
+						corev1.EnvVar{Name: DPUNodeRebootMethodEnvVar, Value: string(provisioningv1.RebootMethodPowerCycle)},
+						corev1.EnvVar{Name: DPUNodeRebootMethodsPerDPUEnvVar, Value: "env-override-dpu-a=PowerCycle"},
+						corev1.EnvVar{Name: DPUNodeDPUPhasesEnvVar, Value: "env-override-dpu-a=Rebooting,env-override-dpu-b=Ready"},
+						corev1.EnvVar{Name: "USER_VAR", Value: "keep"},
+					), "container %q", ctr.Name)
+					for _, name := range []string{DPUNodeRebootMethodEnvVar, DPUNodeRebootMethodsPerDPUEnvVar, DPUNodeDPUPhasesEnvVar} {
+						count := 0
+						for _, e := range ctr.Env {
+							if e.Name == name {
+								count++
+							}
+						}
+						Expect(count).To(Equal(1), "container %q must define %s exactly once", ctr.Name, name)
+					}
+				}
 			})
 
 			// Verifies the contract that createScriptJob only aggregates the
