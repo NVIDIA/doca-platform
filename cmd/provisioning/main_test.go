@@ -39,9 +39,9 @@ func TestResolveBFBRegistry(t *testing.T) {
 			want:         "https://10.0.0.10",
 		},
 		{
-			name:         "redfish with empty VIP returns error",
+			name:         "redfish without a VIP has no address for IPv4 clients",
 			installIface: string(provisioningv1.InstallViaRedFish),
-			wantErr:      true,
+			want:         "",
 		},
 		{
 			name:         "redfish with hostname VIP returns https host without port",

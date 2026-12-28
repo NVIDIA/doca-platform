@@ -21,11 +21,14 @@ package netaddr
 import (
 	"errors"
 	"fmt"
+	"math/big"
 	"net"
 	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
+
+	corev1 "k8s.io/api/core/v1"
 )
 
 // HostPort returns host:port for a dial or a URL. An IPv6 literal is written in brackets and in its
@@ -68,6 +71,45 @@ func HTTPSURL(host string, port int) (*url.URL, error) {
 		Scheme: "https",
 		Host:   hostPort,
 	}, nil
+}
+
+// CanonicalIP returns the canonical text of an IP address, so that two addresses compare as
+// addresses, not as text: "fd00:0::1" and "FD00::1" are both "fd00::1". A zone is dropped, and an
+// IPv4-mapped IPv6 address is written as the IPv4 address. Text that isn't an IP address is
+// returned as is.
+func CanonicalIP(text string) string {
+	addr, err := netip.ParseAddr(text)
+	if err != nil {
+		return text
+	}
+	return addr.WithZone("").Unmap().String()
+}
+
+// FamilyOf returns the IP family of an address: IPv4 or IPv6. An IPv4-mapped IPv6 address is IPv4.
+func FamilyOf(addr string) (corev1.IPFamily, error) {
+	ip, err := netip.ParseAddr(addr)
+	if err != nil {
+		return "", fmt.Errorf("%q is not an IP address", addr)
+	}
+	if ip.Unmap().Is4() {
+		return corev1.IPv4Protocol, nil
+	}
+	return corev1.IPv6Protocol, nil
+}
+
+// RangeSize returns how many addresses lie from start to end, both included. ok is false when the
+// two are in different families, start comes after end, or the count doesn't fit in a uint64.
+func RangeSize(start, end netip.Addr) (size uint64, ok bool) {
+	start, end = start.Unmap(), end.Unmap()
+	if !start.IsValid() || !end.IsValid() || start.Is4() != end.Is4() || start.Compare(end) > 0 {
+		return 0, false
+	}
+	count := new(big.Int).Sub(new(big.Int).SetBytes(end.AsSlice()), new(big.Int).SetBytes(start.AsSlice()))
+	count.Add(count, big.NewInt(1))
+	if !count.IsUint64() {
+		return 0, false
+	}
+	return count.Uint64(), true
 }
 
 // hostText checks host and returns the text to write for it: an IP literal in canonical form, with

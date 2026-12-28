@@ -18,8 +18,10 @@ package v1alpha1
 
 import (
 	"net"
+	"net/netip"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/nvidia/doca-platform/pkg/conditions"
 
@@ -337,8 +339,11 @@ type DPUDeviceSpec struct {
 	// When this value changes, the controller re-establishes secure
 	// communication with the BMC and re-issues the IP-bound BMC server
 	// certificate without reprovisioning the DPU.
-	// Example: "10.1.2.3"
-	// +kubebuilder:validation:Format=ipv4
+	// It is an IPv4 address, or a global or unique-local IPv6 address in
+	// canonical form, which needs ipFamilyPolicy IPv6 or DualStack. DPF
+	// reaches the BMC in this address's family, and a change keeps the family.
+	// Example: "10.1.2.3" or "fd00:10:110::201"
+	// +kubebuilder:validation:XValidation:rule="self.contains(':') ? (isIP(self) && ip.isCanonical(self) && ip(self).isGlobalUnicast()) : isIP(self)",message="bmcIp must be an IPv4 address, or a global or unique-local IPv6 address in canonical form, for example fd00:10:110::201"
 	// +optional
 	BMCIP *string `json:"bmcIp,omitempty"`
 
@@ -456,8 +461,7 @@ type DPUDeviceStatus struct {
 	// device. This is used for remote management and monitoring of the device.
 	// The controller synchronizes this value from spec.bmcIp after reconciling
 	// an address change.
-	// Example: "10.1.2.3"
-	// +kubebuilder:validation:Format=ipv4
+	// Example: "10.1.2.3" or "fd00:10:110::201"
 	// +optional
 	BMCIP *string `json:"bmcIp,omitempty"`
 
@@ -686,6 +690,21 @@ func (d *DPUDevice) BMCAddress() string {
 
 	port := strconv.FormatUint(uint64(*d.Status.BMCPort), 10)
 	return "https://" + net.JoinHostPort(*d.Status.BMCIP, port)
+}
+
+// BMCIPLabelValue returns the value of the
+// provisioning.dpu.nvidia.com/dpudevice-bmc-ip label for a BMC address. A
+// label value can't hold ":", so an IPv6 address is written in full, eight
+// groups of four lowercase hex digits joined by "-", the format NICo uses for
+// its carbide.nvidia.com/host-bmc-ip label. Replacing "-" with ":" gives the
+// address back. An IPv4 address is unchanged. For example, fd00:10:110::201
+// is fd00-0010-0110-0000-0000-0000-0000-0201.
+func BMCIPLabelValue(addr netip.Addr) string {
+	addr = addr.Unmap().WithZone("")
+	if addr.Is4() {
+		return addr.String()
+	}
+	return strings.ReplaceAll(addr.StringExpanded(), ":", "-")
 }
 
 // +kubebuilder:object:root=true

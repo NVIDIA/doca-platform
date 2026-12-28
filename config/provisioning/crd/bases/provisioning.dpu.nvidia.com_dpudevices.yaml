@@ -90,9 +90,16 @@ spec:
                   When this value changes, the controller re-establishes secure
                   communication with the BMC and re-issues the IP-bound BMC server
                   certificate without reprovisioning the DPU.
-                  Example: "10.1.2.3"
-                format: ipv4
+                  It is an IPv4 address, or a global or unique-local IPv6 address in
+                  canonical form, which needs ipFamilyPolicy IPv6 or DualStack. DPF
+                  reaches the BMC in this address's family, and a change keeps the family.
+                  Example: "10.1.2.3" or "fd00:10:110::201"
                 type: string
+                x-kubernetes-validations:
+                - message: bmcIp must be an IPv4 address, or a global or unique-local
+                    IPv6 address in canonical form, for example fd00:10:110::201
+                  rule: 'self.contains('':'') ? (isIP(self) && ip.isCanonical(self)
+                    && ip(self).isGlobalUnicast()) : isIP(self)'
               bmcPort:
                 default: 443
                 description: |-
@@ -223,8 +230,7 @@ spec:
                   device. This is used for remote management and monitoring of the device.
                   The controller synchronizes this value from spec.bmcIp after reconciling
                   an address change.
-                  Example: "10.1.2.3"
-                format: ipv4
+                  Example: "10.1.2.3" or "fd00:10:110::201"
                 type: string
               bmcPort:
                 default: 443

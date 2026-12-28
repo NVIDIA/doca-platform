@@ -185,6 +185,7 @@ type Variables struct {
 	Images                                 map[string]string
 	HelmCharts                             map[operatorv1.ComponentName]string
 	KubernetesAPIServerVIP                 *string
+	KubernetesAPIServerVIPv6               *string
 	KubernetesAPIServerPort                *int
 	Resources                              map[string]corev1.ResourceRequirements
 	Replicas                               map[operatorv1.ComponentName]*int32
@@ -529,6 +530,9 @@ func setOverrideConfigs(variables Variables, config *operatorv1.DPFOperatorConfi
 	}
 	if config.Spec.Overrides.KubernetesAPIServerVIP != nil {
 		variables.KubernetesAPIServerVIP = config.Spec.Overrides.KubernetesAPIServerVIP
+	}
+	if config.Spec.Overrides.KubernetesAPIServerVIPv6 != nil {
+		variables.KubernetesAPIServerVIPv6 = config.Spec.Overrides.KubernetesAPIServerVIPv6
 	}
 	if config.Spec.Overrides.KubernetesAPIServerPort != nil {
 		variables.KubernetesAPIServerPort = config.Spec.Overrides.KubernetesAPIServerPort

@@ -22,6 +22,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
+
+	"github.com/nvidia/doca-platform/internal/provisioning/utils/netaddr"
 )
 
 // ErrBMCServerCertUntrusted marks a failure caused by the BMC presenting a server certificate that
@@ -173,7 +175,10 @@ func VerifyBMCIdentity(leaf *x509.Certificate, expectedHost string) error {
 			return nil
 		}
 	}
-	if leaf.Subject.CommonName == expectedHost {
+	// BF3 and BF4 BMC firmware writes the requested names into the Subject, not into SANs, so the
+	// Common Name usually carries the identity. An IP address there is compared as an address,
+	// because one IPv6 address can be written in several ways. A name is compared as text.
+	if netaddr.CanonicalIP(leaf.Subject.CommonName) == netaddr.CanonicalIP(expectedHost) {
 		return nil
 	}
 	return fmt.Errorf("%w: BMC server certificate identity mismatch: %q not found in IP SANs %v, DNS SANs %v, or Common Name %q",

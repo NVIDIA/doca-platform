@@ -50,14 +50,22 @@ spec:
                 description: IPRange defines the range of IP addresses to scan
                 properties:
                   ipRange:
-                    description: IPRange represents a range of IP addresses to scan
+                    description: |-
+                      IPRange represents a range of IP addresses to scan. Both ends are in the
+                      same IP family, and DPF reaches the BMCs it finds in that family. An IPv6
+                      range needs ipFamilyPolicy IPv6 or DualStack and holds at most 65536
+                      addresses, for example a /112.
                     properties:
                       endIP:
-                        pattern: ^((25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$
+                        pattern: ^(((25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)|[0-9a-f:]+)$
                         type: string
                         x-kubernetes-validations:
                         - message: EndIP cannot be empty
                           rule: size(self) > 0
+                        - message: an IPv6 endIP must be a global or unique-local
+                            address in canonical form, for example fd00:10:110::204
+                          rule: '!self.contains('':'') || (isIP(self) && ip.isCanonical(self)
+                            && ip(self).isGlobalUnicast())'
                       port:
                         default: 443
                         description: Port defines the port to on which BMC is listening
@@ -66,11 +74,15 @@ spec:
                         minimum: 1
                         type: integer
                       startIP:
-                        pattern: ^((25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$
+                        pattern: ^(((25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)|[0-9a-f:]+)$
                         type: string
                         x-kubernetes-validations:
                         - message: StartIP cannot be empty
                           rule: size(self) > 0
+                        - message: an IPv6 startIP must be a global or unique-local
+                            address in canonical form, for example fd00:10:110::201
+                          rule: '!self.contains('':'') || (isIP(self) && ip.isCanonical(self)
+                            && ip(self).isGlobalUnicast())'
                     required:
                     - endIP
                     - startIP
@@ -85,8 +97,8 @@ spec:
                 - message: IP addresses cannot be 0.0.0.0
                   rule: self.ipRange.startIP != '0.0.0.0' && self.ipRange.endIP !=
                     '0.0.0.0'
-                - message: Only IPv4 addresses are supported (IPv6 not allowed)
-                  rule: '!self.ipRange.startIP.contains('':'') && !self.ipRange.endIP.contains('':'')'
+                - message: startIP and endIP must be in the same IP family
+                  rule: self.ipRange.startIP.contains(':') == self.ipRange.endIP.contains(':')
               scanInterval:
                 default: 1h
                 description: ScanInterval defines how often to perform the scan

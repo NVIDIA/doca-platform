@@ -1911,6 +1911,168 @@ func TestDPFProvisioningControllerObjects_GenerateBFBRegistry(t *testing.T) {
 		}
 	})
 
+	t.Run("sets the IP families of the Service for IPv6 and DualStack", func(t *testing.T) {
+		v4, v6 := corev1.IPv4Protocol, corev1.IPv6Protocol
+		tests := []struct {
+			name         string
+			policy       operatorv1.IPFamilyPolicy
+			ipv4VIP      *string
+			ipv4LB       *string
+			wantPolicy   corev1.IPFamilyPolicy
+			wantFamilies []corev1.IPFamily
+		}{
+			{name: "IPv6", policy: operatorv1.IPFamilyPolicyIPv6,
+				wantPolicy: corev1.IPFamilyPolicySingleStack, wantFamilies: []corev1.IPFamily{v6}},
+			{name: "IPv6 with IPv4 BMCs through kubernetesAPIServerVIP", policy: operatorv1.IPFamilyPolicyIPv6, ipv4VIP: ptr.To("10.0.110.10"),
+				wantPolicy: corev1.IPFamilyPolicyRequireDualStack, wantFamilies: []corev1.IPFamily{v6, v4}},
+			{name: "IPv6 with IPv4 BMCs through registry.loadBalancerAddress", policy: operatorv1.IPFamilyPolicyIPv6, ipv4LB: ptr.To("https://10.0.110.20:30443"),
+				wantPolicy: corev1.IPFamilyPolicyRequireDualStack, wantFamilies: []corev1.IPFamily{v6, v4}},
+			{name: "DualStack", policy: operatorv1.IPFamilyPolicyDualStack,
+				wantPolicy: corev1.IPFamilyPolicyRequireDualStack, wantFamilies: []corev1.IPFamily{v6, v4}},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				g := NewGomegaWithT(t)
+				vars := newVars()
+				vars.DPFProvisioningController.DeploymentMode = operatorv1.DeploymentModeZeroTrust
+				vars.Networking.IPFamilyPolicy = tt.policy
+				vars.KubernetesAPIServerVIP = tt.ipv4VIP
+				// Only the row's own IPv4 address counts, not the load balancer of newVars.
+				vars.DPFProvisioningController.Registry = nil
+				if tt.ipv4LB != nil {
+					vars.DPFProvisioningController.Registry = &operatorv1.RegistryConfiguration{LoadBalancerAddress: tt.ipv4LB}
+				}
+				vars.DPFProvisioningController.BFBRegistryNodePort = 31443
+				generatedObjs, err := provCtrl.GenerateManifests(context.Background(), vars)
+				g.Expect(err).NotTo(HaveOccurred())
+
+				svc := &corev1.Service{}
+				g.Expect(runtime.DefaultUnstructuredConverter.FromUnstructured(
+					findByKindName(generatedObjs, string(ServiceKind), "bfb-registry").(*unstructured.Unstructured).UnstructuredContent(), svc)).To(Succeed())
+				g.Expect(svc.Spec.IPFamilyPolicy).To(HaveValue(Equal(tt.wantPolicy)))
+				g.Expect(svc.Spec.IPFamilies).To(Equal(tt.wantFamilies))
+				g.Expect(svc.Spec.Ports[0].NodePort).To(Equal(int32(31443)), "the families don't change the NodePort")
+			})
+		}
+	})
+
+	t.Run("makes the registry Pods listen on IPv6 only for IPv6 and DualStack", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		var baseCommand []string
+		for _, obj := range provCtrl.bfbRegistryObjects {
+			if obj.GetKind() == string(DaemonSetKind) && obj.GetName() == bfbregistry.PodName {
+				baseCommand = registryDaemonSet(t, obj).Spec.Template.Spec.Containers[0].Command
+			}
+		}
+		g.Expect(baseCommand).To(HaveLen(3))
+
+		tests := []struct {
+			name     string
+			mode     operatorv1.DeploymentMode
+			policy   operatorv1.IPFamilyPolicy
+			wantIPv6 bool
+		}{
+			{name: "IPv4", mode: operatorv1.DeploymentModeZeroTrust, policy: operatorv1.IPFamilyPolicyIPv4},
+			{name: "Host-Trusted", mode: operatorv1.DeploymentModeHostTrusted, policy: operatorv1.IPFamilyPolicyIPv4},
+			{name: "IPv6", mode: operatorv1.DeploymentModeZeroTrust, policy: operatorv1.IPFamilyPolicyIPv6, wantIPv6: true},
+			{name: "DualStack", mode: operatorv1.DeploymentModeZeroTrust, policy: operatorv1.IPFamilyPolicyDualStack, wantIPv6: true},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				g := NewGomegaWithT(t)
+				for _, layout := range []BFBRegistryLayout{BFBRegistryLayoutSharedVolume, BFBRegistryLayoutNodeLocal} {
+					vars := newVars()
+					vars.DPFProvisioningController.DeploymentMode = tt.mode
+					vars.DPFProvisioningController.BFBRegistryLayout = layout
+					vars.Networking.IPFamilyPolicy = tt.policy
+					generatedObjs, err := provCtrl.GenerateManifests(context.Background(), vars)
+					g.Expect(err).NotTo(HaveOccurred())
+
+					ds := registryDaemonSet(t, findByKindName(generatedObjs, string(DaemonSetKind), bfbregistry.PodName))
+					nginx := ds.Spec.Template.Spec.Containers[0]
+					g.Expect(nginx.Name).To(Equal("bfb-registry"))
+					if !tt.wantIPv6 {
+						g.Expect(nginx.Command).To(Equal(baseCommand), "layout %q", layout)
+						continue
+					}
+					g.Expect(nginx.Command).To(HaveLen(3))
+					script := nginx.Command[2]
+					g.Expect(script).To(HaveSuffix(baseCommand[2]))
+					g.Expect(script).To(ContainSubstring(`listen [::]:${NGINX_HTTPS_PORT} ssl ipv6only=on;" > /nginx/listen-ipv6.conf`))
+					if layout == BFBRegistryLayoutNodeLocal {
+						g.Expect(script).To(ContainSubstring(`listen [::]:${NGINX_UPLOAD_PORT} ssl ipv6only=on;" > /nginx/listen-upload-ipv6.conf`))
+					} else {
+						g.Expect(script).NotTo(ContainSubstring("listen-upload-ipv6.conf"))
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("the server certificate covers the IPv6 VIP and load balancer host after the IPv4 ones", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		vars := newVars()
+		vars.DPFProvisioningController.DeploymentMode = operatorv1.DeploymentModeZeroTrust
+		vars.Networking.IPFamilyPolicy = operatorv1.IPFamilyPolicyDualStack
+		vars.KubernetesAPIServerVIP = ptr.To("10.0.110.10")
+		vars.KubernetesAPIServerVIPv6 = ptr.To("fd00:10:110::10")
+		vars.DPFProvisioningController.Registry = &operatorv1.RegistryConfiguration{
+			LoadBalancerAddress:   ptr.To("https://lb.example.com:30443"),
+			LoadBalancerAddressv6: ptr.To("https://[fd00:10:110::20]:30443"),
+		}
+		generatedObjs, err := provCtrl.GenerateManifests(context.Background(), vars)
+		g.Expect(err).NotTo(HaveOccurred())
+
+		cert := findByKindName(generatedObjs, string(CertificateKind), bfbregistry.ServerCertSecretName).(*unstructured.Unstructured).UnstructuredContent()
+		dns, _, err := unstructured.NestedStringSlice(cert, "spec", "dnsNames")
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(dns).To(ContainElement("lb.example.com"))
+		ips, _, err := unstructured.NestedStringSlice(cert, "spec", "ipAddresses")
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(ips).To(Equal([]string{"10.0.110.10", "fd00:10:110::10", "fd00:10:110::20"}))
+	})
+
+	t.Run("the HTTPS and upload servers include separate IPv6 listen files", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		generatedObjs, err := provCtrl.GenerateManifests(context.Background(), newVars())
+		g.Expect(err).NotTo(HaveOccurred())
+		config := findByKindName(generatedObjs, "ConfigMap", "bfb-registry-config").(*unstructured.Unstructured)
+		data, _, err := unstructured.NestedStringMap(config.Object, "data")
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(data["nginx.conf"]).To(ContainSubstring("/nginx/listen-ipv6*.conf;"))
+		g.Expect(data["nginx.conf"]).NotTo(ContainSubstring("listen-upload-ipv6"))
+		g.Expect(data["upload.conf"]).To(ContainSubstring("/nginx/listen-upload-ipv6*.conf;"))
+		g.Expect(data["upload.conf"]).To(MatchRegexp(`ssl_verify_client\s+on;`))
+	})
+
+	t.Run("leaves the IP families of the Service to the cluster for IPv4 and in Host-Trusted, as before", func(t *testing.T) {
+		tests := []struct {
+			name   string
+			mode   operatorv1.DeploymentMode
+			policy operatorv1.IPFamilyPolicy
+		}{
+			{name: "IPv4 in Zero Trust", mode: operatorv1.DeploymentModeZeroTrust, policy: operatorv1.IPFamilyPolicyIPv4},
+			{name: "Host-Trusted", mode: operatorv1.DeploymentModeHostTrusted, policy: operatorv1.IPFamilyPolicyIPv4},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				g := NewGomegaWithT(t)
+				vars := newVars()
+				vars.DPFProvisioningController.DeploymentMode = tt.mode
+				vars.Networking.IPFamilyPolicy = tt.policy
+				vars.KubernetesAPIServerVIP = ptr.To("10.0.110.10")
+				generatedObjs, err := provCtrl.GenerateManifests(context.Background(), vars)
+				g.Expect(err).NotTo(HaveOccurred())
+
+				svc := &corev1.Service{}
+				g.Expect(runtime.DefaultUnstructuredConverter.FromUnstructured(
+					findByKindName(generatedObjs, string(ServiceKind), "bfb-registry").(*unstructured.Unstructured).UnstructuredContent(), svc)).To(Succeed())
+				g.Expect(svc.Spec.IPFamilyPolicy).To(BeNil())
+				g.Expect(svc.Spec.IPFamilies).To(BeEmpty())
+			})
+		}
+	})
+
 	t.Run("signs the server certificate with the legacy issuer while the CA migration holds the leaves", func(t *testing.T) {
 		g := NewGomegaWithT(t)
 		vars := newVars()

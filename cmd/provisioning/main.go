@@ -307,6 +307,12 @@ func resolveBFBRegistry(flags *cliFlags) (string, error) {
 		registryAddress = flags.bfbRegistryLoadBalancerAddress
 	} else if flags.dpuInstallInterface == string(provisioningv1.InstallViaRedFish) {
 		vip := strings.ToLower(bfbregistry.APIServerVIPFromDMSPodEnvs(flags.dmsPodEnvs))
+		if vip == "" {
+			// IPv6 and DualStack may have no IPv4 VIP. The IPv4 clients then get no registry
+			// address, and their installs stop with NoRegistryAddressForFamily.
+			setupLog.Info("no bfb-registry address for IPv4 clients: neither the load balancer address nor KubernetesAPIServerVIP is set")
+			return "", nil
+		}
 		if net.ParseIP(vip) == nil && len(validation.IsDNS1123Subdomain(vip)) != 0 {
 			return "", fmt.Errorf("KubernetesAPIServerVIP %q must be an IP or a DNS name", vip)
 		}
@@ -532,6 +538,7 @@ func setupWebhooks(mgr ctrl.Manager, deploymentMode string) {
 	}
 	if err := (&provisioningwebhooks.DPUDevice{
 		Client: mgr.GetClient(),
+		Reader: mgr.GetAPIReader(),
 	}).SetupWebhookWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create webhook", "webhook", "DPUDevice")
 		os.Exit(1)
@@ -542,7 +549,9 @@ func setupWebhooks(mgr ctrl.Manager, deploymentMode string) {
 		setupLog.Error(err, "unable to create webhook", "webhook", "DPUNode")
 		os.Exit(1)
 	}
-	if err := (&provisioningwebhooks.DPUDiscoveryValidator{}).SetupWebhookWithManager(mgr); err != nil {
+	if err := (&provisioningwebhooks.DPUDiscoveryValidator{
+		Reader: mgr.GetAPIReader(),
+	}).SetupWebhookWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create webhook", "webhook", "DPUDiscovery")
 		os.Exit(1)
 	}

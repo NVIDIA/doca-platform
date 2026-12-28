@@ -116,6 +116,8 @@ data:
 
         server {
             listen       ${NGINX_HTTPS_PORT} ssl;
+            # The registry Pods of an IPv6 or DualStack DPF write the IPv6 listen line here.
+            include      /nginx/listen-ipv6*.conf;
             server_name  _;
 
             ssl_certificate     /etc/bfb-registry/tls/tls.crt;
@@ -193,6 +195,8 @@ data:
 
     server {
         listen       ${NGINX_UPLOAD_PORT} ssl;
+        # The provisioning controller reaches each node-local replica by its Pod IP.
+        include      /nginx/listen-upload-ipv6*.conf;
         server_name  _;
 
         ssl_certificate     /etc/bfb-registry/tls/tls.crt;

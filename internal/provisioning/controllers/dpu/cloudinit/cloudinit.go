@@ -21,7 +21,6 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
-	"os"
 	"strings"
 	"text/template"
 
@@ -211,7 +210,7 @@ func ResolveParams(ctx context.Context, controllerCtx *util.ControllerContext, d
 		if dpu.Status.IPFamilyPolicy.UsesIPv6() {
 			params.IPFamilyPolicy = string(dpu.Status.IPFamilyPolicy)
 		}
-		if err := resolveRedfishRepoURLs(ctx, controllerCtx, &params); err != nil {
+		if err := resolveRedfishRepoURLs(ctx, controllerCtx, dpu, &params); err != nil {
 			return Params{}, operatorv1.DPFOperatorConfig{}, err
 		}
 	} else {
@@ -235,19 +234,34 @@ func ResolveParams(ctx context.Context, controllerCtx *util.ControllerContext, d
 // zero-trusted (Redfish) install mode. bfb-registry is HTTPS-only; the DPU OS trusts the DPF CA
 // (delivered via cloud-init), so the dpu-agent apt repo (dpf.list) and the NIC firmware base both
 // resolve to https here. The host-trusted tmfifo repo (non-Redfish) stays HTTP (out of scope).
-func resolveRedfishRepoURLs(ctx context.Context, controllerCtx *util.ControllerContext, params *Params) error {
-	bfbRegistryAddr := controllerCtx.Options.BFBRegistryLoadBalancer
-	if bfbRegistryAddr == "" {
-		addr, err := cutil.GetBFBRegistryAddressWithPort(ctx, controllerCtx.Client, os.Getenv("POD_NAMESPACE"), controllerCtx.Options.BFBRegistry)
-		if err != nil {
-			return fmt.Errorf("bfb-registry address with port: %w", err)
-		}
-		bfbRegistryAddr = addr
+// The DPU OS reaches the registry in the DPU's IP family.
+func resolveRedfishRepoURLs(ctx context.Context, controllerCtx *util.ControllerContext, dpu *provisioningv1.DPU, params *Params) error {
+	family, err := dpuIPFamily(ctx, controllerCtx, dpu)
+	if err != nil {
+		return err
+	}
+	bfbRegistryAddr, err := controllerCtx.BFBRegistryURL(ctx, family)
+	if err != nil {
+		return fmt.Errorf("bfb-registry address: %w", err)
 	}
 	base := httputils.EnsureHTTPSScheme(strings.TrimRight(bfbRegistryAddr, "/"))
 	params.DPUAgentRepoURL = base + "/deb"
 	params.BFBRegistryURL = base
 	return nil
+}
+
+// dpuIPFamily returns the IP family of a DPU: the first family of its DPU cluster. A cluster that
+// doesn't report its families yet is IPv4, as every DPU cluster was before.
+func dpuIPFamily(ctx context.Context, controllerCtx *util.ControllerContext, dpu *provisioningv1.DPU) (corev1.IPFamily, error) {
+	cluster := &provisioningv1.DPUCluster{}
+	key := types.NamespacedName{Namespace: dpu.Spec.Cluster.Namespace, Name: dpu.Spec.Cluster.Name}
+	if err := controllerCtx.Get(ctx, key, cluster); err != nil {
+		return "", fmt.Errorf("get DPUCluster %s for the DPU's IP family: %w", key, err)
+	}
+	if len(cluster.Status.IPFamilies) == 0 {
+		return corev1.IPv4Protocol, nil
+	}
+	return cluster.Status.IPFamilies[0], nil
 }
 
 // resolveCATrustBundle reads the public DPF CA trust bundle the Operator maintains so it can be

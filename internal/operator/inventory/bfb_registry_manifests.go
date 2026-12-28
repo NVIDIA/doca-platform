@@ -27,6 +27,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -91,12 +92,25 @@ func bfbRegistryObjectEmitted(obj *unstructured.Unstructured, vars Variables) bo
 	}
 }
 
-// bfbRegistryServiceEdit carries the NodePort of a previous release over to the Service. A Service
-// created by an earlier release is owned by the provisioning controller Pod that was leader, so it
-// is garbage collected when that Pod goes away, and the Operator creates it again. The port it had
-// is written into the cloud-init of every DPU provisioned meanwhile and has to stay.
+// bfbRegistryServiceEdit sets the IP families of the Service (see bfbRegistryServiceFamilies), and
+// carries the NodePort of a previous release over to it. A Service created by an earlier release
+// is owned by the provisioning controller Pod that was leader, so it is garbage collected when that
+// Pod goes away, and the Operator creates it again. The port it had is written into the cloud-init
+// of every DPU provisioned meanwhile and has to stay.
 func bfbRegistryServiceEdit(vars Variables) UnstructuredEdit {
 	return func(obj *unstructured.Unstructured) error {
+		if policy, families, ok := bfbRegistryServiceFamilies(vars); ok {
+			names := make([]string, 0, len(families))
+			for _, family := range families {
+				names = append(names, string(family))
+			}
+			if err := unstructured.SetNestedField(obj.Object, string(policy), "spec", "ipFamilyPolicy"); err != nil {
+				return fmt.Errorf("set ipFamilyPolicy of Service %s: %w", obj.GetName(), err)
+			}
+			if err := unstructured.SetNestedStringSlice(obj.Object, names, "spec", "ipFamilies"); err != nil {
+				return fmt.Errorf("set ipFamilies of Service %s: %w", obj.GetName(), err)
+			}
+		}
 		nodePort := vars.DPFProvisioningController.BFBRegistryNodePort
 		if nodePort == 0 {
 			return nil
@@ -126,15 +140,13 @@ func bfbRegistryCertificateEdit(vars Variables) UnstructuredEdit {
 		if obj.GetName() != bfbregistry.ServerCertSecretName {
 			return nil
 		}
-		vip := ""
-		if vars.KubernetesAPIServerVIP != nil {
-			vip = *vars.KubernetesAPIServerVIP
+		// The IPv4 values first, so that a deployment without IPv6 keeps its SANs.
+		vips := []string{ptr.Deref(vars.KubernetesAPIServerVIP, ""), ptr.Deref(vars.KubernetesAPIServerVIPv6, "")}
+		var loadBalancers []string
+		if registry := vars.DPFProvisioningController.Registry; registry != nil {
+			loadBalancers = []string{ptr.Deref(registry.LoadBalancerAddress, ""), ptr.Deref(registry.LoadBalancerAddressv6, "")}
 		}
-		lb := ""
-		if vars.DPFProvisioningController.Registry != nil && vars.DPFProvisioningController.Registry.LoadBalancerAddress != nil {
-			lb = *vars.DPFProvisioningController.Registry.LoadBalancerAddress
-		}
-		dnsNames, ipAddresses := bfbregistry.ServerCertSANs(vars.Namespace, vip, lb)
+		dnsNames, ipAddresses := bfbregistry.ServerCertSANs(vars.Namespace, vips, loadBalancers)
 		if err := unstructured.SetNestedStringSlice(obj.Object, dnsNames, "spec", "dnsNames"); err != nil {
 			return fmt.Errorf("set dnsNames of Certificate %s: %w", obj.GetName(), err)
 		}
@@ -149,7 +161,7 @@ func bfbRegistryCertificateEdit(vars Variables) UnstructuredEdit {
 	}
 }
 
-// bfbRegistryDaemonSetEdit sets the images on the registry DaemonSet. The manifest is the
+// bfbRegistryDaemonSetEdit sets the images and listeners on the registry DaemonSet. The manifest is the
 // node-local layout, which also gets the name of the CA trust bundle ConfigMap. The shared-volume
 // layout only mounts the BFB PVC read-only, without the registry-agent, the upload server and the
 // identity they need.
@@ -168,7 +180,21 @@ func bfbRegistryDaemonSetEdit(vars Variables) StructuredEdit {
 			podSpec.InitContainers[i].Image = image
 		}
 		for i := range podSpec.Containers {
-			podSpec.Containers[i].Image = image
+			c := &podSpec.Containers[i]
+			c.Image = image
+			if c.Name != bfbregistry.PodName || !bfbRegistryListensOnIPv6(vars) {
+				continue
+			}
+			// Keep the manifest's startup script unchanged for IPv4. For IPv6, write
+			// separate listen directives so uploads stay on the mTLS-only server.
+			if len(c.Command) != 3 || c.Command[0] != "/bin/sh" || c.Command[1] != "-c" {
+				return fmt.Errorf("expected a shell command for the %s container", c.Name)
+			}
+			listeners := `echo "listen [::]:${NGINX_HTTPS_PORT} ssl ipv6only=on;" > /nginx/listen-ipv6.conf && `
+			if BFBRegistryNodeLocal(vars) {
+				listeners += `echo "listen [::]:${NGINX_UPLOAD_PORT} ssl ipv6only=on;" > /nginx/listen-upload-ipv6.conf && `
+			}
+			c.Command[2] = listeners + c.Command[2]
 		}
 
 		if vars.DPFProvisioningController.BFBRegistryLayout != BFBRegistryLayoutSharedVolume {
@@ -223,4 +249,47 @@ func bfbRegistryDaemonSetEdit(vars Variables) StructuredEdit {
 		}
 		return nil
 	}
+}
+
+// bfbRegistryServiceFamilies returns the IP family policy and the IP families of the bfb-registry
+// Service, preferred first, and whether the Operator sets them. In Zero Trust the Service serves
+// the DPUs in their family and the BMCs:
+//   - IPv6: [IPv6], or [IPv6, IPv4] when kubernetesAPIServerVIP or registry.loadBalancerAddress is
+//     set, because the BMCs reached over IPv4 then download through it;
+//   - DualStack: [IPv6, IPv4].
+//
+// IPv4 and Host-Trusted leave the families to the cluster, as before. The policy can't change
+// after DPFOperatorConfig is created, and deleting DPFOperatorConfig deletes the Service, so a
+// Service never has to move to other families.
+func bfbRegistryServiceFamilies(vars Variables) (corev1.IPFamilyPolicy, []corev1.IPFamily, bool) {
+	if vars.DPFProvisioningController.DeploymentMode != operatorv1.DeploymentModeZeroTrust {
+		return "", nil, false
+	}
+	v4, v6 := corev1.IPv4Protocol, corev1.IPv6Protocol
+	switch vars.Networking.IPFamilyPolicy {
+	case operatorv1.IPFamilyPolicyIPv6:
+		if ptr.Deref(vars.KubernetesAPIServerVIP, "") != "" || ptr.Deref(registryLoadBalancerAddress(vars), "") != "" {
+			return corev1.IPFamilyPolicyRequireDualStack, []corev1.IPFamily{v6, v4}, true
+		}
+		return corev1.IPFamilyPolicySingleStack, []corev1.IPFamily{v6}, true
+	case operatorv1.IPFamilyPolicyDualStack:
+		return corev1.IPFamilyPolicyRequireDualStack, []corev1.IPFamily{v6, v4}, true
+	}
+	return "", nil, false
+}
+
+// registryLoadBalancerAddress returns registry.loadBalancerAddress, the registry address of the IPv4
+// clients behind a load balancer, or nil when it isn't set.
+func registryLoadBalancerAddress(vars Variables) *string {
+	if vars.DPFProvisioningController.Registry == nil {
+		return nil
+	}
+	return vars.DPFProvisioningController.Registry.LoadBalancerAddress
+}
+
+// bfbRegistryListensOnIPv6 tells whether the registry Pods listen on IPv6 as well: whenever their
+// Service has IPv6, that is with ipFamilyPolicy IPv6 and DualStack in Zero Trust.
+func bfbRegistryListensOnIPv6(vars Variables) bool {
+	_, families, ok := bfbRegistryServiceFamilies(vars)
+	return ok && slices.Contains(families, corev1.IPv6Protocol)
 }

@@ -18,9 +18,7 @@ package discovery
 
 import (
 	"context"
-	"encoding/binary"
 	"fmt"
-	"net"
 	"time"
 
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
@@ -152,27 +150,22 @@ func discoverySpan(ctx context.Context, dpuDiscovery *provisioningv1.DPUDiscover
 	}
 }
 
-// scanWorkers resolves how many workers a scan runs with: the value from the spec when set, and
-// otherwise one worker per 255 addresses of the range.
+// scanWorkers requires a positive worker count when set and otherwise defaults to one per 255 addresses.
 func scanWorkers(spec provisioningv1.DPUDiscoverySpec) (int, error) {
 	if spec.Workers != nil {
+		if *spec.Workers <= 0 {
+			return 0, fmt.Errorf("workers must be positive, got %d", *spec.Workers)
+		}
 		return *spec.Workers, nil
 	}
 
-	startIP := net.ParseIP(spec.IPRangeSpec.IPRange.StartIP)
-	endIP := net.ParseIP(spec.IPRangeSpec.IPRange.EndIP)
-	if startIP == nil || endIP == nil || startIP.To4() == nil || endIP.To4() == nil {
-		return 0, fmt.Errorf("only IPv4 addresses are supported")
-	}
-
-	start := binary.BigEndian.Uint32(startIP.To4())
-	end := binary.BigEndian.Uint32(endIP.To4())
-	if start > end {
-		return 0, fmt.Errorf("startIP must not be greater than endIP")
+	_, _, size, err := scanRange(spec.IPRangeSpec.IPRange)
+	if err != nil {
+		return 0, err
 	}
 
 	const ipPerWorker = 255
-	return int((end-start)/uint32(ipPerWorker)) + 1, nil
+	return int((size-1)/ipPerWorker) + 1, nil
 }
 
 // SetupWithManager sets up the controller with the Manager.

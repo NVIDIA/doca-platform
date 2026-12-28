@@ -1485,3 +1485,35 @@ func (w recordingStatusWriter) Patch(ctx context.Context, obj client.Object, pat
 	*w.writes = append(*w.writes, *stored.Status.DeepCopy())
 	return nil
 }
+
+var _ = Describe("setBFBRegistryAddressFailure", func() {
+	It("sets OSInstalled=False/NoRegistryAddressForFamily on BF3 and BF4 when the BMC's family has no address", func() {
+		_, err := (&dutil.ControllerContext{}).BFBRegistryURL(context.Background(), corev1.IPv4Protocol)
+		err = fmt.Errorf("failed to get bfb-registry address: %w", err)
+		// BF3 records registry failures on BFBTransferred, BF4 on OSInstalled.
+		for _, condType := range []provisioningv1.DPUConditionType{provisioningv1.DPUCondBFBTransferred, provisioningv1.DPUCondOSInstalled} {
+			state := &provisioningv1.DPUStatus{}
+			setBFBRegistryAddressFailure(state, condType, err)
+			_, osInstalled := cutil.GetDPUCondition(state, provisioningv1.DPUCondOSInstalled.String())
+			Expect(osInstalled).NotTo(BeNil())
+			Expect(osInstalled.Status).To(Equal(metav1.ConditionFalse))
+			Expect(osInstalled.Reason).To(Equal("NoRegistryAddressForFamily"))
+			Expect(osInstalled.Message).To(Equal("failed to get bfb-registry address: no BFB registry address for IPv4 clients: " +
+				"set registry.loadBalancerAddress or overrides.kubernetesAPIServerVIP in DPFOperatorConfig"))
+			_, transferred := cutil.GetDPUCondition(state, provisioningv1.DPUCondBFBTransferred.String())
+			Expect(transferred).To(BeNil())
+		}
+	})
+
+	It("keeps the step's condition for any other failure", func() {
+		state := &provisioningv1.DPUStatus{}
+		err := errors.New("failed to get bfb-registry address: the bfb-registry Service has no NodePort allocated yet")
+		setBFBRegistryAddressFailure(state, provisioningv1.DPUCondBFBTransferred, err)
+		_, transferred := cutil.GetDPUCondition(state, provisioningv1.DPUCondBFBTransferred.String())
+		Expect(transferred).NotTo(BeNil())
+		Expect(transferred.Status).To(Equal(metav1.ConditionFalse))
+		Expect(transferred.Reason).To(Equal("FailToGetBFBRegistryAddress"))
+		_, osInstalled := cutil.GetDPUCondition(state, provisioningv1.DPUCondOSInstalled.String())
+		Expect(osInstalled).To(BeNil())
+	})
+})

@@ -19,9 +19,9 @@ package discovery
 import (
 	"context"
 	"fmt"
-	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -142,9 +142,9 @@ func TestWorkerReadsCMXRootService(t *testing.T) {
 			}).Build()
 			crawler := NewCrawlerService(c, "ns", 1, false, provisioningv1.BMCFactoryResetPolicyNever)
 
-			jobs := make(chan uint32, 1)
+			jobs := make(chan netip.Addr, 1)
 			results := make(chan CrawlResult, 1)
-			jobs <- ipToUint32(net.ParseIP("127.0.0.1"))
+			jobs <- netip.MustParseAddr("127.0.0.1")
 			close(jobs)
 			var wg sync.WaitGroup
 			wg.Add(1)

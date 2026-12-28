@@ -420,12 +420,26 @@ type RegistryConfiguration struct {
 	// check the bfb-registry nodeport service and make your load balancer
 	// controller to distribute the requests to the bfb-registry nodeport.
 	// An IPv6 address is written in brackets, as in any URL, for example
-	// https://[fd00:10:110::20]:30443.
+	// https://[fd00:10:110::20]:30443. The IPv6 clients of an IPv6 or DualStack
+	// deployment use loadBalancerAddressv6.
 	// +kubebuilder:validation:Pattern="^https?://"
 	// +kubebuilder:validation:MaxLength=2048
 	// +kubebuilder:validation:XValidation:rule="!self.matches('^https?://([^/?#@]*@)?[^/?#@[]*:[^/?#@]*:')",message="write an IPv6 address in brackets, for example https://[fd00:10:110::20]:30443"
 	// +optional
 	LoadBalancerAddress *string `json:"loadBalancerAddress,omitempty"`
+
+	// LoadBalancerAddressv6 is the address of the load balancer for the BFB
+	// Registry for the IPv6 clients: the DPUs of an IPv6 or DualStack DPU
+	// cluster, and the BMCs reached over IPv6. Its host is an IPv6 address in
+	// brackets, as in any URL, for example https://[fd00:10:110::20]:30443,
+	// or a DNS name. It is only allowed with ipFamilyPolicy IPv6 and
+	// DualStack.
+	// +kubebuilder:validation:Pattern="^https?://"
+	// +kubebuilder:validation:MaxLength=2048
+	// +kubebuilder:validation:XValidation:rule="!self.matches('^https?://([^/?#@]*@)?[^/?#@[]*:[^/?#@]*:')",message="write an IPv6 address in brackets, for example https://[fd00:10:110::20]:30443"
+	// +kubebuilder:validation:XValidation:rule="!self.matches('^https?://([^/?#@]*@)?[0-9.]+([:/?#]|$)')",message="loadBalancerAddressv6 is for IPv6; put an IPv4 address in loadBalancerAddress"
+	// +optional
+	LoadBalancerAddressv6 *string `json:"loadBalancerAddressv6,omitempty"`
 }
 
 // SPIFFETrustBundleFormat is a SPIRE Agent initial trust bundle format.

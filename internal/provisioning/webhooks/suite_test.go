@@ -118,13 +118,17 @@ var _ = BeforeSuite(func() {
 	err = (&DPUFlavor{}).SetupWebhookWithManager(mgr)
 	Expect(err).NotTo(HaveOccurred())
 
-	err = (&DPUDevice{Client: k8sClient}).SetupWebhookWithManager(mgr)
+	// The DPUDevice and DPUDiscovery webhooks read the policy for BMC addresses from a fake, because
+	// this envtest has no DPFOperatorConfig CRD.
+	bmcPolicyConfigs = newBMCPolicyConfigs()
+
+	err = (&DPUDevice{Client: k8sClient, Reader: bmcPolicyConfigs}).SetupWebhookWithManager(mgr)
 	Expect(err).NotTo(HaveOccurred())
 
 	err = (&DPUNode{Client: k8sClient}).SetupWebhookWithManager(mgr)
 	Expect(err).NotTo(HaveOccurred())
 
-	err = (&DPUDiscoveryValidator{}).SetupWebhookWithManager(mgr)
+	err = (&DPUDiscoveryValidator{Reader: bmcPolicyConfigs}).SetupWebhookWithManager(mgr)
 	Expect(err).NotTo(HaveOccurred())
 
 	configScheme := runtime.NewScheme()

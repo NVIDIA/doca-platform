@@ -39,8 +39,9 @@ const ipFamilyCleanupLabel = "ip-family-validation"
 // The IPv6 and DualStack cases come with the change that lets ipFamilyPolicy accept them.
 var _ = Describe("DPFOperatorConfig IP family validation with IPv4", func() {
 	const (
-		vipMessage          = "kubernetesAPIServerVIP must be a canonical global or private IPv4 address, or a DNS name"
-		loadBalancerMessage = "write an IPv6 address in brackets, for example https://[fd00:10:110::20]:30443"
+		vipMessage            = "kubernetesAPIServerVIP must be a canonical global or private IPv4 address, or a DNS name"
+		loadBalancerMessage   = "write an IPv6 address in brackets, for example https://[fd00:10:110::20]:30443"
+		loadBalancerv6Message = "loadBalancerAddressv6 is only allowed for IPv6 and DualStack"
 	)
 
 	var testNs *corev1.Namespace
@@ -147,6 +148,7 @@ var _ = Describe("DPFOperatorConfig IP family validation with IPv4", func() {
 			createConfig(config, errorMessage)
 		},
 		Entry("accepts an IPv4 address with a port", "https://10.0.110.20:30443", ""),
+		Entry("accepts an IPv4 address after user info", "https://user@10.0.110.20:30443", ""),
 		Entry("accepts a DNS name", "https://lb.example.com", ""),
 		Entry("accepts an IPv6 address in brackets", "https://[fd00:10:110::20]", ""),
 		Entry("accepts an IPv6 address in brackets with a port", "https://[fd00:10:110::20]:30443", ""),
@@ -154,6 +156,27 @@ var _ = Describe("DPFOperatorConfig IP family validation with IPv4", func() {
 		Entry("rejects an IPv6 address and a port without brackets", "https://fd00:10:110::20:30443", loadBalancerMessage),
 		Entry("accepts an address of 2048 characters", "https://"+strings.Repeat("a", 2040), ""),
 		Entry("rejects an address longer than 2048 characters", "https://"+strings.Repeat("a", 2041), "Too long"),
+	)
+
+	// With IPv4, every loadBalancerAddressv6 is rejected. A value that also has the wrong form gets
+	// the message of its form.
+	DescribeTable("rejects registry.loadBalancerAddressv6 with IPv4, and checks its form",
+		func(address string, errorMessage string) {
+			config := getMinimalDPFOperatorConfig(testNs.Name)
+			config.Spec.ProvisioningController.Registry = &operatorv1.RegistryConfiguration{LoadBalancerAddressv6: ptr.To(address)}
+			createConfig(config, errorMessage)
+		},
+		Entry("an IPv6 address in brackets with a port", "https://[fd00:10:110::20]:30443", loadBalancerv6Message),
+		Entry("an IPv6 address in brackets", "https://[fd00:10:110::20]", loadBalancerv6Message),
+		Entry("a DNS name", "https://lb.example.com", loadBalancerv6Message),
+		Entry("an IPv6 address without brackets", "https://fd00:10:110::20:30443",
+			"write an IPv6 address in brackets, for example https://[fd00:10:110::20]:30443"),
+		Entry("an IPv4 address with a port", "https://10.0.110.20:30443",
+			"loadBalancerAddressv6 is for IPv6; put an IPv4 address in loadBalancerAddress"),
+		Entry("an IPv4 address", "https://10.0.110.20",
+			"loadBalancerAddressv6 is for IPv6; put an IPv4 address in loadBalancerAddress"),
+		Entry("an address without a scheme", "[fd00:10:110::20]:30443", "should match '^https?://'"),
+		Entry("an address longer than 2048 characters", "https://"+strings.Repeat("a", 2041), "Too long"),
 	)
 
 	It("accepts host-trusted mode with IPv4", func() {

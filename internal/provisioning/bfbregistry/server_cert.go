@@ -20,19 +20,22 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"slices"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 // ServerCertSANs returns the DNS names and IP addresses the bfb-registry server certificate
-// covers: the Service DNS names, the Kubernetes API server VIP (an IP or a hostname) and the host of
-// registry.loadBalancerAddress. Those are the addresses the clients connect to: the Redfish BFB
-// download uses the VIP, the host agent the load balancer address or the Service name.
+// covers: the Service DNS names, the Kubernetes API server VIPs (each an IP or a hostname) and the
+// hosts of the registry load balancer addresses. Those are the addresses the clients connect to:
+// the Redfish BFB download and the DPU OS use the VIP or the load balancer address of their IP
+// family, the host agent the load balancer address or the Service name. The callers pass the IPv4
+// value first, so that a deployment without IPv6 keeps its SANs.
 //
 // No node IP is included. The registry Pod is not tied to one node, and no client connects to a
 // node address.
-func ServerCertSANs(namespace, apiServerVIP, loadBalancerAddress string) (dnsNames, ipAddresses []string) {
+func ServerCertSANs(namespace string, apiServerVIPs, loadBalancerAddresses []string) (dnsNames, ipAddresses []string) {
 	dnsNames = []string{
 		PodName,
 		fmt.Sprintf("%s.%s", PodName, namespace),
@@ -40,12 +43,21 @@ func ServerCertSANs(namespace, apiServerVIP, loadBalancerAddress string) (dnsNam
 		fmt.Sprintf("%s.%s.svc.cluster.local", PodName, namespace),
 	}
 	// The VIP and the load balancer host may be hostnames (e.g. the OpenShift API or route
-	// hostname), which go into the DNS SANs. Duplicates and empty/invalid values are skipped.
+	// hostname), which go into the DNS SANs in lowercase: host names and the TLS host name check
+	// ignore case, and the DNS-1123 check below accepts only lowercase. Duplicates and
+	// empty/invalid values are skipped.
 	seen := map[string]struct{}{}
 	for _, name := range dnsNames {
 		seen[name] = struct{}{}
 	}
-	for _, addr := range []string{apiServerVIP, loadBalancerSANHost(loadBalancerAddress)} {
+	addresses := slices.Clone(apiServerVIPs)
+	for _, loadBalancerAddress := range loadBalancerAddresses {
+		addresses = append(addresses, loadBalancerSANHost(loadBalancerAddress))
+	}
+	for _, addr := range addresses {
+		if net.ParseIP(addr) == nil {
+			addr = strings.ToLower(addr)
+		}
 		if _, ok := seen[addr]; ok {
 			continue
 		}

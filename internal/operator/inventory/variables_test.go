@@ -379,3 +379,42 @@ func Test_imageEditsForComponent_WithoutTag(t *testing.T) {
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(edits).To(HaveLen(2))
 }
+
+func TestVariablesFromDPFOperatorConfig_KubernetesAPIServerVIPv6(t *testing.T) {
+	g := NewWithT(t)
+	defaults := &release.Defaults{}
+	g.Expect(defaults.Parse()).To(Succeed())
+
+	vars := VariablesFromDPFOperatorConfig(defaults, &operatorv1.DPFOperatorConfig{Spec: operatorv1.DPFOperatorConfigSpec{
+		ProvisioningController: &operatorv1.ProvisioningControllerConfiguration{},
+		Overrides:              &operatorv1.Overrides{KubernetesAPIServerVIPv6: ptr.To("fd00:10:110::10")},
+	}}, nil)
+	g.Expect(vars.KubernetesAPIServerVIPv6).To(HaveValue(Equal("fd00:10:110::10")))
+	g.Expect(vars.KubernetesAPIServerVIP).To(BeNil())
+}
+
+func TestVariablesFromDPFOperatorConfig_IPFamilyPolicy(t *testing.T) {
+	defaults := &release.Defaults{}
+	NewWithT(t).Expect(defaults.Parse()).To(Succeed())
+
+	tests := []struct {
+		name       string
+		networking *operatorv1.Networking
+		want       operatorv1.IPFamilyPolicy
+	}{
+		{name: "IPv4 without spec.networking", want: operatorv1.IPFamilyPolicyIPv4},
+		{name: "IPv4 when the policy is unset", networking: &operatorv1.Networking{HighSpeedMTU: ptr.To(9000)}, want: operatorv1.IPFamilyPolicyIPv4},
+		{name: "IPv6", networking: &operatorv1.Networking{IPFamilyPolicy: operatorv1.IPFamilyPolicyIPv6}, want: operatorv1.IPFamilyPolicyIPv6},
+		{name: "DualStack", networking: &operatorv1.Networking{IPFamilyPolicy: operatorv1.IPFamilyPolicyDualStack}, want: operatorv1.IPFamilyPolicyDualStack},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			vars := VariablesFromDPFOperatorConfig(defaults, &operatorv1.DPFOperatorConfig{Spec: operatorv1.DPFOperatorConfigSpec{
+				ProvisioningController: &operatorv1.ProvisioningControllerConfiguration{},
+				Networking:             tt.networking,
+			}}, nil)
+			g.Expect(vars.Networking.IPFamilyPolicy).To(Equal(tt.want))
+		})
+	}
+}

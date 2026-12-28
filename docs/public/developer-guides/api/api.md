@@ -1383,7 +1383,8 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `address` _string_ | Address is the address used to access the BFB Registry. The address must<br />start with "http://" or "https://". By default, the BFB Registry can be<br />accessed via its Service. For non-kubernetes environments, this must be<br />set due to the lack of kubelet on worker nodes. For zero-trust<br />environments, this must be set so that the BFB Registry can be accessed<br />from DPU BMC.<br />Deprecated: Address is deprecated and will be removed in a future<br />release. |  | Pattern: `^https?://` <br />Optional: \{\} <br /> |
 | `port` _integer_ | Port is the port on which the registry instances will listen<br />Deprecated: Port is deprecated and will be removed in a future release. |  | Maximum: 65535 <br />Minimum: 1 <br />Optional: \{\} <br /> |
-| `loadBalancerAddress` _string_ | LoadBalancerAddress is the address of the load balancer for the BFB<br />Registry which the hostagent/redfish use to fetch the BFB and generated<br />bf.cfg. To enable the load balancer, you need to deploy your own load<br />balancer controller and configure the LoadBalancerAddress field. Then<br />check the bfb-registry nodeport service and make your load balancer<br />controller to distribute the requests to the bfb-registry nodeport.<br />An IPv6 address is written in brackets, as in any URL, for example<br />https://[fd00:10:110::20]:30443. |  | MaxLength: 2048 <br />Pattern: `^https?://` <br />Optional: \{\} <br /> |
+| `loadBalancerAddress` _string_ | LoadBalancerAddress is the address of the load balancer for the BFB<br />Registry which the hostagent/redfish use to fetch the BFB and generated<br />bf.cfg. To enable the load balancer, you need to deploy your own load<br />balancer controller and configure the LoadBalancerAddress field. Then<br />check the bfb-registry nodeport service and make your load balancer<br />controller to distribute the requests to the bfb-registry nodeport.<br />An IPv6 address is written in brackets, as in any URL, for example<br />https://[fd00:10:110::20]:30443. The IPv6 clients of an IPv6 or DualStack<br />deployment use loadBalancerAddressv6. |  | MaxLength: 2048 <br />Pattern: `^https?://` <br />Optional: \{\} <br /> |
+| `loadBalancerAddressv6` _string_ | LoadBalancerAddressv6 is the address of the load balancer for the BFB<br />Registry for the IPv6 clients: the DPUs of an IPv6 or DualStack DPU<br />cluster, and the BMCs reached over IPv6. Its host is an IPv6 address in<br />brackets, as in any URL, for example https://[fd00:10:110::20]:30443,<br />or a DNS name. It is only allowed with ipFamilyPolicy IPv6 and<br />DualStack. |  | MaxLength: 2048 <br />Pattern: `^https?://` <br />Optional: \{\} <br /> |
 
 
 #### ResourceComponentConfig
@@ -2839,7 +2840,7 @@ _Appears in:_
 | `psid` _string_ | PSID is the Product Serial ID of the device.<br />It's used to track the device's lifecycle and for inventory management.<br />This value is immutable and should not be changed once set.<br />Example: "MT_0001234567", "MT25066004C7"<br />Deprecated: This field is deprecated and will be removed in a future<br />version. Use status.psid instead. |  | Optional: \{\} <br /> |
 | `serialNumber` _string_ | SerialNumber is the serial number of the device.<br />If not provided, the controller reads it from the BMC and records it in<br />status.serialNumber.<br />It cannot be changed or removed once set.<br />Example: "MT_0001234567", "MT25066004C7" |  | MinLength: 1 <br />Optional: \{\} <br /> |
 | `opn` _string_ | OPN is the Ordering Part Number of the device. It's used to track the<br />device's compatibility with different software versions. This value is<br />immutable and should not be changed once set.<br />Example: "900-9D3B4-00SV-EA0"<br />Deprecated: This field is deprecated and will be removed in a future<br />version. Use status.opn instead. |  | Optional: \{\} <br /> |
-| `bmcIp` _string_ | BMCIP is the IP address of the BMC (Base Management Controller) on the<br />device. This is used for remote management and monitoring of the device.<br />When this value changes, the controller re-establishes secure<br />communication with the BMC and re-issues the IP-bound BMC server<br />certificate without reprovisioning the DPU.<br />Example: "10.1.2.3" |  | Format: ipv4 <br />Optional: \{\} <br /> |
+| `bmcIp` _string_ | BMCIP is the IP address of the BMC (Base Management Controller) on the<br />device. This is used for remote management and monitoring of the device.<br />When this value changes, the controller re-establishes secure<br />communication with the BMC and re-issues the IP-bound BMC server<br />certificate without reprovisioning the DPU.<br />It is an IPv4 address, or a global or unique-local IPv6 address in<br />canonical form, which needs ipFamilyPolicy IPv6 or DualStack. DPF<br />reaches the BMC in this address's family, and a change keeps the family.<br />Example: "10.1.2.3" or "fd00:10:110::201" |  | Optional: \{\} <br /> |
 | `bmcPort` _integer_ | BMCPort is the port number of the BMC (Base Management Controller) on the<br />device. This is used for remote management and monitoring of the device.<br />This value is immutable and should not be changed once set.<br />Example: 443 | 443 | Minimum: 1 <br />Optional: \{\} <br /> |
 | `numberOfPFs` _integer_ | NumberOfPFs is the number of PFs on the device.<br />This value is immutable and should not be changed once set.<br />Example: 1 | 1 | Minimum: 1 <br />Optional: \{\} <br /> |
 | `nicDeviceCount` _integer_ | NICDeviceCount is the expected number of NIC devices used by dpu-agent<br />provisioning. Valid range is 1 to 8. When unspecified, it defaults to 8. |  | Maximum: 8 <br />Minimum: 1 <br />Optional: \{\} <br /> |
@@ -2866,7 +2867,7 @@ _Appears in:_
 | `psid` _string_ | PSID is the Product Serial ID of the device.<br />It's used to track the device's lifecycle and for inventory management.<br />This value is discovered and should not be changed once set.<br />Example: "MT_0001234567", "MT25066004C7" |  | Optional: \{\} <br /> |
 | `serialNumber` _string_ | SerialNumber is the serial number of the device.<br />It's used to track the device's lifecycle and for inventory management.<br />This value is discovered and should not be changed once set.<br />Example: "MT_0001234567", "MT25066004C7" |  | Optional: \{\} <br /> |
 | `opn` _string_ | OPN is the Ordering Part Number of the device. It's used to track the<br />device's compatibility with different software versions. This value is<br />discovered and should not be changed once set.<br />Example: "900-9D3B4-00SV-EA0" |  | Optional: \{\} <br /> |
-| `bmcIp` _string_ | BMCIP is the IP address of the BMC (Base Management Controller) on the<br />device. This is used for remote management and monitoring of the device.<br />The controller synchronizes this value from spec.bmcIp after reconciling<br />an address change.<br />Example: "10.1.2.3" |  | Format: ipv4 <br />Optional: \{\} <br /> |
+| `bmcIp` _string_ | BMCIP is the IP address of the BMC (Base Management Controller) on the<br />device. This is used for remote management and monitoring of the device.<br />The controller synchronizes this value from spec.bmcIp after reconciling<br />an address change.<br />Example: "10.1.2.3" or "fd00:10:110::201" |  | Optional: \{\} <br /> |
 | `bmcPort` _integer_ | BMCPort is the port number of the BMC (Base Management Controller) on the<br />device. This is used for remote management and monitoring of the device.<br />This value is immutable and should not be changed once set.<br />Example: 443 | 443 | Minimum: 1 <br />Optional: \{\} <br /> |
 | `pciAddress` _string_ | PCIAddress is the PCI address of the device in the host system.<br />Example: "0000-03-00", "03-00" |  | Optional: \{\} <br /> |
 | `pf0Name` _string_ | PF0Name is the name of the PF0 on the device.<br />Example: "eth0" |  | Optional: \{\} <br /> |
@@ -3967,7 +3968,10 @@ _Appears in:_
 
 
 
-IPRange represents a range of IP addresses to scan
+IPRange represents a range of IP addresses to scan. Both ends are in the
+same IP family, and DPF reaches the BMCs it finds in that family. An IPv6
+range needs ipFamilyPolicy IPv6 or DualStack and holds at most 65536
+addresses, for example a /112.
 
 
 
@@ -3976,8 +3980,8 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `startIP` _string_ |  |  | Pattern: `^((25[0-5]\|2[0-4][0-9]\|[01]?[0-9][0-9]?)\.)\{3\}(25[0-5]\|2[0-4][0-9]\|[01]?[0-9][0-9]?)$` <br />Required: \{\} <br /> |
-| `endIP` _string_ |  |  | Pattern: `^((25[0-5]\|2[0-4][0-9]\|[01]?[0-9][0-9]?)\.)\{3\}(25[0-5]\|2[0-4][0-9]\|[01]?[0-9][0-9]?)$` <br />Required: \{\} <br /> |
+| `startIP` _string_ |  |  | Pattern: `^(((25[0-5]\|2[0-4][0-9]\|[01]?[0-9][0-9]?)\.)\{3\}(25[0-5]\|2[0-4][0-9]\|[01]?[0-9][0-9]?)\|[0-9a-f:]+)$` <br />Required: \{\} <br /> |
+| `endIP` _string_ |  |  | Pattern: `^(((25[0-5]\|2[0-4][0-9]\|[01]?[0-9][0-9]?)\.)\{3\}(25[0-5]\|2[0-4][0-9]\|[01]?[0-9][0-9]?)\|[0-9a-f:]+)$` <br />Required: \{\} <br /> |
 | `port` _integer_ | Port defines the port to on which BMC is listening | 443 | Maximum: 65535 <br />Minimum: 1 <br />Optional: \{\} <br /> |
 
 

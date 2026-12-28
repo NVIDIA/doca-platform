@@ -21,7 +21,6 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -139,7 +138,7 @@ func installOs(ctx context.Context, dpu *provisioningv1.DPU, ctrlCtx *dutil.Cont
 	state := dpu.Status.DeepCopy()
 	logger.Info("installing OS for BlueField 4 CMX")
 
-	bfbRegistryAddr, err := getBFBRegistryAddress(ctx, ctrlCtx)
+	bfbRegistryAddr, err := getBFBRegistryAddress(ctx, ctrlCtx, dpuDevice)
 	if err != nil {
 		err = fmt.Errorf("failed to get bfb-registry address: %w", err)
 		cutil.SetDPUCondition(state, cutil.NewCondition(string(provisioningv1.DPUCondOSInstalled), err, "FailToGetBFBRegistryAddress", err.Error()))
@@ -307,12 +306,10 @@ func osInstallRetries(opts dutil.DPUOptions) int {
 	return int(dutil.DefaultOSInstallRetries)
 }
 
-// getBFBRegistryAddress returns the full bfb-registry address.
-func getBFBRegistryAddress(ctx context.Context, ctrlCtx *dutil.ControllerContext) (string, error) {
-	if ctrlCtx.Options.BFBRegistryLoadBalancer != "" {
-		return ctrlCtx.Options.BFBRegistryLoadBalancer, nil
-	}
-	return cutil.GetBFBRegistryAddressWithPort(ctx, ctrlCtx.Client, os.Getenv("POD_NAMESPACE"), ctrlCtx.Options.BFBRegistry)
+// getBFBRegistryAddress returns the full bfb-registry address the BMC downloads from, in the BMC's
+// IP family, as on BF3 and BF4: the IPv4 address for an IPv4 BMC, the IPv6 address for an IPv6 one.
+func getBFBRegistryAddress(ctx context.Context, ctrlCtx *dutil.ControllerContext, dpuDevice *provisioningv1.DPUDevice) (string, error) {
+	return ctrlCtx.BFBRegistryURL(ctx, dutil.BMCIPFamily(dpuDevice))
 }
 
 // lastReportedWaitMessage returns the OSInstalled message previously recorded while waiting, or ""

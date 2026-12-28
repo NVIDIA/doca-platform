@@ -28,6 +28,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
+	"net/netip"
 	"os"
 	"slices"
 	"strings"
@@ -513,7 +514,18 @@ func bmcServerCertNeedsInvalidation(dpuDevice *provisioningv1.DPUDevice) bool {
 	if dpuDevice.Status.BMCServerCertificate != nil && dpuDevice.Status.BMCServerCertificate.NotAfter != nil {
 		return true
 	}
-	return dpuDevice.Labels[cutil.DPUDeviceBMCIPLabel] != *dpuDevice.Status.BMCIP
+	return dpuDevice.Labels[cutil.DPUDeviceBMCIPLabel] != bmcIPLabelValue(*dpuDevice.Status.BMCIP)
+}
+
+// bmcIPLabelValue returns the value of the BMC IP label for a BMC address: an IPv4 address as is, and
+// an IPv6 address in the label form of provisioningv1.BMCIPLabelValue. Text that isn't an IP
+// address is written as is, as before.
+func bmcIPLabelValue(bmcIP string) string {
+	addr, err := netip.ParseAddr(bmcIP)
+	if err != nil {
+		return bmcIP
+	}
+	return provisioningv1.BMCIPLabelValue(addr)
 }
 
 // invalidateBMCAddress invalidates state tied to the previous BMC network identity. It deliberately
@@ -534,7 +546,7 @@ func (r *DPUDeviceReconciler) invalidateBMCAddress(ctx context.Context, dpuDevic
 	oldDevice.Status.BMCIP = &oldBMCIP
 	r.RedfishClients.RetireEndpoint(oldDevice.BMCAddress())
 
-	dpuDevice.Labels[cutil.DPUDeviceBMCIPLabel] = newBMCIP
+	dpuDevice.Labels[cutil.DPUDeviceBMCIPLabel] = bmcIPLabelValue(newBMCIP)
 	if dpuDevice.Status.BMCServerCertificate == nil {
 		dpuDevice.Status.BMCServerCertificate = &provisioningv1.CertificateStatus{}
 	}
@@ -810,7 +822,7 @@ func setDPUDeviceLabels(dpuDevice *provisioningv1.DPUDevice) {
 		dpuDevice.Labels[cutil.DPUDevicePF0NameLabel] = *dpuDevice.Spec.PF0Name //nolint:staticcheck
 	}
 	if dpuDevice.Spec.BMCIP != nil {
-		dpuDevice.Labels[cutil.DPUDeviceBMCIPLabel] = *dpuDevice.Spec.BMCIP
+		dpuDevice.Labels[cutil.DPUDeviceBMCIPLabel] = bmcIPLabelValue(*dpuDevice.Spec.BMCIP)
 	}
 }
 
@@ -1265,7 +1277,7 @@ func (r *DPUDeviceReconciler) discoverDPUDevice(ctx context.Context, dpuDevice *
 	if dpuDevice.Status.OPN != nil {
 		dpuDevice.Labels[cutil.DPUDeviceOPNLabel] = *dpuDevice.Status.OPN
 	}
-	dpuDevice.Labels[cutil.DPUDeviceBMCIPLabel] = *dpuDevice.Status.BMCIP
+	dpuDevice.Labels[cutil.DPUDeviceBMCIPLabel] = bmcIPLabelValue(*dpuDevice.Status.BMCIP)
 
 	// Labels and status will be updated by the deferred patch call in the reconcile function
 

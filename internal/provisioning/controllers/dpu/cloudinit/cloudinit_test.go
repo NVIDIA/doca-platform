@@ -23,6 +23,7 @@ import (
 
 	operatorv1 "github.com/nvidia/doca-platform/api/operator/v1alpha1"
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
+	"github.com/nvidia/doca-platform/internal/provisioning/bfbregistry"
 	"github.com/nvidia/doca-platform/internal/provisioning/constants"
 	"github.com/nvidia/doca-platform/internal/provisioning/controllers/dpu/util"
 
@@ -715,74 +716,89 @@ var _ = Describe("resolveCATrustBundle", func() {
 })
 
 var _ = Describe("ResolveParams registry scheme", func() {
-	It("resolves the dpu-agent repo and registry URLs to https in zero-trusted mode", func() {
+	const namespace = "dpf-operator-system"
+	v4, v6 := corev1.IPv4Protocol, corev1.IPv6Protocol
+
+	// redfishParams resolves the params of a Zero Trust DPU whose DPU cluster reports families,
+	// with the registry options and the DPFOperatorConfig spec given. The registry Service has
+	// NodePort 30443.
+	redfishParams := func(options util.DPUOptions, spec operatorv1.DPFOperatorConfigSpec, families ...corev1.IPFamily) (Params, error) {
 		scheme := runtime.NewScheme()
 		Expect(corev1.AddToScheme(scheme)).To(Succeed())
 		Expect(operatorv1.AddToScheme(scheme)).To(Succeed())
 		Expect(provisioningv1.AddToScheme(scheme)).To(Succeed())
 
+		spec.Networking = &operatorv1.Networking{ControlPlaneMTU: ptr.To(1500)}
 		operatorConfig := &operatorv1.DPFOperatorConfig{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "config",
-				Namespace: "dpf-operator-system",
-			},
-			Spec: operatorv1.DPFOperatorConfigSpec{
-				Networking: &operatorv1.Networking{ControlPlaneMTU: ptr.To(1500)},
+			ObjectMeta: metav1.ObjectMeta{Name: "config", Namespace: namespace},
+			Spec:       spec,
+		}
+		cluster := &provisioningv1.DPUCluster{
+			ObjectMeta: metav1.ObjectMeta{Name: "cluster-1", Namespace: "default"},
+			Status:     provisioningv1.DPUClusterStatus{IPFamilies: families},
+		}
+		registry := &corev1.Service{
+			ObjectMeta: metav1.ObjectMeta{Name: bfbregistry.PodName, Namespace: namespace},
+			Spec: corev1.ServiceSpec{
+				Type:  corev1.ServiceTypeNodePort,
+				Ports: []corev1.ServicePort{{Name: "https", Port: 8443, NodePort: 30443}},
 			},
 		}
-		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(operatorConfig).Build()
+		GinkgoT().Setenv("POD_NAMESPACE", namespace)
+		options.DPUInstallInterface = string(provisioningv1.InstallViaRedFish)
 		ctrlCtx := &util.ControllerContext{
-			Client: c,
-			Options: util.DPUOptions{
-				DPUInstallInterface: string(provisioningv1.InstallViaRedFish),
-				// A scheme-less load balancer address must be resolved to https.
-				BFBRegistryLoadBalancer: "bfb-registry.example.com",
+			Client:            fake.NewClientBuilder().WithScheme(scheme).WithObjects(operatorConfig, cluster, registry).Build(),
+			Options:           options,
+			DPFOperatorConfig: operatorConfig,
+		}
+		dpu := &provisioningv1.DPU{
+			ObjectMeta: metav1.ObjectMeta{Name: "dpu-1", Namespace: "default"},
+			Spec:       provisioningv1.DPUSpec{Cluster: provisioningv1.K8sCluster{Name: "cluster-1", Namespace: "default"}},
+		}
+		params, _, err := ResolveParams(context.Background(), ctrlCtx, dpu, &provisioningv1.DPUFlavor{})
+		return params, err
+	}
+	ipv6Registry := func(loadBalancer, vip *string) operatorv1.DPFOperatorConfigSpec {
+		return operatorv1.DPFOperatorConfigSpec{
+			Overrides: &operatorv1.Overrides{KubernetesAPIServerVIPv6: vip},
+			ProvisioningController: &operatorv1.ProvisioningControllerConfiguration{
+				Registry: &operatorv1.RegistryConfiguration{LoadBalancerAddressv6: loadBalancer},
 			},
 		}
-		dpu := &provisioningv1.DPU{ObjectMeta: metav1.ObjectMeta{Name: "dpu-1", Namespace: "default"}}
-		flavor := &provisioningv1.DPUFlavor{}
+	}
 
-		params, _, err := ResolveParams(context.Background(), ctrlCtx, dpu, flavor)
+	It("resolves the dpu-agent repo and registry URLs to https in zero-trusted mode", func() {
+		// A scheme-less load balancer address must be resolved to https.
+		params, err := redfishParams(util.DPUOptions{BFBRegistryLoadBalancer: "bfb-registry.example.com"},
+			operatorv1.DPFOperatorConfigSpec{}, v4)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(params.BFBRegistryURL).To(Equal("https://bfb-registry.example.com"))
 		Expect(params.DPUAgentRepoURL).To(Equal("https://bfb-registry.example.com/deb"))
 	})
 
-	It("keeps an IPv6 load balancer address in brackets", func() {
-		scheme := runtime.NewScheme()
-		Expect(corev1.AddToScheme(scheme)).To(Succeed())
-		Expect(operatorv1.AddToScheme(scheme)).To(Succeed())
-		Expect(provisioningv1.AddToScheme(scheme)).To(Succeed())
+	DescribeTable("uses the registry address of the DPU's family, the first of its DPU cluster",
+		func(spec operatorv1.DPFOperatorConfigSpec, families []corev1.IPFamily, want string) {
+			params, err := redfishParams(util.DPUOptions{BFBRegistry: "https://10.0.110.10"}, spec, families...)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(params.BFBRegistryURL).To(Equal(want))
+			Expect(params.DPUAgentRepoURL).To(Equal(want + "/deb"))
+		},
+		Entry("IPv4: the IPv4 VIP and the NodePort", ipv6Registry(nil, ptr.To("fd00:10:110::10")),
+			[]corev1.IPFamily{v4}, "https://10.0.110.10:30443"),
+		Entry("IPv4 for a cluster that doesn't report its families yet", ipv6Registry(nil, ptr.To("fd00:10:110::10")),
+			nil, "https://10.0.110.10:30443"),
+		Entry("IPv6: the IPv6 load balancer address, in brackets", ipv6Registry(ptr.To("https://[fd00:10:110::20]:30443"), ptr.To("fd00:10:110::10")),
+			[]corev1.IPFamily{v6}, "https://[fd00:10:110::20]:30443"),
+		Entry("IPv6: the IPv6 VIP and the NodePort", ipv6Registry(nil, ptr.To("fd00:10:110::10")),
+			[]corev1.IPFamily{v6}, "https://[fd00:10:110::10]:30443"),
+		Entry("DualStack: the IPv6 address", ipv6Registry(nil, ptr.To("fd00:10:110::10")),
+			[]corev1.IPFamily{v6, v4}, "https://[fd00:10:110::10]:30443"),
+	)
 
-		operatorConfig := &operatorv1.DPFOperatorConfig{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "config",
-				Namespace: "dpf-operator-system",
-			},
-			Spec: operatorv1.DPFOperatorConfigSpec{
-				Networking: &operatorv1.Networking{ControlPlaneMTU: ptr.To(1500)},
-			},
-		}
-		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(operatorConfig).Build()
-		ctrlCtx := &util.ControllerContext{
-			Client: c,
-			Options: util.DPUOptions{
-				DPUInstallInterface:     string(provisioningv1.InstallViaRedFish),
-				BFBRegistryLoadBalancer: "https://[fd00:10:110::20]:30443",
-			},
-		}
-		dpu := &provisioningv1.DPU{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "dpu-1",
-				Namespace: "default",
-			},
-		}
-		flavor := &provisioningv1.DPUFlavor{}
-
-		params, _, err := ResolveParams(context.Background(), ctrlCtx, dpu, flavor)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(params.BFBRegistryURL).To(Equal("https://[fd00:10:110::20]:30443"))
-		Expect(params.DPUAgentRepoURL).To(Equal("https://[fd00:10:110::20]:30443/deb"))
+	It("fails for an IPv6 DPU without an IPv6 registry address, even with an IPv4 one", func() {
+		_, err := redfishParams(util.DPUOptions{BFBRegistryLoadBalancer: "https://10.0.110.20:30443"},
+			ipv6Registry(nil, nil), v6)
+		Expect(err).To(MatchError(util.ErrNoRegistryAddressForFamily))
 	})
 
 	It("resolves the trust bundle name the agent keeps syncing from", func() {
@@ -882,17 +898,29 @@ var _ = Describe("ResolveParams IP family policy", func() {
 				ObjectMeta: metav1.ObjectMeta{Name: "config", Namespace: "dpf-operator-system"},
 				Spec: operatorv1.DPFOperatorConfigSpec{
 					Networking: &operatorv1.Networking{ControlPlaneMTU: ptr.To(1500)},
+					ProvisioningController: &operatorv1.ProvisioningControllerConfiguration{
+						Registry: &operatorv1.RegistryConfiguration{LoadBalancerAddressv6: ptr.To("https://[fd00:10:110::20]:30443")},
+					},
 				},
 			}
-			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(operatorConfig).Build()
+			// The DPU's cluster has the DPU's families, which the registry URLs follow.
+			cluster := &provisioningv1.DPUCluster{
+				ObjectMeta: metav1.ObjectMeta{Name: "cluster-1", Namespace: "default"},
+				Status:     provisioningv1.DPUClusterStatus{IPFamilies: policy.Families()},
+			}
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(operatorConfig, cluster).Build()
 			ctrlCtx := &util.ControllerContext{
 				Client: c,
 				Options: util.DPUOptions{
 					DPUInstallInterface:     string(installInterface),
 					BFBRegistryLoadBalancer: "bfb-registry.example.com",
 				},
+				DPFOperatorConfig: operatorConfig,
 			}
-			dpu := &provisioningv1.DPU{ObjectMeta: metav1.ObjectMeta{Name: "dpu-1", Namespace: "default"}}
+			dpu := &provisioningv1.DPU{
+				ObjectMeta: metav1.ObjectMeta{Name: "dpu-1", Namespace: "default"},
+				Spec:       provisioningv1.DPUSpec{Cluster: provisioningv1.K8sCluster{Name: "cluster-1", Namespace: "default"}},
+			}
 			dpu.Status.IPFamilyPolicy = policy
 
 			params, _, err := ResolveParams(context.Background(), ctrlCtx, dpu, &provisioningv1.DPUFlavor{})

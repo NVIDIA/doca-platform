@@ -17,8 +17,10 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"net/netip"
 	"net/url"
 	"strconv"
+	"strings"
 	"testing"
 
 	. "github.com/onsi/gomega"
@@ -101,5 +103,31 @@ func TestDPUTypeIsBF4Family(t *testing.T) {
 		if got := dpuType.IsBF4Family(); got != want {
 			t.Errorf("DPUType(%q).IsBF4Family() = %v, want %v", dpuType, got, want)
 		}
+	}
+}
+
+// TestBMCIPLabelValue checks the BMC IP label value: IPv4 unchanged, IPv6
+// in full with "-" for ":", and the address back when "-" is replaced by ":".
+func TestBMCIPLabelValue(t *testing.T) {
+	tests := []struct {
+		addr string
+		want string
+	}{
+		{addr: "10.1.2.3", want: "10.1.2.3"},
+		{addr: "fd00:10:110::201", want: "fd00-0010-0110-0000-0000-0000-0000-0201"},
+		{addr: "2001:db8:1:2:3:4::", want: "2001-0db8-0001-0002-0003-0004-0000-0000"},
+		{addr: "FD00:10:110::201", want: "fd00-0010-0110-0000-0000-0000-0000-0201"},
+		{addr: "::ffff:10.1.2.3", want: "10.1.2.3"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.addr, func(t *testing.T) {
+			g := NewWithT(t)
+			addr := netip.MustParseAddr(tt.addr)
+			got := BMCIPLabelValue(addr)
+			g.Expect(got).To(Equal(tt.want))
+			back, err := netip.ParseAddr(strings.ReplaceAll(got, "-", ":"))
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(back).To(Equal(addr.Unmap()))
+		})
 	}
 }

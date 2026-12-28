@@ -152,15 +152,25 @@ var _ = Describe("DefaultDPUArtifactGenerator", func() {
 					KubernetesAPIServerVIPv6: ptr.To("fd00:10:110::10"),
 					KubernetesAPIServerPort:  ptr.To(6443),
 				},
+				ProvisioningController: &operatorv1.ProvisioningControllerConfiguration{
+					Registry: &operatorv1.RegistryConfiguration{LoadBalancerAddressv6: ptr.To("https://[fd00:10:110::20]:30443")},
+				},
 			},
 		}
+		// The DPU's cluster has the DPU's families, which the registry URLs follow.
+		cluster := &provisioningv1.DPUCluster{
+			ObjectMeta: metav1.ObjectMeta{Name: "cluster-1", Namespace: "test-namespace"},
+			Status:     provisioningv1.DPUClusterStatus{IPFamilies: provisioningv1.IPFamilyPolicyIPv6.Families()},
+		}
 		req.ControllerContext = &dutil.ControllerContext{
-			Client: fake.NewClientBuilder().WithScheme(req.ControllerContext.Client.Scheme()).WithObjects(dpfConfig).Build(),
+			Client: fake.NewClientBuilder().WithScheme(req.ControllerContext.Client.Scheme()).WithObjects(dpfConfig, cluster).Build(),
 			Options: dutil.DPUOptions{
 				DPUInstallInterface:     string(provisioningv1.InstallViaRedFish),
 				BFBRegistryLoadBalancer: "bfb-registry.example.com",
 			},
+			DPFOperatorConfig: dpfConfig,
 		}
+		req.DPU.Spec.Cluster = provisioningv1.K8sCluster{Name: "cluster-1", Namespace: "test-namespace"}
 		req.DPU.Status.IPFamilyPolicy = provisioningv1.IPFamilyPolicyIPv6
 
 		artifact, err := generator.GenerateBF4(ctx, req)

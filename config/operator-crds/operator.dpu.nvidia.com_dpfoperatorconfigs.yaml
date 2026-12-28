@@ -2326,7 +2326,8 @@ spec:
                           check the bfb-registry nodeport service and make your load balancer
                           controller to distribute the requests to the bfb-registry nodeport.
                           An IPv6 address is written in brackets, as in any URL, for example
-                          https://[fd00:10:110::20]:30443.
+                          https://[fd00:10:110::20]:30443. The IPv6 clients of an IPv6 or DualStack
+                          deployment use loadBalancerAddressv6.
                         maxLength: 2048
                         pattern: ^https?://
                         type: string
@@ -2334,6 +2335,24 @@ spec:
                         - message: write an IPv6 address in brackets, for example
                             https://[fd00:10:110::20]:30443
                           rule: '!self.matches(''^https?://([^/?#@]*@)?[^/?#@[]*:[^/?#@]*:'')'
+                      loadBalancerAddressv6:
+                        description: |-
+                          LoadBalancerAddressv6 is the address of the load balancer for the BFB
+                          Registry for the IPv6 clients: the DPUs of an IPv6 or DualStack DPU
+                          cluster, and the BMCs reached over IPv6. Its host is an IPv6 address in
+                          brackets, as in any URL, for example https://[fd00:10:110::20]:30443,
+                          or a DNS name. It is only allowed with ipFamilyPolicy IPv6 and
+                          DualStack.
+                        maxLength: 2048
+                        pattern: ^https?://
+                        type: string
+                        x-kubernetes-validations:
+                        - message: write an IPv6 address in brackets, for example
+                            https://[fd00:10:110::20]:30443
+                          rule: '!self.matches(''^https?://([^/?#@]*@)?[^/?#@[]*:[^/?#@]*:'')'
+                        - message: loadBalancerAddressv6 is for IPv6; put an IPv4
+                            address in loadBalancerAddress
+                          rule: '!self.matches(''^https?://([^/?#@]*@)?[0-9.]+([:/?#]|$)'')'
                       port:
                         description: |-
                           Port is the port on which the registry instances will listen
@@ -3566,6 +3585,11 @@ spec:
                 && has(self.overrides.kubernetesAPIServerVIPv6))'
             - message: kubernetesAPIServerVIPv6 is only allowed for IPv6 and DualStack
               rule: '!has(self.overrides) || !has(self.overrides.kubernetesAPIServerVIPv6)
+                || (has(self.networking) && has(self.networking.ipFamilyPolicy) ?
+                self.networking.ipFamilyPolicy : ''IPv4'') != ''IPv4'''
+            - message: loadBalancerAddressv6 is only allowed for IPv6 and DualStack
+              rule: '!has(self.provisioningController) || !has(self.provisioningController.registry)
+                || !has(self.provisioningController.registry.loadBalancerAddressv6)
                 || (has(self.networking) && has(self.networking.ipFamilyPolicy) ?
                 self.networking.ipFamilyPolicy : ''IPv4'') != ''IPv4'''
             - message: an IPv6 spireServerAddress needs ipFamilyPolicy IPv6 or DualStack

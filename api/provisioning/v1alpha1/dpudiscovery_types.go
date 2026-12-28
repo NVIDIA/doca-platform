@@ -73,18 +73,32 @@ type DPUDiscoveryStatus struct {
 	FoundDPUs int `json:"foundDPUs,omitempty"`
 }
 
-// IPRange represents a range of IP addresses to scan
+// MaxIPv6DiscoveryRangeAddresses is the number of addresses an IPv6
+// DPUDiscovery range can hold at most, the size of a /112. A larger range,
+// such as a /64, can't be scanned in useful time.
+const MaxIPv6DiscoveryRangeAddresses = 65536
+
+// IPRange represents a range of IP addresses to scan. Both ends are in the
+// same IP family, and DPF reaches the BMCs it finds in that family. An IPv6
+// range needs ipFamilyPolicy IPv6 or DualStack and holds at most 65536
+// addresses, for example a /112.
 type IPRange struct {
-	// StartIP is the starting IP address of the range
-	// +kubebuilder:validation:Pattern=`^((25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$`
+	// StartIP is the starting IP address of the range: an IPv4 address, or
+	// a global or unique-local IPv6 address in canonical form, for example
+	// fd00:10:110::201.
+	// +kubebuilder:validation:Pattern=`^(((25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)|[0-9a-f:]+)$`
 	// +kubebuilder:validation:XValidation:rule="size(self) > 0",message="StartIP cannot be empty"
+	// +kubebuilder:validation:XValidation:rule="!self.contains(':') || (isIP(self) && ip.isCanonical(self) && ip(self).isGlobalUnicast())",message="an IPv6 startIP must be a global or unique-local address in canonical form, for example fd00:10:110::201"
 	// +required
 
 	StartIP string `json:"startIP"`
 
-	// EndIP is the ending IP address of the range
-	// +kubebuilder:validation:Pattern=`^((25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$`
+	// EndIP is the ending IP address of the range, in the family of
+	// StartIP: an IPv4 address, or a global or unique-local IPv6 address in
+	// canonical form.
+	// +kubebuilder:validation:Pattern=`^(((25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)|[0-9a-f:]+)$`
 	// +kubebuilder:validation:XValidation:rule="size(self) > 0",message="EndIP cannot be empty"
+	// +kubebuilder:validation:XValidation:rule="!self.contains(':') || (isIP(self) && ip.isCanonical(self) && ip(self).isGlobalUnicast())",message="an IPv6 endIP must be a global or unique-local address in canonical form, for example fd00:10:110::204"
 	// +required
 
 	EndIP string `json:"endIP"`
@@ -101,7 +115,7 @@ type IPRange struct {
 // IPRange defines the IP range to validate
 // +kubebuilder:validation:XValidation:rule="size(self.ipRange.startIP) > 0 && size(self.ipRange.endIP) > 0",message="Both startIP and endIP must be provided"
 // +kubebuilder:validation:XValidation:rule="self.ipRange.startIP != '0.0.0.0' && self.ipRange.endIP != '0.0.0.0'",message="IP addresses cannot be 0.0.0.0"
-// +kubebuilder:validation:XValidation:rule="!self.ipRange.startIP.contains(':') && !self.ipRange.endIP.contains(':')",message="Only IPv4 addresses are supported (IPv6 not allowed)"
+// +kubebuilder:validation:XValidation:rule="self.ipRange.startIP.contains(':') == self.ipRange.endIP.contains(':')",message="startIP and endIP must be in the same IP family"
 // +required
 type IPRangeValidationSpec struct {
 	IPRange IPRange `json:"ipRange"`

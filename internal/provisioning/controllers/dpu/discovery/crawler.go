@@ -18,9 +18,8 @@ package discovery
 
 import (
 	"context"
-	"encoding/binary"
 	"fmt"
-	"net"
+	"net/netip"
 	"strings"
 	"sync"
 
@@ -86,9 +85,10 @@ func (c *CrawlerService) Crawl(ctx context.Context, ipRange provisioningv1.IPRan
 	}
 	logger.Info("Preloaded existing DPU devices", "count", len(existingIPs))
 
-	// Convert IP strings to net.IP
-	startIP := net.ParseIP(ipRange.StartIP)
-	endIP := net.ParseIP(ipRange.EndIP)
+	start, end, size, err := scanRange(ipRange)
+	if err != nil {
+		return 0, err
+	}
 
 	// Get port from IPRange spec, default to 443 if not specified
 	port := uint32(443) // Default port as defined in the CRD
@@ -98,13 +98,10 @@ func (c *CrawlerService) Crawl(ctx context.Context, ipRange provisioningv1.IPRan
 
 	logger.Info("Crawling IP range", "start", ipRange.StartIP, "end", ipRange.EndIP, "port", port)
 
-	// Convert to uint32 for easier comparison
-	start := ipToUint32(startIP.To4())
-	end := ipToUint32(endIP.To4())
-
-	// Create channels for work distribution and results
-	jobs := make(chan uint32, end-start+1)
-	results := make(chan CrawlResult, end-start+1)
+	// Create channels for work distribution and results. The goroutine below feeds jobs while the
+	// workers drain it, so jobs holds one address per worker, not the whole range.
+	jobs := make(chan netip.Addr, c.workers)
+	results := make(chan CrawlResult, size)
 
 	// Start worker pool
 	var wg sync.WaitGroup
@@ -116,8 +113,11 @@ func (c *CrawlerService) Crawl(ctx context.Context, ipRange provisioningv1.IPRan
 
 	// Send jobs
 	go func() {
-		for ip := start; ip <= end; ip++ {
+		for ip := start; ; ip = ip.Next() {
 			jobs <- ip
+			if ip == end {
+				break
+			}
 		}
 		close(jobs)
 	}()
@@ -162,7 +162,7 @@ func (c *CrawlerService) preloadExistingDPUDevices(ctx context.Context) (map[str
 	existingSerialNumbers := make(map[string]bool, len(dpuDeviceList.Items))
 	for _, dpuDevice := range dpuDeviceList.Items {
 		if dpuDevice.Spec.BMCIP != nil && *dpuDevice.Spec.BMCIP != "" {
-			existingIPs[*dpuDevice.Spec.BMCIP] = true
+			existingIPs[netaddr.CanonicalIP(*dpuDevice.Spec.BMCIP)] = true
 			logger.V(1).Info("Found existing DPU device", "name", dpuDevice.Name, "bmcIP", *dpuDevice.Spec.BMCIP)
 		}
 		if serial := dpuDevice.ResolvedSerialNumber(); serial != "" {
@@ -173,12 +173,12 @@ func (c *CrawlerService) preloadExistingDPUDevices(ctx context.Context) (map[str
 	return existingIPs, existingSerialNumbers, nil
 }
 
-func (c *CrawlerService) worker(ctx context.Context, wg *sync.WaitGroup, jobs <-chan uint32, results chan<- CrawlResult, existingIPs map[string]bool, existingSerialNumbers map[string]bool, port uint32) {
+func (c *CrawlerService) worker(ctx context.Context, wg *sync.WaitGroup, jobs <-chan netip.Addr, results chan<- CrawlResult, existingIPs map[string]bool, existingSerialNumbers map[string]bool, port uint32) {
 	defer wg.Done()
 	logger := log.FromContext(ctx)
 
 	for ip := range jobs {
-		ipOnly := uint32ToIP(ip).String()
+		ipOnly := ip.String()
 		result := CrawlResult{IPAddress: ipOnly, Port: port}
 		address, err := netaddr.HostPort(ipOnly, int(port))
 		if err != nil {
@@ -364,15 +364,27 @@ func (c *CrawlerService) createDPUNode(ctx context.Context, dpu *provisioningv1.
 	return nil
 }
 
-// Helper functions for IP address manipulation
-// IntToIPv4 converts IP address of version 4 from integer to net.IP
-// representation.
-func ipToUint32(ipaddr net.IP) uint32 {
-	return binary.BigEndian.Uint32(ipaddr.To4())
-}
-
-func uint32ToIP(n uint32) net.IP {
-	ip := make(net.IP, 4)
-	binary.BigEndian.PutUint32(ip, n)
-	return ip
+// scanRange returns the first and last address of ipRange, and how many addresses it holds. Both
+// ends are in one family, IPv4 or IPv6. An IPv6 range holds at most
+// MaxIPv6DiscoveryRangeAddresses addresses: the webhook rejects a larger one, and a range set before
+// that check isn't scanned.
+func scanRange(ipRange provisioningv1.IPRange) (start, end netip.Addr, size uint64, err error) {
+	start, err = netip.ParseAddr(ipRange.StartIP)
+	if err != nil {
+		return start, end, 0, fmt.Errorf("invalid startIP %q: %w", ipRange.StartIP, err)
+	}
+	end, err = netip.ParseAddr(ipRange.EndIP)
+	if err != nil {
+		return start, end, 0, fmt.Errorf("invalid endIP %q: %w", ipRange.EndIP, err)
+	}
+	start, end = start.Unmap(), end.Unmap()
+	size, ok := netaddr.RangeSize(start, end)
+	if !ok {
+		return start, end, 0, fmt.Errorf("startIP %s and endIP %s must be in one IP family, with startIP not after endIP", ipRange.StartIP, ipRange.EndIP)
+	}
+	if start.Is6() && size > provisioningv1.MaxIPv6DiscoveryRangeAddresses {
+		return start, end, 0, fmt.Errorf("the IPv6 range %s to %s holds more than %d addresses, so it isn't scanned",
+			ipRange.StartIP, ipRange.EndIP, provisioningv1.MaxIPv6DiscoveryRangeAddresses)
+	}
+	return start, end, size, nil
 }

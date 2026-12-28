@@ -21,7 +21,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"path"
 	"strings"
 	"sync"
@@ -45,6 +44,10 @@ import (
 
 const (
 	exceptionTaskState = "Exception"
+
+	// reasonNoRegistryAddressForFamily marks OSInstalled when DPF has no bfb-registry address in
+	// the IP family of the BMC.
+	reasonNoRegistryAddressForFamily = "NoRegistryAddressForFamily"
 
 	// osNotRunningReason marks the OSInstalled condition while the DPU is waiting for the OS and
 	// dpu-agent. Its message doubles as the store for the last BootProgress read from the BMC.
@@ -405,10 +408,10 @@ func installOsBf4(ctx context.Context, dpu *provisioningv1.DPU, ctrlCtx *dutil.C
 	state := dpu.Status.DeepCopy()
 	logger.Info("installing OS for BlueField 4")
 
-	bfbRegistryAddr, err := getBFBRegistryAddress(ctx, ctrlCtx)
+	bfbRegistryAddr, err := getBFBRegistryAddress(ctx, ctrlCtx, dpuDevice)
 	if err != nil {
 		err = fmt.Errorf("failed to get bfb-registry address: %w", err)
-		cutil.SetDPUCondition(state, cutil.NewCondition(string(provisioningv1.DPUCondOSInstalled), err, "FailToGetBFBRegistryAddress", err.Error()))
+		setBFBRegistryAddressFailure(state, provisioningv1.DPUCondOSInstalled, err)
 		return *state, err
 	}
 
@@ -688,10 +691,10 @@ func submitAndMonitorBfbInstallTask(ctx context.Context, dpu *provisioningv1.DPU
 		if free, err := isTaskSlotFree(ctx, ctrlCtx.UncachedReader(), dpu, conditionTrue(provisioningv1.DPUCondBFBTransferred)); err != nil || !free {
 			return *state, err
 		}
-		bfbRegistryAddr, err := getBFBRegistryAddress(ctx, ctrlCtx)
+		bfbRegistryAddr, err := getBFBRegistryAddress(ctx, ctrlCtx, dpuDevice)
 		if err != nil {
 			err = fmt.Errorf("failed to get bfb-registry address: %w", err)
-			cutil.SetDPUCondition(state, cutil.NewCondition(string(provisioningv1.DPUCondBFBTransferred), err, "FailToGetBFBRegistryAddress", err.Error()))
+			setBFBRegistryAddressFailure(state, provisioningv1.DPUCondBFBTransferred, err)
 			return *state, err
 		}
 		logger.Info("submit BFB install task", "will use bfbRegistry", bfbRegistryAddr, "bfbFile", dpu.Status.BFBFile, "bfcfgFile", dpu.Status.BFCFGFile)
@@ -747,12 +750,21 @@ func submitAndMonitorBfbInstallTask(ctx context.Context, dpu *provisioningv1.DPU
 	return *state, err
 }
 
-// getBFBRegistryAddress returns the full bfb-registry address
-func getBFBRegistryAddress(ctx context.Context, ctrlCtx *dutil.ControllerContext) (string, error) {
-	if ctrlCtx.Options.BFBRegistryLoadBalancer != "" {
-		return ctrlCtx.Options.BFBRegistryLoadBalancer, nil
+// getBFBRegistryAddress returns the full bfb-registry address the BMC downloads from, in the BMC's
+// IP family: the IPv4 address for an IPv4 BMC, the IPv6 address for an IPv6 one.
+func getBFBRegistryAddress(ctx context.Context, ctrlCtx *dutil.ControllerContext, dpuDevice *provisioningv1.DPUDevice) (string, error) {
+	return ctrlCtx.BFBRegistryURL(ctx, dutil.BMCIPFamily(dpuDevice))
+}
+
+// setBFBRegistryAddressFailure records a failure to get the bfb-registry address before an
+// install. No address in the BMC's IP family is OSInstalled=False/NoRegistryAddressForFamily on
+// BF3 and BF4. Any other failure sets condType to False/FailToGetBFBRegistryAddress, as before.
+func setBFBRegistryAddressFailure(state *provisioningv1.DPUStatus, condType provisioningv1.DPUConditionType, err error) {
+	if errors.Is(err, dutil.ErrNoRegistryAddressForFamily) {
+		cutil.SetDPUCondition(state, cutil.NewCondition(string(provisioningv1.DPUCondOSInstalled), err, reasonNoRegistryAddressForFamily, err.Error()))
+		return
 	}
-	return cutil.GetBFBRegistryAddressWithPort(ctx, ctrlCtx.Client, os.Getenv("POD_NAMESPACE"), ctrlCtx.Options.BFBRegistry)
+	cutil.SetDPUCondition(state, cutil.NewCondition(string(condType), err, "FailToGetBFBRegistryAddress", err.Error()))
 }
 
 // concatBFBAndBFCFGPath returns the bfb-registry path of concatenated bfbFile and bfcfgFile
