@@ -25,6 +25,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"io"
 	"math/big"
 	"net"
@@ -85,7 +86,6 @@ func TestHTTPClient(t *testing.T) {
 	certDir := t.TempDir()
 	ca.writeClientFiles(t, certDir, firstClientCertificate)
 	trustDir := t.TempDir()
-	ca.writeClientFiles(t, trustDir, firstClientCertificate)
 	if err := os.Remove(filepath.Join(certDir, "ca.crt")); err != nil {
 		t.Fatalf("remove client Secret CA: %v", err)
 	}
@@ -95,6 +95,12 @@ func TestHTTPClient(t *testing.T) {
 	client.downloadPort = port
 
 	const filePath = "/bfb/bfcfg/ns_dpu_uid"
+	if err := client.Put(context.Background(), "127.0.0.1", filePath, []byte("bf.cfg")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("put before CA bundle is mounted: got %v, want missing file error", err)
+	}
+	if err := os.WriteFile(filepath.Join(trustDir, "ca.crt"), ca.certPEM, 0600); err != nil {
+		t.Fatalf("write CA bundle: %v", err)
+	}
 	if err := client.Put(context.Background(), "127.0.0.1", filePath, []byte("bf.cfg")); err != nil {
 		t.Fatalf("put registry file: %v", err)
 	}

@@ -744,6 +744,9 @@ func (p *provisioningControllerObjects) setBFBRegistryNodeLocal(deploy *appsv1.D
 		Name: bfbRegistryCATrustBundleVolumeName,
 		VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
 			LocalObjectReference: corev1.LocalObjectReference{Name: caTrustBundleConfigMapName(vars)},
+			// DPUCluster initialization can block the operator from creating the bundle.
+			// The registry client requires it at request time, not at controller startup.
+			Optional: ptr.To(true),
 			Items: []corev1.KeyToPath{{
 				Key:  operatorv1.CATrustBundleKey,
 				Path: "ca.crt",

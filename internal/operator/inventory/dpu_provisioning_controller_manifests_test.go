@@ -1852,6 +1852,7 @@ func TestDPFProvisioningControllerObjects_GenerateBFBRegistry(t *testing.T) {
 		registryCAVol := findVolume(mgr.Spec.Template.Spec.Volumes, "registry-ca-trust-bundle")
 		g.Expect(registryCAVol).NotTo(BeNil())
 		g.Expect(registryCAVol.ConfigMap.Name).To(Equal("custom-trust-bundle"))
+		g.Expect(registryCAVol.ConfigMap.Optional).To(HaveValue(BeTrue()))
 		g.Expect(registryCAVol.ConfigMap.Items).To(ConsistOf(corev1.KeyToPath{
 			Key: operatorv1.CATrustBundleKey, Path: "ca.crt",
 		}))
