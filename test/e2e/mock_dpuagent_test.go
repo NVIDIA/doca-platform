@@ -74,9 +74,10 @@ var _ = Describe("Zero-trust provisioning with mock DPUs", Labels{Domain.MockDPU
 	})
 
 	// Each case covers as many phases as the DPU type allows and passes when every DPU is Ready.
-	It("provisions BF3 DPUs through BMC upgrade and external reboots, then reprovisions a deleted one", func() {
+	It("provisions BF3 DPUs through BMC upgrade and external reboots, reprovisions a deleted one, then keeps them when the cluster selector stops matching", func() {
 		provisionMockDPUs(ctx, env, mockDPUConfig{dpuType: mockconfig.DPUTypeBF3, bmcVersion: mockBMCBelowMinimum, rebootMethod: mockRebootMethods})
 		reprovisionDeletedMockDPU(ctx, env, provisioningv1.DPUTypeBlueField3)
+		verifyOnDeleteKeepsDPUsOnClusterSelectorChange(ctx, env)
 	})
 
 	It("provisions BF4 DPUs through a PLDM bundle update and external reboots, then reprovisions a deleted one", func() {
@@ -153,6 +154,59 @@ func reprovisionDeletedMockDPU(ctx context.Context, env *mockDPUEnv, dpuType pro
 	// The recreated DPU keeps the DPUDevice and therefore the mock BMC, on which Secure Boot is
 	// already enabled, so the controller skips Perform ARM Force Restart this time.
 	verifyMockDPUsProvisioned(ctx, env, dpuType, false)
+}
+
+// verifyOnDeleteKeepsDPUsOnClusterSelectorChange switches the DPUSet to OnDelete and points its
+// cluster selector at a label no DPUCluster carries. Every DPU must stay in place and the DPUSet
+// must report that the moves are pending a manual delete: under OnDelete the controller never
+// deletes a DPU, and the delete it used to issue here reprovisioned a whole DPUSet in one pass
+// from a single selector edit or DPUCluster relabel (#5397369).
+func verifyOnDeleteKeepsDPUsOnClusterSelectorChange(ctx context.Context, env *mockDPUEnv) {
+	dpus := &provisioningv1.DPUList{}
+	Expect(env.client.List(ctx, dpus, client.InNamespace(env.namespace))).To(Succeed())
+	Expect(dpus.Items).NotTo(BeEmpty())
+	uids := map[string]types.UID{}
+	for i := range dpus.Items {
+		uids[dpus.Items[i].Name] = dpus.Items[i].UID
+	}
+
+	dpuSet := &provisioningv1.DPUSet{}
+	Expect(env.client.Get(ctx, types.NamespacedName{Namespace: env.namespace, Name: mockDPUSetName}, dpuSet)).To(Succeed())
+	Expect(dpuSet.Spec.DPUTemplate.Spec.Cluster).NotTo(BeNil())
+	original := dpuSet.DeepCopy()
+
+	// The DPUSet keeps the unmatched selector: the AfterEach deprovisions it, and restoring
+	// RollingUpdate while the selector still matches nothing would delete every DPU in the set.
+	// So this has to be the last step of the spec.
+	By("Switching the DPUSet to OnDelete with a cluster selector no DPUCluster matches")
+	dpuSet.Spec.Strategy.Type = provisioningv1.OnDeleteStrategyType
+	dpuSet.Spec.DPUTemplate.Spec.Cluster.Selector = &metav1.LabelSelector{
+		MatchLabels: map[string]string{"e2e.test.io/no-such-dpu-pool": "true"},
+	}
+	Expect(env.client.Patch(ctx, dpuSet, client.MergeFrom(original))).To(Succeed())
+
+	By("Waiting for the DPUSet to report the cluster-selector drift")
+	Eventually(func(g Gomega) {
+		eventList := &eventsv1.EventList{}
+		g.Expect(env.client.List(ctx, eventList, client.InNamespace(env.namespace))).To(Succeed())
+		reasons := []string{}
+		for _, event := range eventList.Items {
+			if event.Regarding.UID == dpuSet.UID {
+				reasons = append(reasons, event.Reason)
+			}
+		}
+		g.Expect(reasons).To(ContainElement(events.EventClusterSelectorChangePendingReason))
+	}).WithTimeout(5 * time.Minute).WithPolling(mockPollInterval).Should(Succeed())
+
+	By("Expecting every DPU to stay in place")
+	Consistently(func(g Gomega) {
+		for name, uid := range uids {
+			dpu := &provisioningv1.DPU{}
+			g.Expect(env.client.Get(ctx, types.NamespacedName{Namespace: env.namespace, Name: name}, dpu)).To(Succeed())
+			g.Expect(dpu.UID).To(Equal(uid), "DPU %s was deleted and recreated", name)
+			g.Expect(dpu.DeletionTimestamp.IsZero()).To(BeTrue(), "DPU %s is being deleted", name)
+		}
+	}).WithTimeout(30 * time.Second).WithPolling(mockPollInterval).Should(Succeed())
 }
 
 // mockHoldNodeLabel is the DPU cluster node label whose change sends the Ready DPUs back to Node Effect.

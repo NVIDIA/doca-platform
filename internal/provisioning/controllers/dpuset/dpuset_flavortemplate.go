@@ -407,7 +407,7 @@ func (r *DPUSetReconciler) classifyRenderedDrift(ctx context.Context, rendered, 
 // existing template-mode DPUs: patching the generated DPUFlavor when the render differs only
 // in admitted fields, patching stale hash labels, and recording render-failure annotations
 // when an update render fails. A config-only flavor update does not set dpuReconfig.inProgress.
-// Disruptive divergence is left to the strategy (rolloutRolling / onDelete) via computeDPUDrift.
+// Disruptive divergence is left to rolloutRolling via computeDPUDrift, or to the user under OnDelete.
 //
 // The label/annotation patches here are persisted for the NEXT reconcile; they intentionally do
 // not refresh the caller's dpuMap snapshot. In-reconcile decisions use templateEvals, never the

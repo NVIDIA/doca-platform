@@ -23,6 +23,7 @@ import (
 	"reflect"
 	"slices"
 	"sort"
+	"strings"
 
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	"github.com/nvidia/doca-platform/internal/digest"
@@ -394,9 +395,7 @@ func (r *DPUSetReconciler) Handle(ctx context.Context, dpuSet *provisioningv1.DP
 
 	switch dpuSet.Spec.Strategy.Type {
 	case provisioningv1.OnDeleteStrategyType:
-		if err := r.onDelete(ctx, dpuSet, dpuMap, dpuClusterList.Items); err != nil {
-			return ctrl.Result{}, fmt.Errorf("failed to on delete DPUs %w", err)
-		}
+		r.onDelete(ctx, dpuSet, dpuMap, dpuClusterList.Items)
 	case provisioningv1.RollingUpdateStrategyType:
 		if err := r.rolloutRolling(ctx, dpuSet, dpuMap, provisionableDPUs, dpuClusterList.Items, templateEvals); err != nil {
 			return ctrl.Result{}, fmt.Errorf("failed to rollout DPU %w", err)
@@ -439,8 +438,8 @@ func (r *DPUSetReconciler) Handle(ctx context.Context, dpuSet *provisioningv1.DP
 // the template or only the cluster-selector has drifted.
 //
 // The dpuMap argument is a snapshot captured earlier in the same reconcile,
-// so entries can be stale by the time this method runs (e.g. onDelete /
-// rolloutRolling may have just deleted a DPU). We skip entries already marked
+// so entries can be stale by the time this method runs (e.g. rolloutRolling
+// may have just deleted a DPU). We skip entries already marked
 // for deletion in the snapshot, and tolerate NotFound on the status patch for
 // DPUs that have been deleted since — there's nothing to update on the API
 // server, and treating it as fatal would fail the whole reconcile.
@@ -484,7 +483,7 @@ func (r *DPUSetReconciler) reconcileDPUOutdatedStatus(ctx context.Context, dpuSe
 		switch {
 		case err == nil:
 		case apierrors.IsNotFound(err):
-			// The DPU was deleted (likely by onDelete / rolloutRolling earlier
+			// The DPU was deleted (likely by rolloutRolling or the user earlier
 			// in this same reconcile) after we took the dpuMap snapshot.
 			// Nothing to update; carry on with the remaining DPUs.
 			logger.V(2).Info("Skipping DPU Outdated status patch; DPU no longer exists",
@@ -777,26 +776,39 @@ func (r *DPUSetReconciler) updatePCIAddress(ctx context.Context, dpu *provisioni
 	return patcher.Patch(ctx, dpu)
 }
 
-func (r *DPUSetReconciler) onDelete(ctx context.Context, dpuSet *provisioningv1.DPUSet, dpuMap map[string]provisioningv1.DPU, dpuClusters []provisioningv1.DPUCluster) error {
-	logger := log.FromContext(ctx)
+// maxReportedDPUs caps how many DPU names the cluster-selector drift event lists; the V(3) log
+// carries the full list.
+const maxReportedDPUs = 3
+
+// onDelete reports cluster-selector drift and deletes nothing. A DPU keeps its DPUCluster for
+// life (one is allocated only while spec.cluster.Name is empty, see dpu/state/initializing.go),
+// so deleting here would reprovision the whole set at once, which is what OnDelete prevents.
+func (r *DPUSetReconciler) onDelete(ctx context.Context, dpuSet *provisioningv1.DPUSet, dpuMap map[string]provisioningv1.DPU, dpuClusters []provisioningv1.DPUCluster) {
 	if dpuSet.Spec.DPUTemplate.Spec.Cluster == nil {
-		return nil
+		return
 	}
+	var stuck []string
 	for _, dpu := range dpuMap {
+		if !dpu.DeletionTimestamp.IsZero() {
+			continue
+		}
 		if !matchDPUClusterSelector(dpuSet.Spec.DPUTemplate.Spec.Cluster.Selector, dpu.Spec.Cluster, dpuClusters) {
-			tracing.RecordTrigger(ctx, deviceOfDPU(&dpu), clusterSelectorTraceSource(dpuSet, &dpu, dpuClusters))
-			if err := r.stampDeviceTrace(ctx, &dpu); err != nil {
-				return err
-			}
-			if err := r.Delete(ctx, &dpu); err != nil {
-				return err
-			}
-			msg := fmt.Sprintf("Deleted DPU: (%s/%s) for DPUNode %s", dpu.Namespace, dpu.Name, dpu.Spec.DPUNodeName)
-			logger.Info(msg)
-			r.Recorder.Eventf(dpuSet, corev1.EventTypeNormal, events.EventSuccessfulDeleteDPUReason, msg)
+			stuck = append(stuck, fmt.Sprintf("%s (DPUCluster %s/%s)", dpu.Name, dpu.Spec.Cluster.Namespace, dpu.Spec.Cluster.Name))
 		}
 	}
-	return nil
+	if len(stuck) == 0 {
+		return
+	}
+	// Sorted, and reported once per reconcile: dpuMap iteration order varies, and the recorder
+	// throttles Warnings per object, so one event per DPU would drop most of them and starve
+	// every other Warning on this DPUSet.
+	slices.Sort(stuck)
+	msg := fmt.Sprintf("%d DPU(s) no longer satisfy the cluster selector (their DPUCluster stopped matching it, or is gone); delete them to move them: ", len(stuck))
+	log.FromContext(ctx).V(3).Info(msg + strings.Join(stuck, ", "))
+	if len(stuck) > maxReportedDPUs {
+		stuck = append(stuck[:maxReportedDPUs:maxReportedDPUs], fmt.Sprintf("and %d more", len(stuck)-maxReportedDPUs))
+	}
+	r.Recorder.Eventf(dpuSet, corev1.EventTypeWarning, events.EventClusterSelectorChangePendingReason, "%s", msg+strings.Join(stuck, ", "))
 }
 
 // rolloutRolling deletes drifted DPUs so they can be recreated from the DPUSet

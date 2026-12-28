@@ -248,7 +248,7 @@ var _ = Describe("DPUSetReconciler reconcileDPUOutdatedStatus", func() {
 
 	Context("stale dpuMap snapshot", func() {
 		It("tolerates NotFound for DPUs deleted earlier in the same reconcile and keeps processing the rest", func() {
-			// Simulates onDelete / rolloutRolling deleting one DPU mid-reconcile:
+			// Simulates rolloutRolling or the user deleting one DPU mid-reconcile:
 			// the dpuMap snapshot still has the entry, but the object no longer
 			// exists on the API server.
 			deleted := newOutdatedTestDPU("dpu-stale", "dev-stale", "bfb-v1", "flavor-a")  // BFB diverges

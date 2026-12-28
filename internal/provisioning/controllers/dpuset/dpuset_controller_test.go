@@ -18,6 +18,7 @@ import (
 	"time"
 
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
+	"github.com/nvidia/doca-platform/internal/provisioning/controllers/events"
 	cutil "github.com/nvidia/doca-platform/internal/provisioning/controllers/util"
 	"github.com/nvidia/doca-platform/pkg/conditions"
 
@@ -1391,6 +1392,140 @@ var _ = Describe("DPUSetReconciler rolloutRolling", func() {
 			newDPU("dpu-2", true),
 		)
 		Expect(remaining).To(BeEmpty())
+	})
+})
+
+var _ = Describe("DPUSetReconciler cluster selector drift", func() {
+	var (
+		scheme     *runtime.Scheme
+		recorder   *record.FakeRecorder
+		dpuSet     *provisioningv1.DPUSet
+		dpu        provisioningv1.DPU
+		dpuCluster provisioningv1.DPUCluster
+	)
+
+	BeforeEach(func() {
+		scheme = runtime.NewScheme()
+		Expect(provisioningv1.AddToScheme(scheme)).To(Succeed())
+		recorder = record.NewFakeRecorder(10)
+
+		// Only the assigned DPUCluster diverges: BFB and flavor match the template, so a spec
+		// that passes here cannot be riding on another drift reason.
+		dpuSet = &provisioningv1.DPUSet{
+			ObjectMeta: metav1.ObjectMeta{Name: "test-dpuset", Namespace: testNamespace},
+			Spec: provisioningv1.DPUSetSpec{
+				DPUTemplate: provisioningv1.DPUTemplate{
+					Spec: provisioningv1.DPUTemplateSpec{
+						BFB:       &provisioningv1.BFBReference{Name: "bfb-v1"},
+						DPUFlavor: ptr.To("flavor"),
+						Cluster: &provisioningv1.ClusterSpec{
+							Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"pool": "a"}},
+						},
+					},
+				},
+			},
+		}
+		dpu = provisioningv1.DPU{
+			ObjectMeta: metav1.ObjectMeta{Name: "dpu-1", Namespace: testNamespace},
+			Spec: provisioningv1.DPUSpec{
+				BFB:         ptr.To("bfb-v1"),
+				DPUFlavor:   "flavor",
+				DPUNodeName: "node-1",
+			},
+			Status: provisioningv1.DPUStatus{Conditions: []metav1.Condition{{
+				Type:   provisioningv1.DPUCondReady.String(),
+				Status: metav1.ConditionTrue,
+				Reason: "Ready",
+			}}},
+		}
+		dpu.Spec.Cluster.Name, dpu.Spec.Cluster.Namespace = "cluster-b", testNamespace
+		dpuCluster = provisioningv1.DPUCluster{ObjectMeta: metav1.ObjectMeta{
+			Name:      "cluster-b",
+			Namespace: testNamespace,
+			Labels:    map[string]string{"pool": "b"},
+		}}
+	})
+
+	newReconciler := func(dpus ...provisioningv1.DPU) (*DPUSetReconciler, client.Client, map[string]provisioningv1.DPU) {
+		objects := make([]client.Object, 0, len(dpus))
+		dpuMap := make(map[string]provisioningv1.DPU, len(dpus))
+		for i := range dpus {
+			objects = append(objects, dpus[i].DeepCopy())
+			dpuMap[dpus[i].Name] = dpus[i]
+		}
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build()
+		return &DPUSetReconciler{Client: fakeClient, Recorder: recorder}, fakeClient, dpuMap
+	}
+
+	It("reports the drifted DPUs in one capped event under OnDelete and deletes none", func() {
+		clusterC := *dpuCluster.DeepCopy()
+		clusterC.Name, clusterC.Labels = "cluster-c", map[string]string{"pool": "c"}
+		// Same name as the assigned DPUCluster, matching labels, different namespace.
+		decoy := *dpuCluster.DeepCopy()
+		decoy.Namespace, decoy.Labels = "other-namespace", map[string]string{"pool": "a"}
+
+		dpus := append(make([]provisioningv1.DPU, 0, 4), dpu)
+		for _, name := range []string{"dpu-2", "dpu-3", "dpu-4"} {
+			extra := *dpu.DeepCopy()
+			extra.Name, extra.Spec.Cluster.Name = name, "cluster-c"
+			dpus = append(dpus, extra)
+		}
+
+		r, fakeClient, dpuMap := newReconciler(dpus...)
+		r.onDelete(context.Background(), dpuSet, dpuMap, []provisioningv1.DPUCluster{dpuCluster, clusterC, decoy})
+
+		var reported string
+		Expect(recorder.Events).To(Receive(&reported))
+		Expect(recorder.Events).NotTo(Receive(), "one event per reconcile, not one per DPU")
+		Expect(reported).To(SatisfyAll(
+			ContainSubstring("Warning "+events.EventClusterSelectorChangePendingReason),
+			ContainSubstring("4 DPU(s)"),
+			ContainSubstring("dpu-1 (DPUCluster "+testNamespace+"/cluster-b)"),
+			ContainSubstring("dpu-3 (DPUCluster "+testNamespace+"/cluster-c)"),
+			ContainSubstring("and 1 more"),
+			Not(ContainSubstring("dpu-4")),
+			ContainSubstring("delete them"),
+		))
+
+		r.onDelete(context.Background(), dpuSet, dpuMap, []provisioningv1.DPUCluster{dpuCluster, clusterC, decoy})
+		Expect(recorder.Events).To(Receive(Equal(reported)), "the text must be stable across reconciles, so the recorder dedups it")
+		for i := range dpus {
+			key := client.ObjectKeyFromObject(&dpus[i])
+			Expect(fakeClient.Get(context.Background(), key, &provisioningv1.DPU{})).To(Succeed())
+		}
+	})
+
+	DescribeTable("stays silent under OnDelete", func(mutate func()) {
+		mutate()
+		r, fakeClient, dpuMap := newReconciler(dpu)
+
+		r.onDelete(context.Background(), dpuSet, dpuMap, []provisioningv1.DPUCluster{dpuCluster})
+
+		Expect(recorder.Events).NotTo(Receive())
+		Expect(fakeClient.Get(context.Background(), client.ObjectKeyFromObject(&dpu), &provisioningv1.DPU{})).To(Succeed())
+	},
+		Entry("when the assigned DPUCluster still matches the selector", func() {
+			dpuCluster.Labels = map[string]string{"pool": "a"}
+		}),
+		Entry("when the template pins no DPUCluster", func() {
+			dpuSet.Spec.DPUTemplate.Spec.Cluster = nil
+		}),
+		Entry("when the user is already deleting the DPU", func() {
+			dpu.Finalizers = []string{provisioningv1.DPUFinalizer}
+			dpu.DeletionTimestamp = ptr.To(metav1.Now())
+		}),
+	)
+
+	It("still deletes the DPU under RollingUpdate", func() {
+		r, fakeClient, dpuMap := newReconciler(dpu)
+		Expect(r.computeDPUDrift(*dpuSet, dpu, []provisioningv1.DPUCluster{dpuCluster}, templateEval{}).Reasons).
+			To(Equal([]dpuDriftReason{driftReasonClusterSelector}), "the fixture must drift only on the cluster selector")
+
+		Expect(r.rolloutRolling(context.Background(), dpuSet, dpuMap,
+			1, []provisioningv1.DPUCluster{dpuCluster}, nil)).To(Succeed())
+
+		err := fakeClient.Get(context.Background(), client.ObjectKeyFromObject(&dpu), &provisioningv1.DPU{})
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "expected the drifted DPU to be deleted, got %v", err)
 	})
 })
 

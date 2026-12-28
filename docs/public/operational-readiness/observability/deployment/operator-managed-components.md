@@ -444,7 +444,7 @@ DPF reads a trace context from these objects for DPU provisioning:
 |---|---|---|
 | DPUDeployment | creating it or changing its spec | The DPUDeployment reconciles, the DPUSets it creates or updates, and the DPUs they recreate or update in place for that change |
 | DPUDevice | creating it, recreating it, or changing its spec | The DPUDevice reconciles, its hostless DPUNode, the DPU the DPUSet creates for it, and the DPUNodeMaintenance and Node changes of that DPU |
-| DPUCluster | changing its labels | The DPUs the DPUSet deletes and recreates because the DPUCluster no longer matches their cluster selector |
+| DPUCluster | changing its labels | The DPUs a `RollingUpdate` DPUSet deletes and recreates because the DPUCluster no longer matches their cluster selector. An `OnDelete` DPUSet deletes nothing, so the trace ends at the DPUSet: a DPU you delete yourself is recreated in the trace of its DPUDevice |
 | DPUFlavorTemplate | changing its template | The DPUs the DPUSet recreates for that change |
 | DPUDiscovery | changing its spec | The scan of that change and the DPUDevices and DPUNodes it creates. DPF removes the trace context once the scan has completed, so a periodic scan does not join it |
 | DPU | changing it | The DPU reconciles, and its DPUNodeMaintenance and Node changes |

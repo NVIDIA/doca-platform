@@ -233,9 +233,10 @@ func TestClusterSelectorTraceSource(t *testing.T) {
 	}
 }
 
-// TestOnDeleteStampsDPUClusterTraceOnDevice checks that deleting a DPU whose assigned DPUCluster's
-// labels stopped matching the selector first copies that DPUCluster's trace onto the DPUDevice.
-func TestOnDeleteStampsDPUClusterTraceOnDevice(t *testing.T) {
+// TestRolloutRollingStampsDPUClusterTraceOnDevice checks that a rollout delete for a DPUCluster
+// whose labels stopped matching the selector first copies that DPUCluster's trace onto the
+// DPUDevice, rather than the DPUSet's own trace.
+func TestRolloutRollingStampsDPUClusterTraceOnDevice(t *testing.T) {
 	t.Cleanup(tracing.EnableForTest())
 	g := NewWithT(t)
 	scheme := runtime.NewScheme()
@@ -279,8 +280,8 @@ func TestOnDeleteStampsDPUClusterTraceOnDevice(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(device, dpu).Build()
 	r := &DPUSetReconciler{Client: c, Scheme: scheme, Recorder: record.NewFakeRecorder(1)}
 
-	g.Expect(r.onDelete(tracing.WithTriggers(context.Background(), dpuSet, traceOptionsOf), dpuSet,
-		map[string]provisioningv1.DPU{"device": *dpu}, []provisioningv1.DPUCluster{dpuCluster})).To(Succeed())
+	g.Expect(r.rolloutRolling(tracing.WithTriggers(context.Background(), dpuSet, traceOptionsOf), dpuSet,
+		map[string]provisioningv1.DPU{"device": *dpu}, 1, []provisioningv1.DPUCluster{dpuCluster}, nil)).To(Succeed())
 
 	got := &provisioningv1.DPUDevice{}
 	g.Expect(c.Get(context.Background(), client.ObjectKeyFromObject(device), got)).To(Succeed())

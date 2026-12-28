@@ -43,6 +43,9 @@ const (
 	EventSuccessfulExtractBFBReason = "SuccessfulExtract"
 	// EventClusterMetadataConflictReason indicates DPUSet template and DPUDevice cluster metadata disagree.
 	EventClusterMetadataConflictReason = "ClusterMetadataConflict"
+	// EventClusterSelectorChangePendingReason indicates a DPU's DPUCluster no longer matches the
+	// DPUSet's cluster selector; under OnDelete the delete is left to the user.
+	EventClusterSelectorChangePendingReason = "ClusterSelectorChangePending"
 
 	// EventSPIFFEEntryRegisteredReason indicates the per-DPU SPIRE ClusterStaticEntry was created or updated.
 	EventSPIFFEEntryRegisteredReason = "SPIFFEEntryRegistered"

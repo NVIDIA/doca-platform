@@ -53,8 +53,9 @@ type dpuDrift struct {
 func (d dpuDrift) empty() bool { return len(d.Reasons) == 0 }
 
 // without returns a copy with the given reasons removed. Used to skip
-// driftReasonClusterSelector when computing user-actionable outdated state,
-// since the DPUSet controller's onDelete() path handles that case automatically.
+// driftReasonClusterSelector in dpu.status.outdated: RollingUpdate recreates the
+// DPU itself, and OnDelete reports the mismatch as a ClusterSelectorChangePending
+// event instead.
 func (d dpuDrift) without(exclude ...dpuDriftReason) dpuDrift {
 	if len(exclude) == 0 {
 		return d
@@ -141,8 +142,9 @@ func formatBoolPtr(b *bool) string {
 // Returns true when at least one of BFB / DPUFlavor / SecureBoot /
 // BlueFieldSoftware has diverged. The result is strategy-agnostic — the same
 // signal is produced under OnDelete and RollingUpdate. Cluster-selector
-// mismatches are intentionally excluded because the DPUSet controller's
-// reconcile path handles them automatically under either strategy. When
+// mismatches are intentionally excluded: a non-nil outdated field disables
+// in-place reconfiguration (see inplace_reconfig.go), RollingUpdate recreates
+// the DPU anyway, and OnDelete reports the mismatch as an event. When
 // multiple fields have diverged, reason reports the first in fixed precedence
 // order (BFB -> DPUFlavor -> SecureBoot -> BlueFieldSoftware) and message lists
 // every detected mismatch. The returned values populate dpu.status.outdated.
