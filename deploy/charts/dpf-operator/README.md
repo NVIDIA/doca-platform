@@ -24,18 +24,6 @@ DPF Operator manages the lifecycle of a DOCA Platform Framework system.
 | grafanaDashboards | object | `{"enabled":true}` | grafanaDashboards enables the Grafana dashboards for the DPF Operator. |
 | imagePullSecrets | list | `[]` | imagePullSecrets is a list of Secret references used to pull controller and component images from private registries. |
 | isOpenshift | bool | `false` | IsOpenShift templates resources - for example ClusterRoleBindings to SecurityContextConstraints - which are relevant when installing DPF using helm on OpenShift. |
-| kamajiEtcdDefrag | object | `{"backoffLimit":6,"clientPort":2379,"defragRule":"dbQuotaUsage > 0.8 || dbSize - dbSizeInUse > 200*1024*1024","enabled":true,"image":"ghcr.io/ahrtr/etcd-defrag:v0.22.0@sha256:a7424de0a437f54d7565e96f8a50913e0ace05398bb5c10a77d5af5fc9bf9301","namespaceOverride":"","pullPolicy":"IfNotPresent","releaseName":"kamaji-etcd","replicas":3,"schedule":"0 0 * * *","successfulJobsHistoryLimit":3}` | kamajiEtcdDefrag enables the etcd-defrag job for Kamaji. This job is used to defragment the etcd database used by Kamaji. |
-| kamajiEtcdDefrag.backoffLimit | int | `6` | Limit the number of retries on failure |
-| kamajiEtcdDefrag.clientPort | int | `2379` | The client port of the etcd cluster. |
-| kamajiEtcdDefrag.defragRule | string | `"dbQuotaUsage > 0.8 || dbSize - dbSizeInUse > 200*1024*1024"` | The defrag rule for the etcd-defrag job. See: https://github.com/ahrtr/etcd-defrag?tab=readme-ov-file#defragmentation-rule |
-| kamajiEtcdDefrag.enabled | bool | `true` | enabled toggles the etcd-defrag CronJob. |
-| kamajiEtcdDefrag.image | string | `"ghcr.io/ahrtr/etcd-defrag:v0.22.0@sha256:a7424de0a437f54d7565e96f8a50913e0ace05398bb5c10a77d5af5fc9bf9301"` | image is the container image used by the etcd-defrag CronJob. |
-| kamajiEtcdDefrag.namespaceOverride | string | `""` | namespaceOverride allows to override the namespace where the etcd-defrag job will be deployed. |
-| kamajiEtcdDefrag.pullPolicy | string | `"IfNotPresent"` | The image pull policy for the etcd-defrag job. |
-| kamajiEtcdDefrag.releaseName | string | `"kamaji-etcd"` | releaseName is the name of the kamaji-etcd release name. If it is deployed by the kamaji chart itself it will be "kamaji-etcd". |
-| kamajiEtcdDefrag.replicas | int | `3` | The replica count of the etcd cluster. |
-| kamajiEtcdDefrag.schedule | string | `"0 0 * * *"` | The schedule for the etcd-defrag job. |
-| kamajiEtcdDefrag.successfulJobsHistoryLimit | int | `3` | Keep only the X recent successful jobs. |
 | kubeStateMetricsCRDMetrics | object | `{"enabled":true,"namespaceOverride":""}` | kubeStateMetricsCRDMetrics enables the kube-state-metrics custom resource state metrics. This is used to collect metrics for custom resources defined by the DPF Operator. |
 | prometheusSecureMetrics | object | `{"enabled":true}` | prometheusSecureMetrics enables the secure metrics endpoint for Prometheus. This is used to expose metrics securely for Prometheus scraping. |
 | tolerations | list | `[{"effect":"NoSchedule","key":"node-role.kubernetes.io/master","operator":"Exists"},{"effect":"NoSchedule","key":"node-role.kubernetes.io/control-plane","operator":"Exists"}]` | tolerations applied to the controller Pod. Defaults allow scheduling on tainted control-plane nodes. |

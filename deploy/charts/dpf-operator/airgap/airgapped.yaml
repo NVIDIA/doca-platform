@@ -30,8 +30,6 @@ images:
     scope: [host]
   - ref: docker.io/otel/opentelemetry-collector-contrib:0.157.0@sha256:f2f01157055a9b2aab9df7118e1f1c9abf345e99b23bc7a2bc791db374a7d0f6
     scope: [dpu]
-  - ref: ghcr.io/ahrtr/etcd-defrag:v0.22.0@sha256:a7424de0a437f54d7565e96f8a50913e0ace05398bb5c10a77d5af5fc9bf9301
-    scope: [host]
   - ref: ghcr.io/flannel-io/flannel-cni-plugin:v1.7.1-flannel1@sha256:cb3176a2c9eae5fa0acd7f45397e706eacb4577dac33cad89f93b775ff5611df
     scope: [dpu]
   - ref: ghcr.io/flannel-io/flannel:v0.27.2@sha256:782c111d55e850e8038cdaf35454987e6c170ae9b54d5b12895b02d45c908caf

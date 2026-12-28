@@ -39,7 +39,7 @@ DPF uses the following components:
 | Etcd                        | Community (OSS) | quay.io/coreos                        | etcd                            | v3.5.37            | Conditional |
 | Kamaji                      | Community (OSS) | ghcr.io/nvidia                        | kamaji                          | v1.37.0-26.12.4    | Conditional |
 | Local Path Provisioner      | Community (OSS) | docker.io/rancher                     | local-path-provisioner          | v0.0.36            | Conditional |
-| Etcd Defrag                 | Community (OSS) | ghcr.io/ahrtr                         | etcd-defrag                     | v0.22.0            | Optional    |
+| Etcd Defrag                 | Community (OSS) | ghcr.io/ahrtr                         | etcd-defrag                     | v0.48.0            | Conditional |
 | External Secrets            | Community (OSS) | ghcr.io/external-secrets              | external-secrets                | v2.8.0             | Optional    |
 | Grafana                     | Community (OSS) | docker.io/grafana                     | grafana                         | 13.1.1             | Optional    |
 | Kata Containers             | Community (OSS) | quay.io/kata-containers               | kata-deploy                     | 3.32.0             | Optional    |

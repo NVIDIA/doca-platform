@@ -704,7 +704,6 @@ endif
 		--set controllerManager.image.repository=$(DPF_SYSTEM_IMAGE)\
 		--set controllerManager.image.tag=$(TAG) \
 		--set imagePullSecrets[0].name=dpf-pull-secret \
-		--set kamajiEtcdDefrag.namespaceOverride=$(TEST_DEPLOY_PREREQS_NAMESPACE) \
 		dpf-operator $(OPERATOR_HELM_CHART)
 
 	# Deploy monitoring tools.
@@ -923,8 +922,6 @@ verify-manifest-operator: helm-package-operator helm $(ARTIFACTS_RENDERED_MANIFE
 	 --set controllerManager.image.tag=$(TAG)@sha256:A \
 	 --set controllerManager.resources.limits.cpu=200m \
 	 --set controllerManager.resources.limits.memory=256Mi \
-	 --set kamajiEtcdDefrag.resources.limits.cpu=200m \
-	 --set kamajiEtcdDefrag.resources.limits.memory=256Mi \
 	  > $(ARTIFACTS_RENDERED_MANIFESTS_DIR)/dpf-operator-$(TAG).yaml
 	$Q RENDERED_MANIFEST="$(ARTIFACTS_RENDERED_MANIFESTS_DIR)/dpf-operator-$(TAG).yaml" \
 	  MANIFEST_NAME="dpf-operator" \

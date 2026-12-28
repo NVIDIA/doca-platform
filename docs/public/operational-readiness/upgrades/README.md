@@ -15,6 +15,8 @@ when breaking changes are allowed, see the [DPF Compatibility Policy](compatibil
 
 Before starting the upgrade process, ensure you have the
 following [Helm Prerequisites](../../getting-started/helm-prerequisites.md) installed and configured.
+If you use Kamaji, follow [Upgrading an existing Kamaji installation](../../getting-started/helm-prerequisites.md#upgrading-an-existing-kamaji-installation)
+before upgrading the DPF operator chart.
 
 Further prerequisites include:
 

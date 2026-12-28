@@ -6,13 +6,13 @@
 
 # Namespaces for the releases that DPF supports running outside dpf-operator-system.
 #
-# Overriding a namespace here is not sufficient on its own, each of these also requires
-# matching DPF operator configuration. See the "Running <component> in a separate namespace"
-# sections in docs/public/getting-started/helm-prerequisites.md.
+# Overriding a namespace here is not sufficient on its own for argoCD and kubeStateMetrics,
+# they also require matching DPF operator configuration. See the "Running <component> in a
+# separate namespace" sections in docs/public/getting-started/helm-prerequisites.md.
 namespaces:
   # argoCD additionally requires spec.overrides.argoCDNamespace in the DPFOperatorConfig.
   argoCD: dpf-operator-system
-  # kamaji additionally requires kamajiEtcdDefrag.namespaceOverride in the DPF operator Helm values.
+  # kamaji needs no DPF operator configuration.
   kamaji: dpf-operator-system
   # kubeStateMetrics additionally requires kubeStateMetricsCRDMetrics.namespaceOverride in the
   # DPF operator Helm values.

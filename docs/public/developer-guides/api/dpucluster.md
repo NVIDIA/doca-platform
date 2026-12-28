@@ -120,8 +120,8 @@ One `DataStore` per DPUCluster of type `kamaji` is recommended. A shared etcd ca
 ideal for production deployments. Creating a DPUCluster whose `DataStore`, including `default`, is already used by
 another DPUCluster succeeds with a warning.
 
-The etcd defragmentation CronJob of the DPF operator chart only covers the default `kamaji-etcd`. Whoever installs a
-dedicated etcd must also run its defragmentation.
+Kamaji defragments a dedicated etcd installed with the same values, see
+[Kamaji etcd defragmentation](../../getting-started/helm-prerequisites.md#kamaji-etcd-defragmentation).
 
 ### Multiple DPUClusters
 

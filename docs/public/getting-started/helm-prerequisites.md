@@ -93,31 +93,51 @@ for more details.
 
 ## Running Kamaji in a separate namespace
 
-DPF supports running Kamaji and its etcd datastore in a namespace other than `dpf-operator-system`. The Kamaji
-controller itself needs no DPF configuration, as long as it watches all namespaces (the chart default):
+DPF supports running Kamaji and its etcd datastore in a namespace other than `dpf-operator-system`. It needs no DPF
+configuration, as long as the Kamaji controller watches all namespaces (the chart default):
 
 - The `TenantControlPlane` for a DPU cluster is created in the namespace of the `DPUCluster` object, not in the
   namespace where Kamaji is installed.
 - The `DataStore` referenced by DPF is cluster scoped, so the `default` datastore created by the `kamaji-etcd`
   chart resolves regardless of the namespace it was installed in.
+- Kamaji runs the etcd defragmentation of a `DataStore` itself, see
+  [Kamaji etcd defragmentation](#kamaji-etcd-defragmentation).
 
-What does need configuration is the etcd defragmentation CronJob shipped by the DPF operator chart. It connects to
-the `kamaji-etcd` StatefulSet by its in-cluster DNS name and mounts the etcd client certificates, which only exist
-in the namespace where `kamaji-etcd` is installed. If it is deployed in `dpf-operator-system` while `kamaji-etcd`
-lives elsewhere, its Pods cannot mount those Secrets and no defragmentation happens.
+## Kamaji etcd defragmentation
 
-Set `kamajiEtcdDefrag.namespaceOverride` in the DPF operator Helm values to the namespace where `kamaji-etcd` is
-installed:
+Kamaji defragments the etcd members of a `DataStore` on the schedule set in its `spec.defragmentation`. The Kamaji
+values below set it for the `default` DataStore with `kamaji-etcd.datastore.defragmentation`: every day at midnight,
+for each member that uses more than 80% of its quota or has more than 200 MiB of free space in its database file.
+See [DataStore defragmentation](https://kamaji.clastix.io/guides/datastore-defragmentation/) for the settings and
+the status Kamaji reports.
 
-```yaml
-kamajiEtcdDefrag:
-  # The namespace where kamaji-etcd is installed.
-  namespaceOverride: kamaji-system
-```
+A dedicated etcd installed with the same `kamaji-etcd` values is defragmented the same way. A standalone
+`kamaji-etcd` chart needs version 0.19.0 or later for `datastore.defragmentation`.
 
-If the `kamaji-etcd` release name, replica count, or client port differ from the defaults, set
-`kamajiEtcdDefrag.releaseName`, `kamajiEtcdDefrag.replicas`, and `kamajiEtcdDefrag.clientPort` to match, as they are
-used to build the etcd endpoint list and the certificate Secret names.
+### Upgrading an existing Kamaji installation
+
+**1.** Apply the CRDs from the target Kamaji chart **before** running `helmfile apply`, `helmfile sync`, or a manual
+   `helm upgrade` for Kamaji. Older DataStore CRDs do not support `spec.defragmentation`. Helm does not upgrade
+   CRDs from the chart's `crds/` directory, and `helmfile apply` can validate the manifests before its hooks run.
+   For the bundled Kamaji chart, run from the DPF repository root:
+
+   ```bash
+   ./deploy/helmfiles/hooks/apply-crds.sh oci://ghcr.io/nvidia/charts/kamaji 1.5.1-etcd.3.5.37-0.19.0
+   ```
+
+**2.** Upgrade Kamaji before upgrading the DPF operator chart, which removes the old etcd defragmentation CronJob.
+   The old DPF operator values under `kamajiEtcdDefrag` no longer have any effect. Start with the
+   `kamaji-etcd.datastore.defragmentation` settings shown below and apply any overrides to the Kamaji values:
+
+   - If you set `kamajiEtcdDefrag.enabled: false`, set `kamaji-etcd.datastore.defragmentation.schedule` to `""` in
+     the Kamaji values. An empty schedule keeps Kamaji-managed defragmentation disabled, including when an external
+     job already defragments the datastore.
+   - Otherwise, if you customized `kamajiEtcdDefrag.schedule` or `kamajiEtcdDefrag.defragRule`, copy them to
+     `kamaji-etcd.datastore.defragmentation.schedule` and `kamaji-etcd.datastore.defragmentation.rule`, respectively.
+
+**3.** If defragmentation is enabled, verify that the `default` DataStore has the expected
+   `spec.defragmentation.schedule` and that Kamaji has created a defragmentation CronJob for it in the Kamaji
+   namespace before upgrading the DPF operator chart.
 
 ## Installation Options
 
@@ -629,6 +649,29 @@ kamaji-etcd:
     annotations:
       helm.sh/resource-policy: keep
     name: default
+    # Kamaji defragments the etcd members on this schedule, see
+    # https://kamaji.clastix.io/guides/datastore-defragmentation/
+    defragmentation:
+      schedule: "0 0 * * *"
+      rule: "dbQuotaUsage > 0.8 || dbSize - dbSizeInUse > 200*1024*1024"
+      image: ghcr.io/ahrtr/etcd-defrag:v0.48.0@sha256:7b579eff06a7e2feeb16360f67a7540dfa1b8365456df417b80df94b3f9b44b5
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: "node-role.kubernetes.io/master"
+                    operator: Exists
+              - matchExpressions:
+                  - key: "node-role.kubernetes.io/control-plane"
+                    operator: Exists
+      tolerations:
+        - key: node-role.kubernetes.io/master
+          operator: Exists
+          effect: NoSchedule
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
 image:
   repository: ghcr.io/nvidia/kamaji
   tag: v1.37.0-26.12.4

@@ -77,6 +77,29 @@ kamaji-etcd:
     annotations:
       helm.sh/resource-policy: keep
     name: default
+    # Kamaji defragments the etcd members on this schedule, see
+    # https://kamaji.clastix.io/guides/datastore-defragmentation/
+    defragmentation:
+      schedule: "0 0 * * *"
+      rule: "dbQuotaUsage > 0.8 || dbSize - dbSizeInUse > 200*1024*1024"
+      image: ghcr.io/ahrtr/etcd-defrag:v0.48.0@sha256:7b579eff06a7e2feeb16360f67a7540dfa1b8365456df417b80df94b3f9b44b5
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: "node-role.kubernetes.io/master"
+                    operator: Exists
+              - matchExpressions:
+                  - key: "node-role.kubernetes.io/control-plane"
+                    operator: Exists
+      tolerations:
+        - key: node-role.kubernetes.io/master
+          operator: Exists
+          effect: NoSchedule
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
 image:
   repository: ghcr.io/nvidia/kamaji
   tag: v1.37.0-26.12.4
