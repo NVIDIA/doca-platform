@@ -149,7 +149,7 @@ func TestSetDPUReadySummary(t *testing.T) {
 		}
 	}
 
-	t.Run("reports the phase on Provisioned and Ready False while the DPU is progressing", func(t *testing.T) {
+	t.Run("sets Provisioned and Ready False while the DPU is progressing", func(t *testing.T) {
 		g := NewWithT(t)
 		dpu := newConditionsTestDPU(provisioningv1.DPUOSInstalling)
 		conditions.EnsureConditions(dpu, provisioningv1.DPUConditions)
@@ -157,7 +157,7 @@ func TestSetDPUReadySummary(t *testing.T) {
 		setDPUReadySummary(dpu)
 
 		provisioned := expectCondition(g, dpu, provisioningv1.DPUCondProvisioned, metav1.ConditionFalse, "Pending")
-		g.Expect(provisioned.Message).To(Equal(string(provisioningv1.DPUOSInstalling)))
+		g.Expect(provisioned.Message).To(Equal(dpuNotProvisionedMessage))
 		ready := expectCondition(g, dpu, provisioningv1.DPUCondReady, metav1.ConditionFalse, "Pending")
 		g.Expect(ready.Message).To(ContainSubstring("* Provisioned"))
 	})

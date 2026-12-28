@@ -30,6 +30,7 @@ const (
 	dpuDeletingMessage        = "DPU is being deleted"
 	dpuErrorPhaseMessage      = "DPU is in the Error phase"
 	dpuNotInReadyPhaseMessage = "DPU is not in the Ready phase"
+	dpuNotProvisionedMessage  = "DPU provisioning is not complete"
 )
 
 // seedDPUHealthConditions sets the health conditions True on a DPU that an earlier release left
@@ -77,7 +78,7 @@ func setProvisionedCondition(dpu *provisioningv1.DPU) {
 	case phase == provisioningv1.DPUReady:
 		conditions.AddTrue(dpu, provisioned)
 	default:
-		conditions.AddFalse(dpu, provisioned, conditions.ReasonPending, conditions.ConditionMessage(phase))
+		conditions.AddFalse(dpu, provisioned, conditions.ReasonPending, dpuNotProvisionedMessage)
 	}
 }
 

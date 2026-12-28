@@ -1407,7 +1407,6 @@ func expectClusterConfigFromNode(obj *provisioningv1.DPU) {
 			cond := meta.FindStatusCondition(obj.Status.Conditions, string(provisioningv1.DPUCondProvisioned))
 			g.Expect(cond).NotTo(BeNil())
 			g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
-			g.Expect(cond.Message).To(Equal(string(provisioningv1.DPUClusterConfig)))
 		case provisioningv1.DPUServiceReadiness:
 			g.Expect(obj.Status.PreviousPhase).To(Equal(provisioningv1.DPUClusterConfig))
 		default:
