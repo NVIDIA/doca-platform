@@ -3299,6 +3299,20 @@ func (in *UpgradePolicy) DeepCopyInto(out *UpgradePolicy) {
 		*out = new(bool)
 		**out = **in
 	}
+	if in.NodeLabels != nil {
+		in, out := &in.NodeLabels, &out.NodeLabels
+		*out = make(map[string]string, len(*in))
+		for key, val := range *in {
+			(*out)[key] = val
+		}
+	}
+	if in.NodeAnnotations != nil {
+		in, out := &in.NodeAnnotations, &out.NodeAnnotations
+		*out = make(map[string]string, len(*in))
+		for key, val := range *in {
+			(*out)[key] = val
+		}
+	}
 	if in.NodeMaintenanceAdditionalRequestors != nil {
 		in, out := &in.NodeMaintenanceAdditionalRequestors, &out.NodeMaintenanceAdditionalRequestors
 		*out = make([]string, len(*in))

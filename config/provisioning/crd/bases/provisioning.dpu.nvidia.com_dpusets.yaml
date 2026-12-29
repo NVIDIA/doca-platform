@@ -192,14 +192,20 @@ spec:
                           nodeAnnotations:
                             additionalProperties:
                               type: string
-                            description: NodeAnnotations specifies the annotations
-                              to be added to the node.
+                            description: |-
+                              NodeAnnotations specifies the annotations to be added to the DPU cluster
+                              node. They are applied with the same rule as NodeLabels. Annotations that
+                              should trigger Node Effect go in nodeEffect.nodeAnnotations.
                             type: object
                           nodeLabels:
                             additionalProperties:
                               type: string
-                            description: NodeLabels specifies the labels to be added
-                              to the node.
+                            description: |-
+                              NodeLabels specifies the labels to be added to the DPU cluster node.
+                              They are applied as soon as they change, once the DPU has joined the
+                              DPU cluster and its node is Ready. A change never triggers Node Effect.
+                              Labels that should trigger Node Effect go in
+                              nodeEffect.nodeLabels instead. A key must not be set in both.
                             type: object
                           selector:
                             description: |-
@@ -268,11 +274,14 @@ spec:
                           the Node
                         properties:
                           applyOnLabelChange:
-                            default: false
                             description: |-
-                              Apply node effect when labels change on the DPU object
-                              When set to true, label changes in Ready state will trigger node effect
-                              logic
+                              ApplyOnLabelChange makes cluster.nodeLabels and cluster.nodeAnnotations
+                              trigger Node Effect when they change. It is only honored when neither
+                              nodeEffect.nodeLabels nor nodeEffect.nodeAnnotations is set, and is
+                              ignored otherwise.
+
+                              Deprecated: This field is deprecated and will be removed with v31.0.0.
+                              Use nodeEffect.nodeLabels and nodeEffect.nodeAnnotations instead.
                             type: boolean
                           customAction:
                             description: |-
@@ -313,6 +322,25 @@ spec:
                           noEffect:
                             description: Do not do any action on the DPU node
                             type: boolean
+                          nodeAnnotations:
+                            additionalProperties:
+                              type: string
+                            description: |-
+                              NodeAnnotations are annotations applied to the DPU cluster node
+                              that trigger Node Effect when they change, with the same rules as
+                              NodeLabels. A key must not be set in both
+                              cluster.nodeAnnotations and this field.
+                            type: object
+                          nodeLabels:
+                            additionalProperties:
+                              type: string
+                            description: |-
+                              NodeLabels are labels applied to the DPU cluster node that
+                              trigger Node Effect when they change. A change in Ready state runs the
+                              configured Node Effect (for example, draining the node when drain: true),
+                              then the labels are applied in ClusterConfig.
+                              A key must not be set in both cluster.nodeLabels and this field.
+                            type: object
                           nodeMaintenanceAdditionalRequestors:
                             description: |-
                               Additional requestors to be added to the NvidiaNodeMaintenance CR when
@@ -371,6 +399,16 @@ spec:
                     - message: exactly one of dpuFlavor or dpuFlavorTemplate must
                         be set
                       rule: has(self.dpuFlavor) != has(self.dpuFlavorTemplate)
+                    - message: a label key must not be set in both cluster.nodeLabels
+                        and nodeEffect.nodeLabels
+                      rule: '!has(self.cluster) || !has(self.cluster.nodeLabels) ||
+                        !has(self.nodeEffect.nodeLabels) || self.nodeEffect.nodeLabels.all(k,
+                        !(k in self.cluster.nodeLabels))'
+                    - message: an annotation key must not be set in both cluster.nodeAnnotations
+                        and nodeEffect.nodeAnnotations
+                      rule: '!has(self.cluster) || !has(self.cluster.nodeAnnotations)
+                        || !has(self.nodeEffect.nodeAnnotations) || self.nodeEffect.nodeAnnotations.all(k,
+                        !(k in self.cluster.nodeAnnotations))'
                 type: object
               strategy:
                 description: |-

@@ -2225,3 +2225,364 @@ var _ = Describe("DPUSetReconciler validateDPUSet", func() {
 		Expect(err).NotTo(HaveOccurred())
 	})
 })
+
+var _ = Describe("DPUSetReconciler disruptive node labels and annotations", func() {
+	var (
+		ctx    context.Context
+		scheme *runtime.Scheme
+	)
+
+	BeforeEach(func() {
+		ctx = context.Background()
+		scheme = runtime.NewScheme()
+		Expect(provisioningv1.AddToScheme(scheme)).To(Succeed())
+	})
+
+	newDPUSet := func(cluster *provisioningv1.ClusterSpec, nodeEffect provisioningv1.NodeEffect) *provisioningv1.DPUSet {
+		return &provisioningv1.DPUSet{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "set",
+				Namespace: testNamespace,
+				UID:       "set-uid",
+				Labels:    map[string]string{cutil.DPUSetDPUTemplateSpecHashLabelKey: "current"},
+			},
+			Spec: provisioningv1.DPUSetSpec{DPUTemplate: provisioningv1.DPUTemplate{
+				Spec: provisioningv1.DPUTemplateSpec{DPUFlavor: ptr.To("flavor"), Cluster: cluster, NodeEffect: nodeEffect},
+			}},
+		}
+	}
+
+	disruptive := func(labels, annotations map[string]string) provisioningv1.NodeEffect {
+		return provisioningv1.NodeEffect{UpgradePolicy: provisioningv1.UpgradePolicy{
+			NodeLabels:      labels,
+			NodeAnnotations: annotations,
+		}}
+	}
+
+	newDPUDevice := func(cluster *provisioningv1.DPUDeviceClusterSpec) provisioningv1.DPUDevice {
+		return provisioningv1.DPUDevice{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "device",
+				Namespace: testNamespace,
+				Labels:    map[string]string{provisioningv1.DPUNodeNameLabel: "node"},
+			},
+			Spec: provisioningv1.DPUDeviceSpec{Cluster: cluster},
+		}
+	}
+
+	Describe("applyOnLabelChange sync from the DPUSet template", func() {
+		// syncApplyOnLabelChange runs UpdateDPUs for one existing DPU whose deprecated flag is dpuFlag, against a
+		// DPUSet template whose flag is templateFlag, and returns the DPU afterwards with its resource version.
+		syncApplyOnLabelChange := func(dpuFlag, templateFlag *bool) (*provisioningv1.DPU, string) {
+			nodeEffect := provisioningv1.NodeEffect{UpgradePolicy: provisioningv1.UpgradePolicy{ApplyOnLabelChange: templateFlag}} //nolint:staticcheck
+			dpuSet := newDPUSet(&provisioningv1.ClusterSpec{}, nodeEffect)
+			device := newDPUDevice(nil)
+			dpu := &provisioningv1.DPU{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "dpu",
+					Namespace: testNamespace,
+				},
+				Spec: provisioningv1.DPUSpec{DPUDeviceName: "device"},
+			}
+			dpu.Spec.NodeEffect.UpgradePolicy.ApplyOnLabelChange = dpuFlag //nolint:staticcheck
+			fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(dpu).Build()
+			before := &provisioningv1.DPU{}
+			Expect(fakeClient.Get(ctx, client.ObjectKeyFromObject(dpu), before)).To(Succeed())
+			reconciler := &DPUSetReconciler{Client: fakeClient, Scheme: scheme}
+
+			_, err := reconciler.UpdateDPUs(ctx, dpuSet,
+				map[string]provisioningv1.DPU{"device": *dpu}, map[string]provisioningv1.DPUDevice{"device": device})
+			Expect(err).NotTo(HaveOccurred())
+
+			got := &provisioningv1.DPU{}
+			Expect(fakeClient.Get(ctx, client.ObjectKeyFromObject(dpu), got)).To(Succeed())
+			return got, before.ResourceVersion
+		}
+
+		It("copies a true template value to an existing DPU that has none", func() {
+			got, _ := syncApplyOnLabelChange(nil, ptr.To(true))
+			Expect(got.Spec.NodeEffect.UpgradePolicy.ApplyOnLabelChange).To(Equal(ptr.To(true))) //nolint:staticcheck
+		})
+
+		It("clears a DPU flag that the template no longer sets", func() {
+			got, _ := syncApplyOnLabelChange(ptr.To(true), nil)
+			Expect(got.Spec.NodeEffect.UpgradePolicy.ApplyOnLabelChange).To(BeNil()) //nolint:staticcheck
+		})
+
+		It("does not patch a DPU whose effective value is unchanged, even when nil and false differ", func() {
+			got, before := syncApplyOnLabelChange(ptr.To(false), nil)
+			Expect(got.ResourceVersion).To(Equal(before), "the DPU must not be patched")
+		})
+	})
+
+	Context("UpdateDPUs", func() {
+		type testCase struct {
+			// What the DPU has before the update.
+			phase                                provisioningv1.DPUPhase
+			dpuLabels, dpuAnnotations            map[string]string
+			dpuDisruptiveLabels, dpuDisruptiveAn map[string]string
+			lastLabels, lastAnnotations          string
+			// What the DPUSet template and DPUDevice want.
+			template   *provisioningv1.ClusterSpec
+			nodeEffect provisioningv1.NodeEffect
+			device     *provisioningv1.DPUDeviceClusterSpec
+			// What the DPU should look like afterwards. With unchanged set, the DPU must not be patched at all.
+			unchanged                           bool
+			wantLabels, wantAnnotations         map[string]string
+			wantDisruptiveLabels, wantDisruptAn map[string]string
+		}
+
+		DescribeTable("should propagate the template's disruptive maps to an existing DPU",
+			func(tc testCase) {
+				dpuSet := newDPUSet(tc.template, tc.nodeEffect)
+				device := newDPUDevice(tc.device)
+				dpu := &provisioningv1.DPU{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:        "dpu",
+						Namespace:   testNamespace,
+						Labels:      map[string]string{cutil.DPUSetDPUTemplateSpecHashLabelKey: "current"},
+						Annotations: map[string]string{},
+					},
+					Spec:   provisioningv1.DPUSpec{DPUDeviceName: "device"},
+					Status: provisioningv1.DPUStatus{Phase: tc.phase},
+				}
+				dpu.Spec.Cluster.NodeLabels = tc.dpuLabels
+				dpu.Spec.Cluster.NodeAnnotations = tc.dpuAnnotations
+				dpu.Spec.NodeEffect.UpgradePolicy.NodeLabels = tc.dpuDisruptiveLabels
+				dpu.Spec.NodeEffect.UpgradePolicy.NodeAnnotations = tc.dpuDisruptiveAn
+				if tc.lastLabels != "" {
+					dpu.Annotations[cutil.LastAppliedLabelsOnDPUKey] = tc.lastLabels
+				}
+				if tc.lastAnnotations != "" {
+					dpu.Annotations[cutil.LastAppliedAnnotationsOnDPUKey] = tc.lastAnnotations
+				}
+				fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(dpu).Build()
+				before := &provisioningv1.DPU{}
+				Expect(fakeClient.Get(ctx, client.ObjectKeyFromObject(dpu), before)).To(Succeed())
+				reconciler := &DPUSetReconciler{Client: fakeClient, Scheme: scheme}
+
+				_, err := reconciler.UpdateDPUs(ctx, dpuSet,
+					map[string]provisioningv1.DPU{"device": *dpu}, map[string]provisioningv1.DPUDevice{"device": device})
+				Expect(err).NotTo(HaveOccurred())
+
+				got := &provisioningv1.DPU{}
+				Expect(fakeClient.Get(ctx, client.ObjectKeyFromObject(dpu), got)).To(Succeed())
+				if tc.unchanged {
+					Expect(got.ResourceVersion).To(Equal(before.ResourceVersion), "the DPU must not be patched")
+					return
+				}
+				Expect(got.Spec.Cluster.NodeLabels).To(Equal(tc.wantLabels))
+				Expect(got.Spec.Cluster.NodeAnnotations).To(Equal(tc.wantAnnotations))
+				Expect(got.Spec.NodeEffect.UpgradePolicy.NodeLabels).To(Equal(tc.wantDisruptiveLabels))
+				Expect(got.Spec.NodeEffect.UpgradePolicy.NodeAnnotations).To(Equal(tc.wantDisruptAn))
+				for k := range got.Spec.NodeEffect.UpgradePolicy.NodeLabels {
+					Expect(got.Spec.Cluster.NodeLabels).NotTo(HaveKey(k), "a key must never be in both nodeLabels and nodeEffect.nodeLabels")
+				}
+				for k := range got.Spec.NodeEffect.UpgradePolicy.NodeAnnotations {
+					Expect(got.Spec.Cluster.NodeAnnotations).NotTo(HaveKey(k), "a key must never be in both nodeAnnotations and nodeEffect.nodeAnnotations")
+				}
+			},
+			Entry("adds disruptive labels and annotations to a Ready DPU and leaves the immediate maps alone", testCase{
+				phase:      provisioningv1.DPUReady,
+				dpuLabels:  map[string]string{"a": "1"},
+				lastLabels: `{"a":"1"}`,
+				template:   &provisioningv1.ClusterSpec{NodeLabels: map[string]string{"a": "1"}},
+				nodeEffect: disruptive(map[string]string{"d": "1"}, map[string]string{"da": "2"}),
+
+				wantLabels:           map[string]string{"a": "1"},
+				wantDisruptiveLabels: map[string]string{"d": "1"},
+				wantDisruptAn:        map[string]string{"da": "2"},
+			}),
+			Entry("adds disruptive labels to a DPU that is not Ready", testCase{
+				phase:      provisioningv1.DPUNodeEffect,
+				dpuLabels:  map[string]string{"a": "1"},
+				lastLabels: `{"a":"1"}`,
+				template:   &provisioningv1.ClusterSpec{NodeLabels: map[string]string{"a": "1"}},
+				nodeEffect: disruptive(map[string]string{"d": "1"}, nil),
+
+				wantLabels:           map[string]string{"a": "1"},
+				wantDisruptiveLabels: map[string]string{"d": "1"},
+			}),
+			Entry("changes the value of a disruptive label", testCase{
+				phase:               provisioningv1.DPUReady,
+				dpuLabels:           map[string]string{"a": "1"},
+				lastLabels:          `{"a":"1"}`,
+				dpuDisruptiveLabels: map[string]string{"d": "old"},
+				template:            &provisioningv1.ClusterSpec{NodeLabels: map[string]string{"a": "1"}},
+				nodeEffect:          disruptive(map[string]string{"d": "new"}, nil),
+
+				wantLabels:           map[string]string{"a": "1"},
+				wantDisruptiveLabels: map[string]string{"d": "new"},
+			}),
+			Entry("removes disruptive labels and annotations that are no longer desired", testCase{
+				phase:               provisioningv1.DPUReady,
+				dpuLabels:           map[string]string{"a": "1"},
+				lastLabels:          `{"a":"1"}`,
+				dpuDisruptiveLabels: map[string]string{"gone": "x", "keep": "y"},
+				dpuDisruptiveAn:     map[string]string{"gone": "x"},
+				template:            &provisioningv1.ClusterSpec{NodeLabels: map[string]string{"a": "1"}},
+				nodeEffect:          disruptive(map[string]string{"keep": "y"}, nil),
+
+				wantLabels:           map[string]string{"a": "1"},
+				wantDisruptiveLabels: map[string]string{"keep": "y"},
+			}),
+			Entry("removes all disruptive labels", testCase{
+				phase:               provisioningv1.DPUReady,
+				dpuLabels:           map[string]string{"a": "1"},
+				lastLabels:          `{"a":"1"}`,
+				dpuDisruptiveLabels: map[string]string{"gone": "x"},
+				template:            &provisioningv1.ClusterSpec{NodeLabels: map[string]string{"a": "1"}},
+
+				wantLabels: map[string]string{"a": "1"},
+			}),
+			Entry("moves a key from nodeLabels to nodeEffect.nodeLabels in one patch on a DPU that is not Ready", testCase{
+				phase:      provisioningv1.DPUError,
+				dpuLabels:  map[string]string{"a": "1", "m": "v"},
+				lastLabels: `{"a":"1","m":"v"}`,
+				template:   &provisioningv1.ClusterSpec{NodeLabels: map[string]string{"a": "1"}},
+				nodeEffect: disruptive(map[string]string{"m": "v"}, nil),
+
+				wantLabels:           map[string]string{"a": "1"},
+				wantDisruptiveLabels: map[string]string{"m": "v"},
+			}),
+			Entry("moves a key from nodeEffect.nodeLabels to nodeLabels in one patch", testCase{
+				phase:               provisioningv1.DPUReady,
+				dpuLabels:           map[string]string{"a": "1"},
+				lastLabels:          `{"a":"1"}`,
+				dpuDisruptiveLabels: map[string]string{"m": "v"},
+				template:            &provisioningv1.ClusterSpec{NodeLabels: map[string]string{"a": "1", "m": "v"}},
+
+				wantLabels: map[string]string{"a": "1", "m": "v"},
+			}),
+			Entry("moves an annotation from nodeAnnotations to nodeEffect.nodeAnnotations in one patch", testCase{
+				phase:           provisioningv1.DPUReady,
+				dpuAnnotations:  map[string]string{"m": "v"},
+				lastAnnotations: `{"m":"v"}`,
+				template:        &provisioningv1.ClusterSpec{},
+				nodeEffect:      disruptive(nil, map[string]string{"m": "v"}),
+
+				wantDisruptAn: map[string]string{"m": "v"},
+			}),
+			Entry("does not take the disruptive maps from the DPUDevice", testCase{
+				phase:      provisioningv1.DPUReady,
+				dpuLabels:  map[string]string{"a": "1", "r": "12"},
+				lastLabels: `{"a":"1","r":"12"}`,
+				template:   &provisioningv1.ClusterSpec{NodeLabels: map[string]string{"a": "1"}},
+				device:     &provisioningv1.DPUDeviceClusterSpec{NodeLabels: map[string]string{"r": "12"}},
+				nodeEffect: disruptive(map[string]string{"d": "1"}, nil),
+
+				wantLabels:           map[string]string{"a": "1", "r": "12"},
+				wantDisruptiveLabels: map[string]string{"d": "1"},
+			}),
+			Entry("does nothing when the disruptive maps are unchanged", testCase{
+				phase:               provisioningv1.DPUReady,
+				dpuLabels:           map[string]string{"a": "1"},
+				lastLabels:          `{"a":"1"}`,
+				dpuDisruptiveLabels: map[string]string{"d": "1"},
+				dpuDisruptiveAn:     map[string]string{"da": "2"},
+				template:            &provisioningv1.ClusterSpec{NodeLabels: map[string]string{"a": "1"}},
+				nodeEffect:          disruptive(map[string]string{"d": "1"}, map[string]string{"da": "2"}),
+				unchanged:           true,
+			}),
+			Entry("does nothing when there are no disruptive maps", testCase{
+				phase:      provisioningv1.DPUReady,
+				dpuLabels:  map[string]string{"a": "1"},
+				lastLabels: `{"a":"1"}`,
+				template:   &provisioningv1.ClusterSpec{NodeLabels: map[string]string{"a": "1"}},
+				unchanged:  true,
+			}),
+		)
+
+		DescribeTable("should reject a key set in both an immediate and a disruptive map",
+			func(template *provisioningv1.ClusterSpec, nodeEffect provisioningv1.NodeEffect, deviceCluster *provisioningv1.DPUDeviceClusterSpec, wantErr string) {
+				// The CRD validation only sees one object at a time, so the merged result has to be checked too.
+				dpuSet := newDPUSet(template, nodeEffect)
+				device := newDPUDevice(deviceCluster)
+				dpu := &provisioningv1.DPU{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "dpu",
+						Namespace: testNamespace,
+						Labels:    map[string]string{cutil.DPUSetDPUTemplateSpecHashLabelKey: "current"},
+					},
+					Spec: provisioningv1.DPUSpec{DPUDeviceName: "device"},
+				}
+				fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(dpu).Build()
+				reconciler := &DPUSetReconciler{Client: fakeClient, Scheme: scheme}
+
+				_, err := reconciler.UpdateDPUs(ctx, dpuSet,
+					map[string]provisioningv1.DPU{"device": *dpu}, map[string]provisioningv1.DPUDevice{"device": device})
+				Expect(err).To(MatchError(ContainSubstring(wantErr)))
+
+				Expect(reconciler.validateDPUClusterMetadata(dpuSet, map[string]provisioningv1.DPUDevice{"device": device})).
+					To(MatchError(ContainSubstring(wantErr)))
+			},
+			Entry("label set on the DPUDevice and in the template's disruptive labels",
+				&provisioningv1.ClusterSpec{},
+				disruptive(map[string]string{"k": "v"}, nil),
+				&provisioningv1.DPUDeviceClusterSpec{NodeLabels: map[string]string{"k": "v"}},
+				"must not be set in both nodeLabels and nodeEffect.nodeLabels",
+			),
+			Entry("label set in the template's nodeLabels and disruptive labels",
+				&provisioningv1.ClusterSpec{NodeLabels: map[string]string{"k": "v"}},
+				disruptive(map[string]string{"k": "v"}, nil),
+				nil,
+				"must not be set in both nodeLabels and nodeEffect.nodeLabels",
+			),
+			Entry("annotation set on the DPUDevice and in the template's disruptive annotations",
+				&provisioningv1.ClusterSpec{},
+				disruptive(nil, map[string]string{"k": "v"}),
+				&provisioningv1.DPUDeviceClusterSpec{NodeAnnotations: map[string]string{"k": "v"}},
+				"must not be set in both nodeAnnotations and nodeEffect.nodeAnnotations",
+			),
+		)
+	})
+
+	Context("createDPU", func() {
+		DescribeTable("should give a new DPU the template's disruptive maps and start it in sync",
+			func(template *provisioningv1.ClusterSpec, nodeEffect provisioningv1.NodeEffect, deviceCluster *provisioningv1.DPUDeviceClusterSpec, wantDisruptiveLabels, wantDisruptiveAnnotations map[string]string) {
+				dpuSet := newDPUSet(template, nodeEffect)
+				device := newDPUDevice(deviceCluster)
+				fakeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+				reconciler := &DPUSetReconciler{Client: fakeClient, Scheme: scheme, Recorder: record.NewFakeRecorder(1)}
+
+				Expect(reconciler.createDPU(ctx, dpuSet, &device)).To(Succeed())
+
+				dpuList := &provisioningv1.DPUList{}
+				Expect(fakeClient.List(ctx, dpuList, client.InNamespace(testNamespace))).To(Succeed())
+				Expect(dpuList.Items).To(HaveLen(1))
+				created := dpuList.Items[0]
+				Expect(created.Spec.NodeEffect.UpgradePolicy.NodeLabels).To(Equal(wantDisruptiveLabels))
+				Expect(created.Spec.NodeEffect.UpgradePolicy.NodeAnnotations).To(Equal(wantDisruptiveAnnotations))
+				Expect(created.Spec.Cluster.NodeLabels).To(HaveKeyWithValue("a", "1"))
+				for k := range wantDisruptiveLabels {
+					Expect(created.Spec.Cluster.NodeLabels).NotTo(HaveKey(k))
+				}
+
+				By("running an update, which must not patch the DPU again")
+				_, err := reconciler.UpdateDPUs(ctx, dpuSet,
+					map[string]provisioningv1.DPU{"device": created}, map[string]provisioningv1.DPUDevice{"device": device})
+				Expect(err).NotTo(HaveOccurred())
+
+				after := &provisioningv1.DPU{}
+				Expect(fakeClient.Get(ctx, client.ObjectKeyFromObject(&created), after)).To(Succeed())
+				Expect(after.ResourceVersion).To(Equal(created.ResourceVersion))
+				Expect(after.Spec.NodeEffect.UpgradePolicy.NodeLabels).To(Equal(wantDisruptiveLabels))
+				Expect(after.Spec.NodeEffect.UpgradePolicy.NodeAnnotations).To(Equal(wantDisruptiveAnnotations))
+			},
+			Entry("disruptive labels and annotations from the template",
+				&provisioningv1.ClusterSpec{NodeLabels: map[string]string{"a": "1"}},
+				disruptive(map[string]string{"d": "1"}, map[string]string{"da": "2"}),
+				&provisioningv1.DPUDeviceClusterSpec{NodeLabels: map[string]string{"r": "12"}},
+				map[string]string{"d": "1"},
+				map[string]string{"da": "2"},
+			),
+			Entry("no disruptive maps",
+				&provisioningv1.ClusterSpec{NodeLabels: map[string]string{"a": "1"}},
+				provisioningv1.NodeEffect{},
+				nil,
+				map[string]string(nil),
+				map[string]string(nil),
+			),
+		)
+	})
+})

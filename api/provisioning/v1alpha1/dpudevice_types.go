@@ -426,7 +426,8 @@ type DPUDeviceSpec struct {
 // DPUDevice to the DPU and cluster node.
 type DPUDeviceClusterSpec struct {
 	// NodeLabels specifies labels to be added to the DPU cluster node for
-	// this device.
+	// this device. They are applied immediately, with the same rules as
+	// DPUSet cluster.nodeLabels.
 	// +optional
 	NodeLabels map[string]string `json:"nodeLabels,omitempty"`
 	// NodeAnnotations specifies annotations to be added to the DPU cluster node

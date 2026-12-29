@@ -122,7 +122,7 @@ var _ = Describe("DPU: Node Effect Removal", func() {
 		It("should transition to DPUReady when NoEffect is set", func() {
 			dpu := createBasicDPU(
 				nil,
-				provisioningv1.NodeEffect{Action: provisioningv1.Action{NoEffect: ptr.To(true)}, UpgradePolicy: provisioningv1.UpgradePolicy{ApplyOnLabelChange: nil}},
+				provisioningv1.NodeEffect{Action: provisioningv1.Action{NoEffect: ptr.To(true)}},
 			)
 
 			By("creating a Node in the DPUCluster")
@@ -146,7 +146,7 @@ var _ = Describe("DPU: Node Effect Removal", func() {
 		It("should transition to DPUDeleting when DeletionTimestamp is set", func() {
 			dpu := createBasicDPU(
 				nil,
-				provisioningv1.NodeEffect{Action: provisioningv1.Action{NoEffect: ptr.To(true)}, UpgradePolicy: provisioningv1.UpgradePolicy{ApplyOnLabelChange: nil}},
+				provisioningv1.NodeEffect{Action: provisioningv1.Action{NoEffect: ptr.To(true)}},
 			)
 
 			// Simulate deletion by setting a non-zero deletion timestamp
@@ -168,7 +168,7 @@ var _ = Describe("DPU: Node Effect Removal", func() {
 		It("should transition to DPUReady when DPUNodeMaintenance does not exist", func() {
 			dpu := createBasicDPU(
 				nil,
-				provisioningv1.NodeEffect{Action: provisioningv1.Action{Drain: ptr.To(true)}, UpgradePolicy: provisioningv1.UpgradePolicy{ApplyOnLabelChange: nil}},
+				provisioningv1.NodeEffect{Action: provisioningv1.Action{Drain: ptr.To(true)}},
 			)
 
 			By("creating a Node in the DPUCluster")
@@ -192,7 +192,7 @@ var _ = Describe("DPU: Node Effect Removal", func() {
 		It("should remove requestor from DPUNodeMaintenance and wait for deletion", func() {
 			dpu := createBasicDPU(
 				nil,
-				provisioningv1.NodeEffect{Action: provisioningv1.Action{Drain: ptr.To(true)}, UpgradePolicy: provisioningv1.UpgradePolicy{ApplyOnLabelChange: nil}},
+				provisioningv1.NodeEffect{Action: provisioningv1.Action{Drain: ptr.To(true)}},
 			)
 
 			By("creating a Node in the DPUCluster")
@@ -496,7 +496,7 @@ var _ = Describe("DPU: Node Effect Removal", func() {
 		It("should transition to DPUError when timeout expires and DPUNodeMaintenance has requestors", func() {
 			dpu := createBasicDPU(
 				nil,
-				provisioningv1.NodeEffect{Action: provisioningv1.Action{Drain: ptr.To(true)}, UpgradePolicy: provisioningv1.UpgradePolicy{ApplyOnLabelChange: nil}},
+				provisioningv1.NodeEffect{Action: provisioningv1.Action{Drain: ptr.To(true)}},
 			)
 
 			// Pre-set the condition with a LastTransitionTime in the past to simulate elapsed time
@@ -552,7 +552,7 @@ var _ = Describe("DPU: Node Effect Removal", func() {
 		It("should not timeout when DPUNodeMaintenance is in deletion phase", func() {
 			dpu := createBasicDPU(
 				nil,
-				provisioningv1.NodeEffect{Action: provisioningv1.Action{Drain: ptr.To(true)}, UpgradePolicy: provisioningv1.UpgradePolicy{ApplyOnLabelChange: nil}},
+				provisioningv1.NodeEffect{Action: provisioningv1.Action{Drain: ptr.To(true)}},
 			)
 
 			// Pre-set the condition with a LastTransitionTime in the past
@@ -612,7 +612,7 @@ var _ = Describe("DPU: Node Effect Removal", func() {
 		It("should not timeout when timeout duration is 0 (disabled)", func() {
 			dpu := createBasicDPU(
 				nil,
-				provisioningv1.NodeEffect{Action: provisioningv1.Action{Drain: ptr.To(true)}, UpgradePolicy: provisioningv1.UpgradePolicy{ApplyOnLabelChange: nil}},
+				provisioningv1.NodeEffect{Action: provisioningv1.Action{Drain: ptr.To(true)}},
 			)
 
 			// Pre-set the condition with a LastTransitionTime far in the past
@@ -667,7 +667,7 @@ var _ = Describe("DPU: Node Effect Removal", func() {
 		It("should not timeout when within the timeout period", func() {
 			dpu := createBasicDPU(
 				nil,
-				provisioningv1.NodeEffect{Action: provisioningv1.Action{Drain: ptr.To(true)}, UpgradePolicy: provisioningv1.UpgradePolicy{ApplyOnLabelChange: nil}},
+				provisioningv1.NodeEffect{Action: provisioningv1.Action{Drain: ptr.To(true)}},
 			)
 
 			// Pre-set the condition with a recent LastTransitionTime (within timeout)
@@ -722,7 +722,7 @@ var _ = Describe("DPU: Node Effect Removal", func() {
 		It("should not timeout when entering new cycle with stale True condition from previous cycle", func() {
 			dpu := createBasicDPU(
 				nil,
-				provisioningv1.NodeEffect{Action: provisioningv1.Action{Drain: ptr.To(true)}, UpgradePolicy: provisioningv1.UpgradePolicy{ApplyOnLabelChange: nil}},
+				provisioningv1.NodeEffect{Action: provisioningv1.Action{Drain: ptr.To(true)}},
 			)
 
 			// Simulate a stale condition from a previous successful removal cycle:
@@ -778,18 +778,39 @@ var _ = Describe("DPU: Node Effect Removal", func() {
 		})
 	})
 
+	// Helper function to create the DPUNodeMaintenance of the DPU's node effect with the given requestors
+	createDPUNodeMaintenanceForDPU := func(dpu *provisioningv1.DPU, requestors ...string) {
+		name, err := cutil.GenerateDPUNodeMaintenanceObjectName(dpu.Spec.DPUNodeName, dpu.Spec.NodeEffect)
+		Expect(err).To(Succeed())
+		createObject(&provisioningv1.DPUNodeMaintenance{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      name,
+				Namespace: testNS.Name,
+			},
+			Spec: provisioningv1.DPUNodeMaintenanceSpec{
+				DPUNodeName: dpu.Spec.DPUNodeName,
+				NodeEffect:  &dpu.Spec.NodeEffect,
+				Requestor:   requestors,
+			},
+		})
+	}
+
 	Context("Label Change Scenarios", func() {
-		It("DPU: Ready: should handle nil ApplyOnLabelChange gracefully", func() {
+		It("DPU: Ready: should go back to ClusterConfig when a disruptive label needs an update", func() {
 			dpu := createBasicDPU(
-				map[string]string{"new": "label"},
-				provisioningv1.NodeEffect{Action: provisioningv1.Action{NoEffect: ptr.To(true)}, UpgradePolicy: provisioningv1.UpgradePolicy{ApplyOnLabelChange: nil}},
+				nil,
+				provisioningv1.NodeEffect{
+					Action:        provisioningv1.Action{NoEffect: ptr.To(true)},
+					UpgradePolicy: provisioningv1.UpgradePolicy{NodeLabels: map[string]string{"new": "label"}},
+				},
 			)
 
-			By("creating a Node in the DPUCluster")
+			By("creating a Node in the DPUCluster and a DPUNodeMaintenance that still holds the DPU")
 			createNodeInDPUCluster(dpu,
-				map[string]string{cutil.LastAppliedLabelsOnDPUKey: `{"old":"label"}`},
+				map[string]string{cutil.LastAppliedDisruptiveLabelsOnDPUKey: `{"old":"label"}`},
 				nil,
 			)
+			createDPUNodeMaintenanceForDPU(dpu, dpu.Name)
 
 			runForEachInterface(func(installInterface provisioningv1.DPUInstallInterfaceType) {
 				status, err := state.NodeEffectRemoval(ctx, dpu,
@@ -807,8 +828,11 @@ var _ = Describe("DPU: Node Effect Removal", func() {
 
 		It("should remove NodeEffectRemoved condition when bouncing to ClusterConfig for label update", func() {
 			dpu := createBasicDPU(
-				map[string]string{"new": "label"},
-				provisioningv1.NodeEffect{Action: provisioningv1.Action{Drain: ptr.To(true)}, UpgradePolicy: provisioningv1.UpgradePolicy{ApplyOnLabelChange: nil}},
+				nil,
+				provisioningv1.NodeEffect{
+					Action:        provisioningv1.Action{Drain: ptr.To(true)},
+					UpgradePolicy: provisioningv1.UpgradePolicy{NodeLabels: map[string]string{"new": "label"}},
+				},
 			)
 
 			// Pre-set the condition as if we were mid-removal with an old timer
@@ -824,9 +848,10 @@ var _ = Describe("DPU: Node Effect Removal", func() {
 
 			By("creating a Node in the DPUCluster with stale labels to trigger bounce")
 			createNodeInDPUCluster(dpu,
-				map[string]string{cutil.LastAppliedLabelsOnDPUKey: `{"old":"label"}`},
+				map[string]string{cutil.LastAppliedDisruptiveLabelsOnDPUKey: `{"old":"label"}`},
 				nil,
 			)
+			createDPUNodeMaintenanceForDPU(dpu, dpu.Name)
 
 			status, err := state.NodeEffectRemoval(ctx, dpu,
 				&dutil.ControllerContext{
@@ -840,6 +865,115 @@ var _ = Describe("DPU: Node Effect Removal", func() {
 			for _, cond := range status.Conditions {
 				Expect(cond.Type).NotTo(Equal(provisioningv1.DPUCondNodeEffectRemoved.String()))
 			}
+		})
+
+		It("should go back to ClusterConfig when a disruptive annotation needs an update", func() {
+			dpu := createBasicDPU(
+				nil,
+				provisioningv1.NodeEffect{
+					Action:        provisioningv1.Action{NoEffect: ptr.To(true)},
+					UpgradePolicy: provisioningv1.UpgradePolicy{NodeAnnotations: map[string]string{"dpf.example.com/config-rev": "2"}},
+				},
+			)
+
+			By("creating a Node in the DPUCluster with an older annotation value and a DPUNodeMaintenance that holds the DPU")
+			createNodeInDPUCluster(dpu, map[string]string{"dpf.example.com/config-rev": "1"}, nil)
+			createDPUNodeMaintenanceForDPU(dpu, dpu.Name)
+
+			status, err := state.NodeEffectRemoval(ctx, dpu,
+				&dutil.ControllerContext{
+					Client: k8sClient,
+					Options: dutil.DPUOptions{
+						DPUInstallInterface: string(provisioningv1.InstallViaGNOI),
+					},
+				},
+			)
+			Expect(err).To(Succeed())
+			Expect(status.Phase).To(Equal(provisioningv1.DPUClusterConfig))
+		})
+
+		It("should go back to ClusterConfig when another requestor still holds the DPUNodeMaintenance", func() {
+			dpu := createBasicDPU(
+				nil,
+				provisioningv1.NodeEffect{Action: provisioningv1.Action{NoEffect: ptr.To(true)}},
+			)
+
+			By("creating a Node in the DPUCluster and a DPUNodeMaintenance with the DPU and another requestor")
+			createNodeInDPUCluster(dpu, nil, nil)
+			createDPUNodeMaintenanceForDPU(dpu, dpu.Name, "other-requestor")
+
+			By("first run, with no disruptive change, removes the DPU as requestor")
+			status, err := state.NodeEffectRemoval(ctx, dpu,
+				&dutil.ControllerContext{
+					Client: k8sClient,
+				},
+			)
+			Expect(err).To(Succeed())
+			Expect(status.Phase).To(Equal(provisioningv1.DPUNodeEffectRemoval))
+
+			By("a disruptive label changes (e.g. rollback) while the other requestor still holds the node effect")
+			dpu.Spec.NodeEffect.UpgradePolicy.NodeLabels = map[string]string{"new": "label"}
+
+			By("second run should bounce back to ClusterConfig so the updated label is applied while the node effect is active")
+			status, err = state.NodeEffectRemoval(ctx, dpu,
+				&dutil.ControllerContext{
+					Client: k8sClient,
+				},
+			)
+			Expect(err).To(Succeed())
+			Expect(status.Phase).To(Equal(provisioningv1.DPUClusterConfig))
+		})
+
+		It("should not go back to ClusterConfig once all requestors have released the DPUNodeMaintenance", func() {
+			dpu := createBasicDPU(
+				nil,
+				provisioningv1.NodeEffect{
+					Action:        provisioningv1.Action{NoEffect: ptr.To(true)},
+					UpgradePolicy: provisioningv1.UpgradePolicy{NodeLabels: map[string]string{"new": "label"}},
+				},
+			)
+
+			By("creating a Node in the DPUCluster and a DPUNodeMaintenance with no requestors remaining")
+			createNodeInDPUCluster(dpu,
+				map[string]string{cutil.LastAppliedDisruptiveLabelsOnDPUKey: `{"old":"label"}`},
+				nil,
+			)
+			createDPUNodeMaintenanceForDPU(dpu)
+
+			By("NodeEffectRemoval should keep waiting for deletion instead of applying the label without Node Effect")
+			status, err := state.NodeEffectRemoval(ctx, dpu,
+				&dutil.ControllerContext{
+					Client: k8sClient,
+				},
+			)
+			Expect(err).To(Succeed())
+			Expect(status.Phase).To(Equal(provisioningv1.DPUNodeEffectRemoval))
+		})
+
+		It("should not go back to ClusterConfig when only immediate labels differ from the node", func() {
+			dpu := createBasicDPU(
+				map[string]string{"new": "label"},
+				provisioningv1.NodeEffect{Action: provisioningv1.Action{NoEffect: ptr.To(true)}},
+			)
+
+			By("creating a Node in the DPUCluster with stale immediate labels")
+			createNodeInDPUCluster(dpu,
+				map[string]string{cutil.LastAppliedLabelsOnDPUKey: `{"old":"label"}`},
+				nil,
+			)
+
+			runForEachInterface(func(installInterface provisioningv1.DPUInstallInterfaceType) {
+				status, err := state.NodeEffectRemoval(ctx, dpu,
+					&dutil.ControllerContext{
+						Client: k8sClient,
+						Options: dutil.DPUOptions{
+							DPUInstallInterface: string(installInterface),
+						},
+					},
+				)
+				Expect(err).To(Succeed())
+				Expect(status.Phase).To(Equal(provisioningv1.DPUReady))
+			})
 		})
 	})
 })

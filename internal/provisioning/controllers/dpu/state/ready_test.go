@@ -114,6 +114,42 @@ var _ = Describe("DPU: Ready", func() {
 		return nodeInDPUCluster
 	}
 
+	// nodeEffectWithLabels returns a NoEffect NodeEffect with the given nodeEffect.nodeLabels and nodeEffect.nodeAnnotations.
+	nodeEffectWithLabels := func(labels, annotations map[string]string) provisioningv1.NodeEffect {
+		return provisioningv1.NodeEffect{
+			Action: provisioningv1.Action{NoEffect: ptr.To(true)},
+			UpgradePolicy: provisioningv1.UpgradePolicy{
+				NodeLabels:      labels,
+				NodeAnnotations: annotations,
+			},
+		}
+	}
+
+	getNode := func(dpu *provisioningv1.DPU) *corev1.Node {
+		node := &corev1.Node{}
+		Expect(dpuClusterClient.Get(ctx, client.ObjectKey{Name: dpu.Name}, node)).To(Succeed())
+		return node
+	}
+
+	// setNodeLabels sets labels on a node that already exists in the DPUCluster.
+	setNodeLabels := func(node *corev1.Node, labels map[string]string) {
+		patch := client.MergeFrom(node.DeepCopy())
+		node.Labels = labels
+		Expect(dpuClusterClient.Patch(ctx, node, patch)).To(Succeed())
+	}
+
+	// readyFor runs the Ready state handler for the given install interface.
+	readyFor := func(dpu *provisioningv1.DPU, installInterface provisioningv1.DPUInstallInterfaceType) (provisioningv1.DPUStatus, error) {
+		return state.Ready(ctx, dpu,
+			&dutil.ControllerContext{
+				Client: k8sClient,
+				Options: dutil.DPUOptions{
+					DPUInstallInterface: string(installInterface),
+				},
+			},
+		)
+	}
+
 	Context("E/W NIC runtime configuration", func() {
 		It("DPU: Ready: should stay in Ready phase with Ready=False when no E/W NIC device is configured", func() {
 			dpu := createBasicDPU(
@@ -246,19 +282,20 @@ var _ = Describe("DPU: Ready", func() {
 			))
 		})
 
-		It("DPU: Ready: should still apply a node label change while OOBNetworkReady is False", func() {
+		It("DPU: Ready: should still apply a disruptive node label change while OOBNetworkReady is False", func() {
 			dpu := readyIPv6DPU()
-			dpu.Spec.Cluster.NodeLabels = map[string]string{"existing": "label", "new": "label"}
+			dpu.Spec.Cluster.NodeLabels = nil
+			dpu.Spec.NodeEffect.UpgradePolicy.NodeLabels = map[string]string{"existing": "label", "new": "label"}
 			createNodeInDPUCluster(dpu,
-				map[string]string{cutil.LastAppliedLabelsOnDPUKey: `{"existing":"label"}`},
+				map[string]string{cutil.LastAppliedDisruptiveLabelsOnDPUKey: `{"existing":"label"}`},
 				[]corev1.NodeAddress{{Type: corev1.NodeInternalIP, Address: "10.0.110.211"}},
 			)
 
 			status, err := state.Ready(ctx, dpu, &dutil.ControllerContext{Client: k8sClient})
 			Expect(err).To(Succeed())
 			// A NodeFamiliesMismatch lasts until someone fixes the network, so it must not hold back
-			// the label change: the DPU moves on to apply it.
-			Expect(status.Phase).To(Equal(provisioningv1.DPUClusterConfig))
+			// the label change: the DPU moves on to Node Effect to apply it.
+			Expect(status.Phase).To(Equal(provisioningv1.DPUNodeEffect))
 			Expect(status.Conditions).Should(ContainElement(
 				And(
 					HaveField("Type", provisioningv1.DPUCondOOBNetworkReady.String()),
@@ -341,7 +378,7 @@ var _ = Describe("DPU: Ready", func() {
 			})
 		})
 
-		It("DPU: Ready: should transition to DPUClusterConfig when labels change and ApplyOnLabelChange is false", func() {
+		It("DPU: Ready: should stay in Ready when immediate labels change, without applying them or entering Node Effect", func() {
 			dpu := createBasicDPU(
 				map[string]string{"key1": "value1", "key2": "value2"},
 				provisioningv1.NodeEffect{Action: provisioningv1.Action{NoEffect: ptr.To(true)}},
@@ -351,40 +388,46 @@ var _ = Describe("DPU: Ready", func() {
 			createNodeInDPUCluster(dpu, nil, nil)
 
 			runForEachInterface(func(installInterface provisioningv1.DPUInstallInterfaceType) {
-				status, err := state.Ready(ctx, dpu,
-					&dutil.ControllerContext{
-						Client: k8sClient,
-						Options: dutil.DPUOptions{
-							DPUInstallInterface: string(installInterface),
-						},
-					},
-				)
+				status, err := readyFor(dpu, installInterface)
 				Expect(err).To(Succeed())
-				Expect(status.Phase).To(Equal(provisioningv1.DPUClusterConfig))
+				Expect(status.Phase).To(Equal(provisioningv1.DPUReady))
+				Expect(status.PostProvisioningNodeEffect).To(BeNil())
+
+				By("verifying Ready does not apply the immediate labels itself")
+				node := getNode(dpu)
+				Expect(node.Labels).NotTo(HaveKey("key1"))
+				Expect(node.Labels).NotTo(HaveKey("key2"))
+				Expect(node.Annotations).NotTo(HaveKey(cutil.LastAppliedLabelsOnDPUKey))
 			})
 		})
 
-		It("DPU: Ready: should transition to DPUNodeEffect when labels change and ApplyOnLabelChange is true", func() {
+		It("DPU: Ready: should stay in Ready when immediate annotations change", func() {
+			dpu := createBasicDPU(nil, provisioningv1.NodeEffect{Action: provisioningv1.Action{NoEffect: ptr.To(true)}})
+			dpu.Spec.Cluster.NodeAnnotations = map[string]string{"owner": "team-net"}
+
+			By("creating a Node in the DPUCluster")
+			createNodeInDPUCluster(dpu, nil, nil)
+
+			runForEachInterface(func(installInterface provisioningv1.DPUInstallInterfaceType) {
+				status, err := readyFor(dpu, installInterface)
+				Expect(err).To(Succeed())
+				Expect(status.Phase).To(Equal(provisioningv1.DPUReady))
+				Expect(status.PostProvisioningNodeEffect).To(BeNil())
+				Expect(getNode(dpu).Annotations).NotTo(HaveKey("owner"))
+			})
+		})
+
+		It("DPU: Ready: should transition to DPUNodeEffect when a disruptive label is new", func() {
 			dpu := createBasicDPU(
-				map[string]string{"new": "label"},
-				provisioningv1.NodeEffect{Action: provisioningv1.Action{NoEffect: ptr.To(true)}, UpgradePolicy: provisioningv1.UpgradePolicy{ApplyOnLabelChange: ptr.To(true)}},
+				nil,
+				nodeEffectWithLabels(map[string]string{"new": "label"}, nil),
 			)
 
 			By("creating a Node in the DPUCluster")
-			createNodeInDPUCluster(dpu,
-				map[string]string{cutil.LastAppliedLabelsOnDPUKey: `{"old":"label"}`},
-				nil,
-			)
+			createNodeInDPUCluster(dpu, nil, nil)
 
 			runForEachInterface(func(installInterface provisioningv1.DPUInstallInterfaceType) {
-				status, err := state.Ready(ctx, dpu,
-					&dutil.ControllerContext{
-						Client: k8sClient,
-						Options: dutil.DPUOptions{
-							DPUInstallInterface: string(installInterface),
-						},
-					},
-				)
+				status, err := readyFor(dpu, installInterface)
 				Expect(err).To(Succeed())
 				Expect(status.Phase).To(Equal(provisioningv1.DPUNodeEffect))
 				Expect(status.PostProvisioningNodeEffect).To(Equal(ptr.To(true)))
@@ -392,64 +435,258 @@ var _ = Describe("DPU: Ready", func() {
 		})
 	})
 
-	Context("Label Change Scenarios", func() {
-		It("DPU: Ready: should handle nil ApplyOnLabelChange gracefully", func() {
+	Context("Disruptive labels and annotations", func() {
+		// expectNodeEffect runs Ready for each interface and expects Node Effect to start.
+		expectNodeEffect := func(dpu *provisioningv1.DPU) {
+			runForEachInterface(func(installInterface provisioningv1.DPUInstallInterfaceType) {
+				status, err := readyFor(dpu, installInterface)
+				Expect(err).To(Succeed())
+				Expect(status.Phase).To(Equal(provisioningv1.DPUNodeEffect))
+				Expect(status.PostProvisioningNodeEffect).To(Equal(ptr.To(true)))
+			})
+		}
+		// expectStaysReady runs Ready for each interface and expects no phase change.
+		expectStaysReady := func(dpu *provisioningv1.DPU) {
+			runForEachInterface(func(installInterface provisioningv1.DPUInstallInterfaceType) {
+				status, err := readyFor(dpu, installInterface)
+				Expect(err).To(Succeed())
+				Expect(status.Phase).To(Equal(provisioningv1.DPUReady))
+				Expect(status.PostProvisioningNodeEffect).To(BeNil())
+			})
+		}
+
+		It("DPU: Ready: should transition to DPUNodeEffect when a disruptive label value differs from the node", func() {
+			dpu := createBasicDPU(nil, nodeEffectWithLabels(map[string]string{"rev": "rev-2"}, nil))
+			node := createNodeInDPUCluster(dpu, nil, nil)
+			setNodeLabels(node, map[string]string{"rev": "rev-1"})
+
+			expectNodeEffect(dpu)
+		})
+
+		for name, applyOnLabelChange := range map[string]*bool{"nil": nil, "false": ptr.To(false), "true": ptr.To(true)} {
+			It("DPU: Ready: should transition to DPUNodeEffect on a disruptive change when ApplyOnLabelChange is "+name, func() {
+				dpu := createBasicDPU(nil, nodeEffectWithLabels(map[string]string{"rev": "rev-2"}, nil))
+				dpu.Spec.NodeEffect.UpgradePolicy.ApplyOnLabelChange = applyOnLabelChange //nolint:staticcheck // testing deprecated field is ignored
+				node := createNodeInDPUCluster(dpu, nil, nil)
+				setNodeLabels(node, map[string]string{"rev": "rev-1"})
+
+				expectNodeEffect(dpu)
+			})
+		}
+
+		It("DPU: Ready: should transition to DPUNodeEffect when deprecated ApplyOnLabelChange is true and cluster labels change", func() {
 			dpu := createBasicDPU(
 				map[string]string{"new": "label"},
-				provisioningv1.NodeEffect{Action: provisioningv1.Action{NoEffect: ptr.To(true)}, UpgradePolicy: provisioningv1.UpgradePolicy{ApplyOnLabelChange: nil}},
+				provisioningv1.NodeEffect{
+					Action:        provisioningv1.Action{NoEffect: ptr.To(true)},
+					UpgradePolicy: provisioningv1.UpgradePolicy{ApplyOnLabelChange: ptr.To(true)}, //nolint:staticcheck // testing deprecated fallback
+				},
 			)
+			createNodeInDPUCluster(dpu, map[string]string{cutil.LastAppliedLabelsOnDPUKey: `{"old":"label"}`}, nil)
+
+			expectNodeEffect(dpu)
+		})
+
+		It("DPU: Ready: should stay in Ready when the disruptive label already has the desired value on the node", func() {
+			dpu := createBasicDPU(nil, nodeEffectWithLabels(map[string]string{"rev": "rev-2"}, nil))
+			// No record: a label that a migrated manifest already put on the node does not drain on upgrade.
+			node := createNodeInDPUCluster(dpu, nil, nil)
+			setNodeLabels(node, map[string]string{"rev": "rev-2"})
+
+			expectStaysReady(dpu)
+		})
+
+		It("DPU: Ready: should transition to DPUNodeEffect when a disruptive label is removed from both maps", func() {
+			dpu := createBasicDPU(nil, nodeEffectWithLabels(nil, nil))
+			node := createNodeInDPUCluster(dpu,
+				map[string]string{cutil.LastAppliedDisruptiveLabelsOnDPUKey: `{"gone":"x"}`},
+				nil,
+			)
+			setNodeLabels(node, map[string]string{"gone": "x"})
+
+			expectNodeEffect(dpu)
+		})
+
+		It("DPU: Ready: should stay in Ready when a label moves from the disruptive to the immediate map with the same value", func() {
+			dpu := createBasicDPU(map[string]string{"rev": "rev-2"}, nodeEffectWithLabels(nil, nil))
+			node := createNodeInDPUCluster(dpu,
+				map[string]string{cutil.LastAppliedDisruptiveLabelsOnDPUKey: `{"rev":"rev-2"}`},
+				nil,
+			)
+			setNodeLabels(node, map[string]string{"rev": "rev-2"})
+
+			expectStaysReady(dpu)
+		})
+
+		It("DPU: Ready: should stay in Ready when a label moves from the immediate to the disruptive map with the same value", func() {
+			dpu := createBasicDPU(nil, nodeEffectWithLabels(map[string]string{"rev": "rev-2"}, nil))
+			node := createNodeInDPUCluster(dpu,
+				map[string]string{cutil.LastAppliedLabelsOnDPUKey: `{"rev":"rev-2"}`},
+				nil,
+			)
+			setNodeLabels(node, map[string]string{"rev": "rev-2"})
+
+			expectStaysReady(dpu)
+		})
+
+		It("DPU: Ready: should transition to DPUNodeEffect when a label moves between the maps with a different value", func() {
+			dpu := createBasicDPU(nil, nodeEffectWithLabels(map[string]string{"rev": "rev-2"}, nil))
+			node := createNodeInDPUCluster(dpu,
+				map[string]string{cutil.LastAppliedLabelsOnDPUKey: `{"rev":"rev-1"}`},
+				nil,
+			)
+			setNodeLabels(node, map[string]string{"rev": "rev-1"})
+
+			expectNodeEffect(dpu)
+		})
+
+		It("DPU: Ready: should not start Node Effect while an in-place round is in progress", func() {
+			dpu := createBasicDPU(nil, nodeEffectWithLabels(map[string]string{"rev": "rev-2"}, nil))
+			dpu.Status.DPUReconfig = &provisioningv1.DPUReconfigStatus{
+				InProgress: ptr.To(true),
+				Round:      2,
+			}
+			createNodeInDPUCluster(dpu, nil, nil)
+
+			expectStaysReady(dpu)
+		})
+
+		It("DPU: Ready: should transition to DPUNodeEffect when a disruptive annotation is new", func() {
+			dpu := createBasicDPU(nil, nodeEffectWithLabels(nil, map[string]string{"dpf.example.com/config-rev": "1"}))
+			createNodeInDPUCluster(dpu, nil, nil)
+
+			expectNodeEffect(dpu)
+		})
+
+		It("DPU: Ready: should transition to DPUNodeEffect when a disruptive annotation value differs from the node", func() {
+			dpu := createBasicDPU(nil, nodeEffectWithLabels(nil, map[string]string{"dpf.example.com/config-rev": "2"}))
+			createNodeInDPUCluster(dpu, map[string]string{"dpf.example.com/config-rev": "1"}, nil)
+
+			expectNodeEffect(dpu)
+		})
+
+		It("DPU: Ready: should stay in Ready when the disruptive annotation already has the desired value on the node", func() {
+			dpu := createBasicDPU(nil, nodeEffectWithLabels(nil, map[string]string{"dpf.example.com/config-rev": "1"}))
+			createNodeInDPUCluster(dpu, map[string]string{"dpf.example.com/config-rev": "1"}, nil)
+
+			expectStaysReady(dpu)
+		})
+
+		It("DPU: Ready: should transition to DPUNodeEffect when a disruptive annotation is removed from both maps", func() {
+			dpu := createBasicDPU(nil, nodeEffectWithLabels(nil, nil))
+			createNodeInDPUCluster(dpu,
+				map[string]string{
+					"gone": "x",
+					cutil.LastAppliedDisruptiveAnnotationsOnDPUKey: `{"gone":"x"}`,
+				},
+				nil,
+			)
+
+			expectNodeEffect(dpu)
+		})
+
+		It("DPU: Ready: should stay in Ready when a disruptive annotation moves to the immediate map with the same value", func() {
+			dpu := createBasicDPU(nil, nodeEffectWithLabels(nil, nil))
+			dpu.Spec.Cluster.NodeAnnotations = map[string]string{"dpf.example.com/config-rev": "1"}
+			createNodeInDPUCluster(dpu,
+				map[string]string{
+					"dpf.example.com/config-rev":                   "1",
+					cutil.LastAppliedDisruptiveAnnotationsOnDPUKey: `{"dpf.example.com/config-rev":"1"}`,
+				},
+				nil,
+			)
+
+			expectStaysReady(dpu)
+		})
+	})
+
+	Context("Label Change Scenarios", func() {
+		It("DPU: Ready: should handle nil ApplyOnLabelChange gracefully", func() {
+			dpu := createBasicDPU(nil, nodeEffectWithLabels(map[string]string{"new": "label"}, nil))
+			dpu.Spec.NodeEffect.UpgradePolicy.ApplyOnLabelChange = nil //nolint:staticcheck // testing deprecated field is ignored
 
 			By("creating a Node in the DPUCluster")
 			createNodeInDPUCluster(dpu,
-				map[string]string{cutil.LastAppliedLabelsOnDPUKey: `{"old":"label"}`},
+				map[string]string{cutil.LastAppliedDisruptiveLabelsOnDPUKey: `{"old":"label"}`},
 				nil,
 			)
 
 			runForEachInterface(func(installInterface provisioningv1.DPUInstallInterfaceType) {
-				status, err := state.Ready(ctx, dpu,
-					&dutil.ControllerContext{
-						Client: k8sClient,
-						Options: dutil.DPUOptions{
-							DPUInstallInterface: string(installInterface),
-						},
-					},
-				)
+				status, err := readyFor(dpu, installInterface)
 				Expect(err).To(Succeed())
-				Expect(status.Phase).To(Equal(provisioningv1.DPUClusterConfig))
+				Expect(status.Phase).To(Equal(provisioningv1.DPUNodeEffect))
 			})
 		})
 
 		It("DPU: Ready: should handle empty label changes", func() {
-			dpu := createBasicDPU(
-				map[string]string{},
-				provisioningv1.NodeEffect{Action: provisioningv1.Action{NoEffect: ptr.To(true)}, UpgradePolicy: provisioningv1.UpgradePolicy{ApplyOnLabelChange: ptr.To(true)}},
-			)
+			dpu := createBasicDPU(map[string]string{}, nodeEffectWithLabels(map[string]string{}, map[string]string{}))
 
 			By("creating a Node in the DPUCluster")
 			createNodeInDPUCluster(dpu,
-				map[string]string{cutil.LastAppliedLabelsOnDPUKey: `{}`},
+				map[string]string{
+					cutil.LastAppliedLabelsOnDPUKey:           `{}`,
+					cutil.LastAppliedDisruptiveLabelsOnDPUKey: `{}`,
+				},
 				nil,
 			)
 
 			runForEachInterface(func(installInterface provisioningv1.DPUInstallInterfaceType) {
-				status, err := state.Ready(ctx, dpu,
-					&dutil.ControllerContext{
-						Client: k8sClient,
-						Options: dutil.DPUOptions{
-							DPUInstallInterface: string(installInterface),
-						},
-					},
-				)
+				status, err := readyFor(dpu, installInterface)
 				Expect(err).To(Succeed())
 				Expect(status.Phase).To(Equal(provisioningv1.DPUReady))
 			})
 		})
 
-		It("DPU: Ready: should handle malformed last applied labels annotation", func() {
-			dpu := createBasicDPU(
-				map[string]string{"new": "label"},
-				provisioningv1.NodeEffect{Action: provisioningv1.Action{NoEffect: ptr.To(true)}, UpgradePolicy: provisioningv1.UpgradePolicy{ApplyOnLabelChange: ptr.To(true)}},
+		It("DPU: Ready: should handle malformed last applied disruptive labels annotation", func() {
+			dpu := createBasicDPU(nil, nodeEffectWithLabels(nil, nil))
+
+			By("creating a Node in the DPUCluster")
+			createNodeInDPUCluster(dpu,
+				map[string]string{cutil.LastAppliedDisruptiveLabelsOnDPUKey: `invalid json`},
+				nil,
 			)
+
+			runForEachInterface(func(installInterface provisioningv1.DPUInstallInterfaceType) {
+				status, err := readyFor(dpu, installInterface)
+				Expect(err).To(HaveOccurred())
+				Expect(status.Phase).To(Equal(provisioningv1.DPUReady))
+			})
+		})
+
+		It("DPU: Ready: should handle JSON unmarshaling error in last applied disruptive labels", func() {
+			dpu := createBasicDPU(nil, nodeEffectWithLabels(nil, nil))
+
+			By("creating a Node in the DPUCluster with malformed JSON")
+			createNodeInDPUCluster(dpu,
+				map[string]string{cutil.LastAppliedDisruptiveLabelsOnDPUKey: `{"key": "value", "unclosed":}`},
+				nil,
+			)
+
+			runForEachInterface(func(installInterface provisioningv1.DPUInstallInterfaceType) {
+				status, err := readyFor(dpu, installInterface)
+				Expect(err).To(HaveOccurred())
+				Expect(status.Phase).To(Equal(provisioningv1.DPUReady))
+			})
+		})
+
+		It("DPU: Ready: should handle malformed last applied disruptive annotations annotation", func() {
+			dpu := createBasicDPU(nil, nodeEffectWithLabels(nil, nil))
+
+			By("creating a Node in the DPUCluster")
+			createNodeInDPUCluster(dpu,
+				map[string]string{cutil.LastAppliedDisruptiveAnnotationsOnDPUKey: `invalid json`},
+				nil,
+			)
+
+			runForEachInterface(func(installInterface provisioningv1.DPUInstallInterfaceType) {
+				status, err := readyFor(dpu, installInterface)
+				Expect(err).To(HaveOccurred())
+				Expect(status.Phase).To(Equal(provisioningv1.DPUReady))
+			})
+		})
+
+		It("DPU: Ready: should ignore a malformed record of the immediate labels", func() {
+			dpu := createBasicDPU(map[string]string{"new": "label"}, provisioningv1.NodeEffect{Action: provisioningv1.Action{NoEffect: ptr.To(true)}})
 
 			By("creating a Node in the DPUCluster")
 			createNodeInDPUCluster(dpu,
@@ -458,94 +695,41 @@ var _ = Describe("DPU: Ready", func() {
 			)
 
 			runForEachInterface(func(installInterface provisioningv1.DPUInstallInterfaceType) {
-				status, err := state.Ready(ctx, dpu,
-					&dutil.ControllerContext{
-						Client: k8sClient,
-						Options: dutil.DPUOptions{
-							DPUInstallInterface: string(installInterface),
-						},
-					},
-				)
-				Expect(err).To(HaveOccurred())
+				status, err := readyFor(dpu, installInterface)
+				Expect(err).To(Succeed())
 				Expect(status.Phase).To(Equal(provisioningv1.DPUReady))
 			})
 		})
 
-		It("DPU: Ready: should handle JSON unmarshaling error in last applied labels", func() {
-			dpu := createBasicDPU(
-				map[string]string{"new": "label"},
-				provisioningv1.NodeEffect{Action: provisioningv1.Action{NoEffect: ptr.To(true)}, UpgradePolicy: provisioningv1.UpgradePolicy{ApplyOnLabelChange: ptr.To(true)}},
-			)
+		It("DPU: Ready: should handle empty disruptive labels vs non-empty last applied", func() {
+			dpu := createBasicDPU(nil, nodeEffectWithLabels(map[string]string{}, nil))
 
-			By("creating a Node in the DPUCluster with malformed JSON")
+			By("creating a Node in the DPUCluster with a recorded disruptive label")
 			createNodeInDPUCluster(dpu,
-				map[string]string{cutil.LastAppliedLabelsOnDPUKey: `{"key": "value", "unclosed":}`},
+				map[string]string{cutil.LastAppliedDisruptiveLabelsOnDPUKey: `{"existing":"label"}`},
 				nil,
 			)
 
 			runForEachInterface(func(installInterface provisioningv1.DPUInstallInterfaceType) {
-				status, err := state.Ready(ctx, dpu,
-					&dutil.ControllerContext{
-						Client: k8sClient,
-						Options: dutil.DPUOptions{
-							DPUInstallInterface: string(installInterface),
-						},
-					},
-				)
-				Expect(err).To(HaveOccurred())
-				Expect(status.Phase).To(Equal(provisioningv1.DPUReady))
+				status, err := readyFor(dpu, installInterface)
+				Expect(err).To(Succeed())
+				Expect(status.Phase).To(Equal(provisioningv1.DPUNodeEffect))
 			})
 		})
 
-		It("DPU: Ready: should handle empty NodeLabels vs non-empty last applied", func() {
-			dpu := createBasicDPU(
-				map[string]string{}, // empty NodeLabels
-				provisioningv1.NodeEffect{Action: provisioningv1.Action{NoEffect: ptr.To(true)}},
-			)
+		It("DPU: Ready: should handle non-empty disruptive labels vs empty last applied", func() {
+			dpu := createBasicDPU(nil, nodeEffectWithLabels(map[string]string{"new": "label"}, nil))
 
-			By("creating a Node in the DPUCluster with existing labels")
+			By("creating a Node in the DPUCluster with empty last applied disruptive labels")
 			createNodeInDPUCluster(dpu,
-				map[string]string{cutil.LastAppliedLabelsOnDPUKey: `{"existing":"label"}`},
+				map[string]string{cutil.LastAppliedDisruptiveLabelsOnDPUKey: `{}`},
 				nil,
 			)
 
 			runForEachInterface(func(installInterface provisioningv1.DPUInstallInterfaceType) {
-				status, err := state.Ready(ctx, dpu,
-					&dutil.ControllerContext{
-						Client: k8sClient,
-						Options: dutil.DPUOptions{
-							DPUInstallInterface: string(installInterface),
-						},
-					},
-				)
+				status, err := readyFor(dpu, installInterface)
 				Expect(err).To(Succeed())
-				Expect(status.Phase).To(Equal(provisioningv1.DPUClusterConfig))
-			})
-		})
-
-		It("DPU: Ready: should handle non-empty NodeLabels vs empty last applied", func() {
-			dpu := createBasicDPU(
-				map[string]string{"new": "label"}, // non-empty NodeLabels
-				provisioningv1.NodeEffect{Action: provisioningv1.Action{NoEffect: ptr.To(true)}},
-			)
-
-			By("creating a Node in the DPUCluster with empty last applied labels")
-			createNodeInDPUCluster(dpu,
-				map[string]string{cutil.LastAppliedLabelsOnDPUKey: `{}`},
-				nil,
-			)
-
-			runForEachInterface(func(installInterface provisioningv1.DPUInstallInterfaceType) {
-				status, err := state.Ready(ctx, dpu,
-					&dutil.ControllerContext{
-						Client: k8sClient,
-						Options: dutil.DPUOptions{
-							DPUInstallInterface: string(installInterface),
-						},
-					},
-				)
-				Expect(err).To(Succeed())
-				Expect(status.Phase).To(Equal(provisioningv1.DPUClusterConfig))
+				Expect(status.Phase).To(Equal(provisioningv1.DPUNodeEffect))
 			})
 		})
 	})
@@ -804,10 +988,7 @@ var _ = Describe("DPU: Ready", func() {
 
 	Context("Edge Cases", func() {
 		It("DPU: Ready: should handle missing last applied labels annotation", func() {
-			dpu := createBasicDPU(
-				map[string]string{"new": "label"},
-				provisioningv1.NodeEffect{Action: provisioningv1.Action{NoEffect: ptr.To(true)}, UpgradePolicy: provisioningv1.UpgradePolicy{ApplyOnLabelChange: ptr.To(true)}},
-			)
+			dpu := createBasicDPU(nil, nodeEffectWithLabels(map[string]string{"new": "label"}, nil))
 
 			By("creating a Node in the DPUCluster without last applied labels annotation")
 			createNodeInDPUCluster(dpu, nil, nil)
@@ -829,10 +1010,7 @@ var _ = Describe("DPU: Ready", func() {
 
 		Context("in-place reconfig", func() {
 			It("clears DPUReconfiguring when the DPU is Ready again and does not start another Node Effect", func() {
-				dpu := createBasicDPU(
-					map[string]string{"new": "label"},
-					provisioningv1.NodeEffect{Action: provisioningv1.Action{NoEffect: ptr.To(true)}, UpgradePolicy: provisioningv1.UpgradePolicy{ApplyOnLabelChange: ptr.To(true)}},
-				)
+				dpu := createBasicDPU(nil, nodeEffectWithLabels(map[string]string{"new": "label"}, nil))
 				dpu.Status.DPUReconfig = &provisioningv1.DPUReconfigStatus{
 					InProgress: ptr.To(true),
 					Round:      2,
@@ -846,7 +1024,7 @@ var _ = Describe("DPU: Ready", func() {
 
 				By("creating a Node in the DPUCluster whose labels differ")
 				createNodeInDPUCluster(dpu,
-					map[string]string{cutil.LastAppliedLabelsOnDPUKey: `{"old":"label"}`},
+					map[string]string{cutil.LastAppliedDisruptiveLabelsOnDPUKey: `{"old":"label"}`},
 					nil,
 				)
 

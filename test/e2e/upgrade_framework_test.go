@@ -492,12 +492,13 @@ func registerArtifactComparisonStep(phaseDescription, stepSuffix, artifactsKey, 
 }
 
 // waitForDisruptiveRolloutToSettle waits until no DPUSet still has
-// ApplyOnLabelChange=true. The DPUDeploymentReconciler sets that true on a
-// DPUSet while a disruptive DPUService revision still has paused/stale
-// revisions pending cleanup (reconcileCurrentDPUServiceRevision), and flips it
-// back to false only once cleanStaleDPUServices has removed them and a later
-// reconcile observes none left. Capturing before that settle completes leaks
-// the stale DPUService/DPUServiceInterface revisions — and the DPUSet/DPU
+// nodeEffect.nodeLabels set. The DPUDeploymentReconciler writes the
+// DPUService version labels there on a DPUSet while a disruptive DPUService
+// revision still has paused/stale revisions pending cleanup
+// (reconcileCurrentDPUServiceRevision), and moves them back to
+// cluster.nodeLabels only once cleanStaleDPUServices has removed them and a
+// later reconcile observes none left. Capturing before that settle completes
+// leaks the stale DPUService/DPUServiceInterface revisions — and the DPUSet/DPU
 // generation bump that follows their cleanup — into the snapshot.
 func waitForDisruptiveRolloutToSettle(ctx context.Context) {
 	By("Waiting for the disruptive DPUDeployment rollout to settle")
@@ -505,8 +506,8 @@ func waitForDisruptiveRolloutToSettle(ctx context.Context) {
 		dpuSetList := &provisioningv1.DPUSetList{}
 		g.Expect(input.client.List(ctx, dpuSetList, client.InNamespace(dpfOperatorSystemNamespace))).To(Succeed())
 		for _, dpuSet := range dpuSetList.Items {
-			g.Expect(ptr.Deref(dpuSet.Spec.DPUTemplate.Spec.NodeEffect.ApplyOnLabelChange, false)).
-				To(BeFalse(), "DPUSet %s still mid disruptive rollout", dpuSet.Name)
+			g.Expect(dpuSet.Spec.DPUTemplate.Spec.NodeEffect.NodeLabels).
+				To(BeEmpty(), "DPUSet %s still mid disruptive rollout", dpuSet.Name)
 		}
 	}).WithTimeout(10 * time.Minute).WithPolling(time.Second).Should(Succeed())
 }

@@ -1035,15 +1035,19 @@ func generateDPUSet(dpuDeploymentNamespacedName types.NamespacedName,
 	}
 	slices.Sort(dpuSet.Spec.DPUTemplate.Spec.NodeEffect.UpgradePolicy.NodeMaintenanceAdditionalRequestors)
 
-	// Only set ApplyOnLabelChange=true if there are disruptive changes
-	// This prevents non-disruptive label updates from triggering node effect
-	dpuSet.Spec.DPUTemplate.Spec.NodeEffect.UpgradePolicy.ApplyOnLabelChange = ptr.To(hasDisruptiveChanges)
-
+	// The DPU version labels are routed by whether this rollout is disruptive. A disruptive value is applied
+	// only after the configured Node Effect completes, whichever one it is. Otherwise it is applied immediately,
+	// so a non-disruptive update never triggers a Node Effect.
 	nodeLabels := map[string]string{
 		dpuservicev1.ParentDPUDeploymentNameLabel: getParentDPUDeploymentLabelValue(dpuDeploymentNamespacedName),
 	}
-
-	maps.Copy(nodeLabels, dpuNodeLabels)
+	var nodeEffectLabels map[string]string
+	if hasDisruptiveChanges {
+		nodeEffectLabels = maps.Clone(dpuNodeLabels)
+	} else {
+		maps.Copy(nodeLabels, dpuNodeLabels)
+	}
+	dpuSet.Spec.DPUTemplate.Spec.NodeEffect.UpgradePolicy.NodeLabels = nodeEffectLabels
 
 	dpuSet.Spec.DPUTemplate.Spec.Cluster = &provisioningv1.ClusterSpec{
 		NodeLabels: nodeLabels,
@@ -1421,7 +1425,7 @@ func getNotReadyDPUSets(dpuSets []provisioningv1.DPUSet, dpuNodeLabelKey, dpuNod
 			// This is important because in case the DPUSet failed to apply for whatever reason (e.g. webhook is down),
 			// or in case the internal cache is not up to date, we might end up considering the DPUSet as ready which
 			// is not really true.
-			dpuSet.Spec.DPUTemplate.Spec.Cluster.NodeLabels[dpuNodeLabelKey] == dpuNodeLabelValue {
+			dpuSetHasExpectedDPUNodeLabel(&dpuSet, dpuNodeLabelKey, dpuNodeLabelValue) {
 			continue
 		}
 
@@ -1429,6 +1433,21 @@ func getNotReadyDPUSets(dpuSets []provisioningv1.DPUSet, dpuNodeLabelKey, dpuNod
 	}
 
 	return unreadyObjs
+}
+
+// dpuSetHasExpectedDPUNodeLabel reports whether the DPUSet template carries key=value. DPUDeployment routes its
+// version labels to nodeEffect.nodeLabels for a disruptive rollout and to cluster.nodeLabels otherwise,
+// so both maps are checked.
+func dpuSetHasExpectedDPUNodeLabel(dpuSet *provisioningv1.DPUSet, key, value string) bool {
+	if v, ok := dpuSet.Spec.DPUTemplate.Spec.NodeEffect.UpgradePolicy.NodeLabels[key]; ok && v == value {
+		return true
+	}
+	if cluster := dpuSet.Spec.DPUTemplate.Spec.Cluster; cluster != nil {
+		if v, ok := cluster.NodeLabels[key]; ok && v == value {
+			return true
+		}
+	}
+	return false
 }
 
 func getParentDPUDeploymentLabelValue(dpuDeploymentNamespacedName types.NamespacedName) string {

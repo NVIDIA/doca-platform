@@ -119,9 +119,14 @@ that the DPU will join.
 
 ### nodeLabels
 
-The `spec.cluster.nodeLabels` field specifies custom labels to add to the Kubernetes node when the DPU joins the cluster.
-This is a map of string key-value pairs. The system automatically adds the following labels in addition to any custom
-labels you specify:
+The `spec.dpuTemplate.spec.cluster.nodeLabels` field specifies custom labels to add to the Kubernetes node when the DPU
+joins the cluster. This is a map of string key-value pairs. Updating `spec.dpuTemplate.spec.cluster.nodeLabels` on the
+DPUSet propagates the changes to existing child `DPU` objects (`spec.cluster.nodeLabels`), and the DPU controller
+applies them to the node as soon as the DPU has joined the cluster and its node is Ready. A change to `nodeLabels` does
+not trigger the node effect (unless a legacy child `DPU` still uses the deprecated `applyOnLabelChange: true` without
+disruptive fields). Labels that should trigger the node effect are set in `nodeEffect.nodeLabels` instead (see
+[Additional Node Effect Configuration](#additional-node-effect-configuration)). The system automatically adds the
+following labels in addition to any custom labels you specify:
 - `provisioning.dpu.nvidia.com/host` - The hostname of the host machine
 - `operator.dpu.nvidia.com/dpf-version` - The DPF version used
 
@@ -434,7 +439,11 @@ The following additional fields can be configured within the `nodeEffect` sectio
 
 * **force** (bool) - when set to `true`, the node effect is applied immediately, bypassing `dpfOperatorConfig.spec.provisioningController.multiDPUOperationsSyncWaitTime` and `dpfOperatorConfig.spec.provisioningController.maxUnavailableDPUNodes` settings. Default: `false`.
 
-* **applyOnLabelChange** (bool) - when set to `true`, changes to `spec.cluster.nodeLabels` on DPUs in Ready state will trigger the node effect logic. This is useful when you want the configured node effect (drain, taint, etc.) to be applied when DPU cluster node labels are updated. Default: `false`.
+* **nodeLabels** (map of strings) - labels applied to the DPU cluster node that trigger the node effect when they change. When a DPU is Ready and one of these labels changes, the node effect (drain, taint, etc.) runs first, and the new value is applied to the node afterwards. Use this for labels that should drain the node. A key must not be set in both `spec.cluster.nodeLabels` and `nodeEffect.nodeLabels`. Default: empty.
+
+* **nodeAnnotations** (map of strings) - the annotation counterpart of `nodeLabels`, with the same behaviour. A key must not be set in both `spec.cluster.nodeAnnotations` and `nodeEffect.nodeAnnotations`. Default: empty.
+
+* **applyOnLabelChange** (bool) - deprecated, and will be removed with v31.0.0. It is only honored when neither `nodeEffect.nodeLabels` nor `nodeEffect.nodeAnnotations` is set: then a change to `spec.cluster.nodeLabels` or `spec.cluster.nodeAnnotations` triggers the node effect. Otherwise it is ignored. Move the labels that should trigger the node effect to `nodeEffect.nodeLabels`, and the annotations to `nodeEffect.nodeAnnotations`. Default: `false`.
 
 Example configuration:
 
@@ -444,14 +453,15 @@ spec:
     spec:
       cluster:
         nodeLabels:
-          environment: staging
-          tier: standard
+          workload-type: ai-training
       nodeEffect:
         drain: true
-        applyOnLabelChange: true
+        nodeLabels:
+          environment: staging
+          tier: standard
 ```
 
-With this configuration, updating the `spec.cluster.nodeLabels` on a Ready DPU (e.g., adding a new label `tier: production` or changing `environment: staging` to `environment: production`) will trigger the drain node effect.
+With this configuration, changing `environment: staging` to `environment: production` on a Ready DPU runs the drain node effect before the new value is applied to the node. Changing `workload-type` in `cluster.nodeLabels` is applied immediately and does not drain the node.
 
 * **nodeMaintenanceAdditionalRequestors** (array of strings) - additional requestors to be added to the NVIDIA NodeMaintenance CR when Drain is selected. This field is automatically managed by the DPUDeployment controller for coordinating upgrades of DPUServices and DPUServiceChains. Advanced users can also set this manually in standalone DPUSets to coordinate maintenance with external systems.
 

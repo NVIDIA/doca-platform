@@ -151,6 +151,16 @@ var KnownDeprecations = []GVKDeprecations{
 		},
 	},
 	{
+		GVK:      schema.GroupVersionKind{Group: "provisioning.dpu.nvidia.com", Version: "v1alpha1", Kind: "DPUNodeMaintenance"},
+		ListKind: "DPUNodeMaintenanceList",
+		Fields: []DeprecatedField{
+			{
+				Segments:    []PathSegment{{Name: "spec"}, {Name: "nodeEffect"}, {Name: "applyOnLabelChange"}},
+				Description: "ApplyOnLabelChange makes cluster.nodeLabels and cluster.nodeAnnotations\ntrigger Node Effect when they change. It is only honored when neither\nnodeEffect.nodeLabels nor nodeEffect.nodeAnnotations is set, and is\nignored otherwise.\n\nDeprecated: This field is deprecated and will be removed with v31.0.0.\nUse nodeEffect.nodeLabels and nodeEffect.nodeAnnotations instead.",
+			},
+		},
+	},
+	{
 		GVK:      schema.GroupVersionKind{Group: "provisioning.dpu.nvidia.com", Version: "v1alpha1", Kind: "DPUNode"},
 		ListKind: "DPUNodeList",
 		Fields: []DeprecatedField{
@@ -171,6 +181,10 @@ var KnownDeprecations = []GVKDeprecations{
 			{
 				Segments:    []PathSegment{{Name: "spec"}, {Name: "bmcIP"}},
 				Description: "BMCIP is the ip address of the DPU BMC\n\nDeprecated: Use BMCIP from DPUDevice instead.",
+			},
+			{
+				Segments:    []PathSegment{{Name: "spec"}, {Name: "nodeEffect"}, {Name: "applyOnLabelChange"}},
+				Description: "ApplyOnLabelChange makes cluster.nodeLabels and cluster.nodeAnnotations\ntrigger Node Effect when they change. It is only honored when neither\nnodeEffect.nodeLabels nor nodeEffect.nodeAnnotations is set, and is\nignored otherwise.\n\nDeprecated: This field is deprecated and will be removed with v31.0.0.\nUse nodeEffect.nodeLabels and nodeEffect.nodeAnnotations instead.",
 			},
 		},
 	},
@@ -227,6 +241,10 @@ var KnownDeprecations = []GVKDeprecations{
 			{
 				Segments:    []PathSegment{{Name: "spec"}, {Name: "dpuSelector"}},
 				Description: "Select the DPU with specific labels\n\nDeprecated: This field is deprecated and will be removed with v31.0.0.\nUse DPUDeviceSelector instead.",
+			},
+			{
+				Segments:    []PathSegment{{Name: "spec"}, {Name: "dpuTemplate"}, {Name: "spec"}, {Name: "nodeEffect"}, {Name: "applyOnLabelChange"}},
+				Description: "ApplyOnLabelChange makes cluster.nodeLabels and cluster.nodeAnnotations\ntrigger Node Effect when they change. It is only honored when neither\nnodeEffect.nodeLabels nor nodeEffect.nodeAnnotations is set, and is\nignored otherwise.\n\nDeprecated: This field is deprecated and will be removed with v31.0.0.\nUse nodeEffect.nodeLabels and nodeEffect.nodeAnnotations instead.",
 			},
 			{
 				Segments:    []PathSegment{{Name: "spec"}, {Name: "strategy"}, {Name: "rollingUpdate"}, {Name: "maxUnavailable"}},

@@ -1,0 +1,32 @@
+{{- if .Values.deprecationWarnings.enabled }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: dpf-deprecation-dpunodemaintenances
+  labels:
+    app.kubernetes.io/part-of: dpf-operator-controller-manager
+    dpu.nvidia.com/deprecation-warning: "true"
+spec:
+  failurePolicy: Ignore
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["provisioning.dpu.nvidia.com"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["dpunodemaintenances"]
+  validations:
+    - expression: "!has(object.spec.nodeEffect) || !has(object.spec.nodeEffect.applyOnLabelChange)"
+      message: >-
+        spec.nodeEffect.applyOnLabelChange is deprecated. This field is deprecated and will be removed with v31.0.0. Use nodeEffect.nodeLabels and nodeEffect.nodeAnnotations instead.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: dpf-deprecation-dpunodemaintenances-binding
+  labels:
+    app.kubernetes.io/part-of: dpf-operator-controller-manager
+    dpu.nvidia.com/deprecation-warning: "true"
+spec:
+  policyName: dpf-deprecation-dpunodemaintenances
+  validationActions: [Warn]
+{{- end }}

@@ -917,10 +917,11 @@ func (p *provisioningControllerObjects) IsReadyForUpgrade(ctx context.Context, c
 
 // IsReady reports the readiness of the provisioning controller objects as well as the version state.
 // It returns an error when the number of Replicas in the single provisioning controller deployment is true,
-// or when the bfb-registry DaemonSet is not ready.
+// when that deployment is still rolling out to the new Pod template, or when the bfb-registry DaemonSet is not ready.
 func (p *provisioningControllerObjects) IsReady(ctx context.Context, c client.Client, namespace string) error {
 	return errors.Join(
 		deploymentReadyCheck(ctx, c, namespace, p.objects, true),
+		deploymentRolloutCheck(ctx, c, namespace, p.objects),
 		p.bfbRegistryReadyCheck(ctx, c, namespace, true))
 }
 

@@ -673,7 +673,8 @@ var _ = Describe("DPUSet", func() {
 				},
 				// Test additional fields that can be set with any NodeEffect type
 				UpgradePolicy: provisioningv1.UpgradePolicy{
-					ApplyOnLabelChange: ptr.To(true),
+					NodeLabels:      map[string]string{"disruptive-label": "v1"},
+					NodeAnnotations: map[string]string{"disruptive-annotation": "v1"},
 					NodeMaintenanceAdditionalRequestors: []string{
 						"test-requestor-1",
 						"test-requestor-2",
@@ -706,7 +707,8 @@ var _ = Describe("DPUSet", func() {
 				g.Expect(dpu.Spec.NodeEffect.Hold).To(BeNil())
 
 				// Verify additional fields are propagated
-				g.Expect(dpu.Spec.NodeEffect.UpgradePolicy.ApplyOnLabelChange).To(Equal(ptr.To(true)))
+				g.Expect(dpu.Spec.NodeEffect.UpgradePolicy.NodeLabels).To(Equal(map[string]string{"disruptive-label": "v1"}))
+				g.Expect(dpu.Spec.NodeEffect.UpgradePolicy.NodeAnnotations).To(Equal(map[string]string{"disruptive-annotation": "v1"}))
 				g.Expect(dpu.Spec.NodeEffect.UpgradePolicy.NodeMaintenanceAdditionalRequestors).To(HaveLen(3))
 				g.Expect(dpu.Spec.NodeEffect.UpgradePolicy.NodeMaintenanceAdditionalRequestors).To(ContainElements(
 					"test-requestor-1",
@@ -716,16 +718,12 @@ var _ = Describe("DPUSet", func() {
 			}).WithTimeout(10 * time.Second).Should(Succeed())
 		})
 
-		It("DPUSet: should support updating ApplyOnLabelChange from false to true after DPU provisioning", func() {
-			By("creating dpuset with ApplyOnLabelChange set to false")
+		It("DPUSet: should copy updated disruptive node labels and annotations to an existing DPU", func() {
+			By("creating dpuset with disruptive labels and annotations")
 			obj := createDPUSet("obj-dpuset")
-			obj.Spec.DPUTemplate.Spec.NodeEffect = provisioningv1.NodeEffect{
-				Action: provisioningv1.Action{
-					NoEffect: ptr.To(true),
-				},
-				UpgradePolicy: provisioningv1.UpgradePolicy{
-					ApplyOnLabelChange: ptr.To(false),
-				},
+			obj.Spec.DPUTemplate.Spec.NodeEffect.UpgradePolicy = provisioningv1.UpgradePolicy{
+				NodeLabels:      map[string]string{"tier": "standard", "gone": "x"},
+				NodeAnnotations: map[string]string{"rev": "1"},
 			}
 			Expect(k8sClient.Create(ctx, obj)).To(Succeed())
 			DeferCleanup(func() {
@@ -734,40 +732,39 @@ var _ = Describe("DPUSet", func() {
 
 			dpuList := &provisioningv1.DPUList{}
 
-			By("checking initial DPU is created with ApplyOnLabelChange=false")
+			By("checking the initial DPU is created with the disruptive maps")
 			Eventually(func(g Gomega) {
 				g.Expect(k8sClient.List(ctx, dpuList, client.InNamespace(testNS.Name))).To(Succeed())
 				g.Expect(dpuList.Items).To(HaveLen(1))
 
-				dpu := dpuList.Items[0]
-				g.Expect(dpu.Spec.NodeEffect.UpgradePolicy.ApplyOnLabelChange).To(Equal(ptr.To(false)))
+				upgrade := dpuList.Items[0].Spec.NodeEffect.UpgradePolicy
+				g.Expect(upgrade.NodeLabels).To(Equal(map[string]string{"tier": "standard", "gone": "x"}))
+				g.Expect(upgrade.NodeAnnotations).To(Equal(map[string]string{"rev": "1"}))
 			}).WithTimeout(10 * time.Second).Should(Succeed())
 
-			By("updating DPUSet to set ApplyOnLabelChange to true")
+			By("changing a value, removing a key and adding a key on the DPUSet")
 			patcher := patch.NewSerialPatcher(obj, k8sClient)
-			obj.Spec.DPUTemplate.Spec.NodeEffect.UpgradePolicy.ApplyOnLabelChange = ptr.To(true)
+			obj.Spec.DPUTemplate.Spec.NodeEffect.UpgradePolicy.NodeLabels = map[string]string{"tier": "premium", "new": "y"}
+			obj.Spec.DPUTemplate.Spec.NodeEffect.UpgradePolicy.NodeAnnotations = map[string]string{"rev": "2"}
 			Expect(patcher.Patch(ctx, obj)).To(Succeed())
 
-			By("checking DPU is updated with ApplyOnLabelChange=true")
+			By("checking the DPU is updated")
 			Eventually(func(g Gomega) {
 				g.Expect(k8sClient.List(ctx, dpuList, client.InNamespace(testNS.Name))).To(Succeed())
 				g.Expect(dpuList.Items).To(HaveLen(1))
 
-				dpu := dpuList.Items[0]
-				g.Expect(dpu.Spec.NodeEffect.UpgradePolicy.ApplyOnLabelChange).To(Equal(ptr.To(true)))
+				upgrade := dpuList.Items[0].Spec.NodeEffect.UpgradePolicy
+				g.Expect(upgrade.NodeLabels).To(Equal(map[string]string{"tier": "premium", "new": "y"}))
+				g.Expect(upgrade.NodeAnnotations).To(Equal(map[string]string{"rev": "2"}))
 			}).WithTimeout(10 * time.Second).Should(Succeed())
 		})
 
-		It("DPUSet: should support updating ApplyOnLabelChange from true to false after DPU provisioning", func() {
-			By("creating dpuset with ApplyOnLabelChange set to true")
+		It("DPUSet: should remove the disruptive node labels and annotations from a DPU when the DPUSet drops them", func() {
+			By("creating dpuset with disruptive labels and annotations")
 			obj := createDPUSet("obj-dpuset")
-			obj.Spec.DPUTemplate.Spec.NodeEffect = provisioningv1.NodeEffect{
-				Action: provisioningv1.Action{
-					NoEffect: ptr.To(true),
-				},
-				UpgradePolicy: provisioningv1.UpgradePolicy{
-					ApplyOnLabelChange: ptr.To(true),
-				},
+			obj.Spec.DPUTemplate.Spec.NodeEffect.UpgradePolicy = provisioningv1.UpgradePolicy{
+				NodeLabels:      map[string]string{"tier": "standard"},
+				NodeAnnotations: map[string]string{"rev": "1"},
 			}
 			Expect(k8sClient.Create(ctx, obj)).To(Succeed())
 			DeferCleanup(func() {
@@ -776,27 +773,28 @@ var _ = Describe("DPUSet", func() {
 
 			dpuList := &provisioningv1.DPUList{}
 
-			By("checking initial DPU is created with ApplyOnLabelChange=true")
+			By("checking the initial DPU is created with the disruptive maps")
 			Eventually(func(g Gomega) {
 				g.Expect(k8sClient.List(ctx, dpuList, client.InNamespace(testNS.Name))).To(Succeed())
 				g.Expect(dpuList.Items).To(HaveLen(1))
-
-				dpu := dpuList.Items[0]
-				g.Expect(dpu.Spec.NodeEffect.UpgradePolicy.ApplyOnLabelChange).To(Equal(ptr.To(true)))
+				g.Expect(dpuList.Items[0].Spec.NodeEffect.UpgradePolicy.NodeLabels).To(HaveLen(1))
+				g.Expect(dpuList.Items[0].Spec.NodeEffect.UpgradePolicy.NodeAnnotations).To(HaveLen(1))
 			}).WithTimeout(10 * time.Second).Should(Succeed())
 
-			By("updating DPUSet to set ApplyOnLabelChange to false")
+			By("removing the disruptive maps from the DPUSet")
 			patcher := patch.NewSerialPatcher(obj, k8sClient)
-			obj.Spec.DPUTemplate.Spec.NodeEffect.UpgradePolicy.ApplyOnLabelChange = ptr.To(false)
+			obj.Spec.DPUTemplate.Spec.NodeEffect.UpgradePolicy.NodeLabels = nil
+			obj.Spec.DPUTemplate.Spec.NodeEffect.UpgradePolicy.NodeAnnotations = nil
 			Expect(patcher.Patch(ctx, obj)).To(Succeed())
 
-			By("checking DPU is updated with ApplyOnLabelChange=false")
+			By("checking the DPU no longer has them")
 			Eventually(func(g Gomega) {
 				g.Expect(k8sClient.List(ctx, dpuList, client.InNamespace(testNS.Name))).To(Succeed())
 				g.Expect(dpuList.Items).To(HaveLen(1))
 
-				dpu := dpuList.Items[0]
-				g.Expect(dpu.Spec.NodeEffect.UpgradePolicy.ApplyOnLabelChange).To(Equal(ptr.To(false)))
+				upgrade := dpuList.Items[0].Spec.NodeEffect.UpgradePolicy
+				g.Expect(upgrade.NodeLabels).To(BeEmpty())
+				g.Expect(upgrade.NodeAnnotations).To(BeEmpty())
 			}).WithTimeout(10 * time.Second).Should(Succeed())
 		})
 
@@ -808,7 +806,131 @@ var _ = Describe("DPUSet", func() {
 					NoEffect: ptr.To(true),
 				},
 				UpgradePolicy: provisioningv1.UpgradePolicy{
-					ApplyOnLabelChange:                  ptr.To(true),
+					NodeMaintenanceAdditionalRequestors: []string{"test-requestor-1"},
+				},
+			}
+			Expect(k8sClient.Create(ctx, obj)).To(Succeed())
+			DeferCleanup(func() {
+				Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, obj))).To(Succeed())
+			})
+
+			dpuList := &provisioningv1.DPUList{}
+
+			By("checking initial DPU is created with NodeMaintenanceAdditionalRequestors")
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.List(ctx, dpuList, client.InNamespace(testNS.Name))).To(Succeed())
+				g.Expect(dpuList.Items).To(HaveLen(1))
+
+				dpu := dpuList.Items[0]
+				g.Expect(dpu.Spec.NodeEffect.UpgradePolicy.NodeMaintenanceAdditionalRequestors).To(HaveLen(1))
+				g.Expect(dpu.Spec.NodeEffect.UpgradePolicy.NodeMaintenanceAdditionalRequestors[0]).To(Equal("test-requestor-1"))
+			}).WithTimeout(10 * time.Second).Should(Succeed())
+
+			By("updating DPUSet to add NodeMaintenanceAdditionalRequestors")
+			patcher := patch.NewSerialPatcher(obj, k8sClient)
+			obj.Spec.DPUTemplate.Spec.NodeEffect.UpgradePolicy.NodeMaintenanceAdditionalRequestors = []string{"test-requestor-1", "test-requestor-2", "test-requestor-3"}
+			Expect(patcher.Patch(ctx, obj)).To(Succeed())
+
+			By("checking DPU is updated with NodeMaintenanceAdditionalRequestors")
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.List(ctx, dpuList, client.InNamespace(testNS.Name))).To(Succeed())
+				g.Expect(dpuList.Items).To(HaveLen(1))
+
+				dpu := dpuList.Items[0]
+				g.Expect(dpu.Spec.NodeEffect.UpgradePolicy.NodeMaintenanceAdditionalRequestors).To(ContainElements(
+					"test-requestor-1",
+					"test-requestor-2",
+					"test-requestor-3",
+				))
+			}).WithTimeout(10 * time.Second).Should(Succeed())
+		})
+
+		It("DPUSet: should move a key from cluster.nodeLabels to nodeEffect.nodeLabels in one DPU update", func() {
+			By("creating dpuset with the key in cluster.nodeLabels")
+			obj := createDPUSet("obj-dpuset")
+			obj.Spec.DPUTemplate.Spec.Cluster = &provisioningv1.ClusterSpec{
+				NodeLabels: map[string]string{"moving": "v"},
+			}
+			Expect(k8sClient.Create(ctx, obj)).To(Succeed())
+			DeferCleanup(func() {
+				Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, obj))).To(Succeed())
+			})
+
+			dpuList := &provisioningv1.DPUList{}
+
+			By("checking the initial DPU has the key in cluster.nodeLabels only")
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.List(ctx, dpuList, client.InNamespace(testNS.Name))).To(Succeed())
+				g.Expect(dpuList.Items).To(HaveLen(1))
+				g.Expect(dpuList.Items[0].Spec.Cluster.NodeLabels).To(HaveKeyWithValue("moving", "v"))
+				g.Expect(dpuList.Items[0].Spec.NodeEffect.UpgradePolicy.NodeLabels).To(BeEmpty())
+			}).WithTimeout(10 * time.Second).Should(Succeed())
+
+			By("moving the key to nodeEffect.nodeLabels on the DPUSet")
+			patcher := patch.NewSerialPatcher(obj, k8sClient)
+			obj.Spec.DPUTemplate.Spec.Cluster.NodeLabels = nil
+			obj.Spec.DPUTemplate.Spec.NodeEffect.UpgradePolicy.NodeLabels = map[string]string{"moving": "v"}
+			Expect(patcher.Patch(ctx, obj)).To(Succeed())
+
+			By("checking the DPU has the key in the disruptive map only")
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.List(ctx, dpuList, client.InNamespace(testNS.Name))).To(Succeed())
+				g.Expect(dpuList.Items).To(HaveLen(1))
+				g.Expect(dpuList.Items[0].Spec.Cluster.NodeLabels).NotTo(HaveKey("moving"))
+				g.Expect(dpuList.Items[0].Spec.NodeEffect.UpgradePolicy.NodeLabels).To(Equal(map[string]string{"moving": "v"}))
+			}).WithTimeout(10 * time.Second).Should(Succeed())
+		})
+
+		It("DPUSet: should reject a key set in both cluster.nodeLabels and nodeEffect.nodeLabels", func() {
+			obj := createDPUSet("obj-dpuset")
+			obj.Spec.DPUTemplate.Spec.Cluster = &provisioningv1.ClusterSpec{
+				NodeLabels: map[string]string{"dup": "v"},
+			}
+			obj.Spec.DPUTemplate.Spec.NodeEffect.UpgradePolicy.NodeLabels = map[string]string{"dup": "v"}
+			Expect(k8sClient.Create(ctx, obj)).NotTo(Succeed())
+		})
+
+		It("DPUSet: should sync the deprecated ApplyOnLabelChange to an existing DPU", func() {
+			By("creating dpuset with ApplyOnLabelChange=false")
+			obj := createDPUSet("obj-dpuset")
+			obj.Spec.DPUTemplate.Spec.NodeEffect.UpgradePolicy.ApplyOnLabelChange = ptr.To(false) //nolint:staticcheck // testing deprecated field is synced
+			Expect(k8sClient.Create(ctx, obj)).To(Succeed())
+			DeferCleanup(func() {
+				Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, obj))).To(Succeed())
+			})
+
+			dpuList := &provisioningv1.DPUList{}
+			var dpuName string
+			By("waiting for the DPU")
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.List(ctx, dpuList, client.InNamespace(testNS.Name))).To(Succeed())
+				g.Expect(dpuList.Items).To(HaveLen(1))
+				dpuName = dpuList.Items[0].Name
+			}).WithTimeout(10 * time.Second).Should(Succeed())
+
+			By("updating the DPUSet to ApplyOnLabelChange=true and adding a node effect requestor")
+			patcher := patch.NewSerialPatcher(obj, k8sClient)
+			obj.Spec.DPUTemplate.Spec.NodeEffect.UpgradePolicy.ApplyOnLabelChange = ptr.To(true) //nolint:staticcheck // testing deprecated field is synced
+			obj.Spec.DPUTemplate.Spec.NodeEffect.UpgradePolicy.NodeMaintenanceAdditionalRequestors = []string{"marker"}
+			Expect(patcher.Patch(ctx, obj)).To(Succeed())
+
+			By("checking the requestor and ApplyOnLabelChange are synced to the DPU")
+			Eventually(func(g Gomega) {
+				dpu := &provisioningv1.DPU{}
+				g.Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: testNS.Name, Name: dpuName}, dpu)).To(Succeed())
+				g.Expect(dpu.Spec.NodeEffect.UpgradePolicy.NodeMaintenanceAdditionalRequestors).To(Equal([]string{"marker"}))
+				g.Expect(dpu.Spec.NodeEffect.UpgradePolicy.ApplyOnLabelChange).To(Equal(ptr.To(true))) //nolint:staticcheck // testing deprecated field is synced
+			}).WithTimeout(10 * time.Second).Should(Succeed())
+		})
+
+		It("DPUSet: should support updating DPU NodeMaintenanceAdditionalRequestors when DPUSet changes", func() {
+			By("creating dpuset with NodeMaintenanceAdditionalRequestors")
+			obj := createDPUSet("obj-dpuset")
+			obj.Spec.DPUTemplate.Spec.NodeEffect = provisioningv1.NodeEffect{
+				Action: provisioningv1.Action{
+					NoEffect: ptr.To(true),
+				},
+				UpgradePolicy: provisioningv1.UpgradePolicy{
 					NodeMaintenanceAdditionalRequestors: []string{"test-requestor-1"},
 				},
 			}
@@ -865,113 +987,32 @@ var _ = Describe("DPUSet", func() {
 
 				dpu := dpuList.Items[0]
 				g.Expect(dpu.Spec.NodeEffect.NoEffect).To(Equal(ptr.To(true)))
+				g.Expect(dpu.Spec.NodeEffect.UpgradePolicy.NodeLabels).To(BeEmpty())
 			}).WithTimeout(10 * time.Second).Should(Succeed())
 
-			By("updating DPUSet to add NodeEffect with ApplyOnLabelChange=true")
+			By("updating DPUSet to add disruptive node labels")
 			patcher := patch.NewSerialPatcher(obj, k8sClient)
 			obj.Spec.DPUTemplate.Spec.NodeEffect = provisioningv1.NodeEffect{
 				Action: provisioningv1.Action{
 					NoEffect: ptr.To(true),
 				},
 				UpgradePolicy: provisioningv1.UpgradePolicy{
-					ApplyOnLabelChange: ptr.To(true),
+					NodeLabels: map[string]string{"tier": "standard"},
 				},
 			}
 			Expect(patcher.Patch(ctx, obj)).To(Succeed())
 
-			By("checking DPU is updated with ApplyOnLabelChange=true")
+			By("checking DPU is updated with the disruptive node labels")
 			Eventually(func(g Gomega) {
 				g.Expect(k8sClient.List(ctx, dpuList, client.InNamespace(testNS.Name))).To(Succeed())
 				g.Expect(dpuList.Items).To(HaveLen(1))
 
 				dpu := dpuList.Items[0]
-				g.Expect(dpu.Spec.NodeEffect.UpgradePolicy.ApplyOnLabelChange).To(Equal(ptr.To(true)))
+				g.Expect(dpu.Spec.NodeEffect.UpgradePolicy.NodeLabels).To(Equal(map[string]string{"tier": "standard"}))
 			}).WithTimeout(10 * time.Second).Should(Succeed())
 		})
 
-		It("DPUSet: should handle DPU with NodeEffect but nil ApplyOnLabelChange initially", func() {
-			By("creating dpuset with NodeEffect but no ApplyOnLabelChange")
-			obj := createDPUSet("obj-dpuset")
-			obj.Spec.DPUTemplate.Spec.NodeEffect = provisioningv1.NodeEffect{
-				Action: provisioningv1.Action{
-					NoEffect: ptr.To(true),
-				},
-				// ApplyOnLabelChange is nil
-			}
-			Expect(k8sClient.Create(ctx, obj)).To(Succeed())
-			DeferCleanup(func() {
-				Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, obj))).To(Succeed())
-			})
-
-			dpuList := &provisioningv1.DPUList{}
-
-			By("checking initial DPU is created with nil ApplyOnLabelChange")
-			Eventually(func(g Gomega) {
-				g.Expect(k8sClient.List(ctx, dpuList, client.InNamespace(testNS.Name))).To(Succeed())
-				g.Expect(dpuList.Items).To(HaveLen(1))
-
-				dpu := dpuList.Items[0]
-				g.Expect(dpu.Spec.NodeEffect.UpgradePolicy.ApplyOnLabelChange).To(Equal(ptr.To(false)))
-			}).WithTimeout(10 * time.Second).Should(Succeed())
-
-			By("updating DPUSet to set ApplyOnLabelChange to true")
-			patcher := patch.NewSerialPatcher(obj, k8sClient)
-			obj.Spec.DPUTemplate.Spec.NodeEffect.UpgradePolicy.ApplyOnLabelChange = ptr.To(true)
-			Expect(patcher.Patch(ctx, obj)).To(Succeed())
-
-			By("checking DPU is updated with ApplyOnLabelChange=true")
-			Eventually(func(g Gomega) {
-				g.Expect(k8sClient.List(ctx, dpuList, client.InNamespace(testNS.Name))).To(Succeed())
-				g.Expect(dpuList.Items).To(HaveLen(1))
-
-				dpu := dpuList.Items[0]
-				g.Expect(dpu.Spec.NodeEffect.UpgradePolicy.ApplyOnLabelChange).To(Equal(ptr.To(true)))
-			}).WithTimeout(10 * time.Second).Should(Succeed())
-		})
-
-		It("DPUSet: should handle no-op updates (same value)", func() {
-			By("creating dpuset with ApplyOnLabelChange set to true")
-			obj := createDPUSet("obj-dpuset")
-			obj.Spec.DPUTemplate.Spec.NodeEffect = provisioningv1.NodeEffect{
-				Action: provisioningv1.Action{
-					NoEffect: ptr.To(true),
-				},
-				UpgradePolicy: provisioningv1.UpgradePolicy{
-					ApplyOnLabelChange: ptr.To(true),
-				},
-			}
-			Expect(k8sClient.Create(ctx, obj)).To(Succeed())
-			DeferCleanup(func() {
-				Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, obj))).To(Succeed())
-			})
-
-			dpuList := &provisioningv1.DPUList{}
-
-			By("checking initial DPU is created with ApplyOnLabelChange=true")
-			Eventually(func(g Gomega) {
-				g.Expect(k8sClient.List(ctx, dpuList, client.InNamespace(testNS.Name))).To(Succeed())
-				g.Expect(dpuList.Items).To(HaveLen(1))
-
-				dpu := dpuList.Items[0]
-				g.Expect(dpu.Spec.NodeEffect.UpgradePolicy.ApplyOnLabelChange).To(Equal(ptr.To(true)))
-			}).WithTimeout(10 * time.Second).Should(Succeed())
-
-			By("updating DPUSet to set ApplyOnLabelChange to true again (no-op)")
-			patcher := patch.NewSerialPatcher(obj, k8sClient)
-			obj.Spec.DPUTemplate.Spec.NodeEffect.UpgradePolicy.ApplyOnLabelChange = ptr.To(true) // Same value
-			Expect(patcher.Patch(ctx, obj)).To(Succeed())
-
-			By("checking DPU still has ApplyOnLabelChange=true (no change)")
-			Eventually(func(g Gomega) {
-				g.Expect(k8sClient.List(ctx, dpuList, client.InNamespace(testNS.Name))).To(Succeed())
-				g.Expect(dpuList.Items).To(HaveLen(1))
-
-				dpu := dpuList.Items[0]
-				g.Expect(dpu.Spec.NodeEffect.UpgradePolicy.ApplyOnLabelChange).To(Equal(ptr.To(true)))
-			}).WithTimeout(10 * time.Second).Should(Succeed())
-		})
-
-		It("DPUSet: should update ApplyOnLabelChange for multiple DPUs", func() {
+		It("DPUSet: should propagate the same disruptive node labels to multiple DPUs", func() {
 			By("creating additional DPUDevices")
 			dpuDevice2 := createDPUDevice(ctx, testNS.Name, "dpu-device2", "0000-55-00", dpuNodeName)
 			DeferCleanup(func() {
@@ -990,16 +1031,9 @@ var _ = Describe("DPUSet", func() {
 			)
 			Expect(patcher.Patch(ctx, testDPUNode)).To(Succeed())
 
-			By("creating dpuset with ApplyOnLabelChange set to false")
+			By("creating dpuset with disruptive node labels")
 			obj := createDPUSet("obj-dpuset")
-			obj.Spec.DPUTemplate.Spec.NodeEffect = provisioningv1.NodeEffect{
-				Action: provisioningv1.Action{
-					NoEffect: ptr.To(true),
-				},
-				UpgradePolicy: provisioningv1.UpgradePolicy{
-					ApplyOnLabelChange: ptr.To(false),
-				},
-			}
+			obj.Spec.DPUTemplate.Spec.NodeEffect.UpgradePolicy.NodeLabels = map[string]string{"tier": "standard"}
 			Expect(k8sClient.Create(ctx, obj)).To(Succeed())
 			DeferCleanup(func() {
 				Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, obj))).To(Succeed())
@@ -1007,28 +1041,28 @@ var _ = Describe("DPUSet", func() {
 
 			dpuList := &provisioningv1.DPUList{}
 
-			By("checking all DPUs are created with ApplyOnLabelChange=false")
+			By("checking all DPUs are created with the disruptive node labels")
 			Eventually(func(g Gomega) {
 				g.Expect(k8sClient.List(ctx, dpuList, client.InNamespace(testNS.Name))).To(Succeed())
 				g.Expect(dpuList.Items).To(HaveLen(3))
 
 				for _, dpu := range dpuList.Items {
-					g.Expect(dpu.Spec.NodeEffect.UpgradePolicy.ApplyOnLabelChange).To(Equal(ptr.To(false)))
+					g.Expect(dpu.Spec.NodeEffect.UpgradePolicy.NodeLabels).To(Equal(map[string]string{"tier": "standard"}))
 				}
 			}).WithTimeout(10 * time.Second).Should(Succeed())
 
-			By("updating DPUSet to set ApplyOnLabelChange to true")
+			By("updating DPUSet to change the disruptive node labels")
 			patcher = patch.NewSerialPatcher(obj, k8sClient)
-			obj.Spec.DPUTemplate.Spec.NodeEffect.UpgradePolicy.ApplyOnLabelChange = ptr.To(true)
+			obj.Spec.DPUTemplate.Spec.NodeEffect.UpgradePolicy.NodeLabels = map[string]string{"tier": "premium"}
 			Expect(patcher.Patch(ctx, obj)).To(Succeed())
 
-			By("checking all DPUs are updated with ApplyOnLabelChange=true")
+			By("checking all DPUs are updated")
 			Eventually(func(g Gomega) {
 				g.Expect(k8sClient.List(ctx, dpuList, client.InNamespace(testNS.Name))).To(Succeed())
 				g.Expect(dpuList.Items).To(HaveLen(3))
 
 				for _, dpu := range dpuList.Items {
-					g.Expect(dpu.Spec.NodeEffect.UpgradePolicy.ApplyOnLabelChange).To(Equal(ptr.To(true)))
+					g.Expect(dpu.Spec.NodeEffect.UpgradePolicy.NodeLabels).To(Equal(map[string]string{"tier": "premium"}))
 				}
 			}).WithTimeout(10 * time.Second).Should(Succeed())
 		})
@@ -1195,9 +1229,6 @@ var _ = Describe("DPUSet", func() {
 								Action: provisioningv1.Action{
 									Drain: ptr.To(true),
 								},
-								UpgradePolicy: provisioningv1.UpgradePolicy{
-									ApplyOnLabelChange: ptr.To(false),
-								},
 							},
 						},
 					},
@@ -1227,9 +1258,6 @@ var _ = Describe("DPUSet", func() {
 			dpu.Spec.NodeEffect = provisioningv1.NodeEffect{
 				Action: provisioningv1.Action{
 					NoEffect: ptr.To(true), // Different from DPUSet's Drain
-				},
-				UpgradePolicy: provisioningv1.UpgradePolicy{
-					ApplyOnLabelChange: ptr.To(false),
 				},
 			}
 			Expect(k8sClient.Patch(ctx, dpu, patch)).To(Succeed())
@@ -1348,7 +1376,7 @@ var _ = Describe("DPUSet", func() {
 			By("Creating a DPUDevice")
 			_ = createDPUDevice(ctx, testNamespace, deviceName, "0000-05-00", nodeName)
 
-			By("Creating a DPUSet with ApplyOnLabelChange=false")
+			By("Creating a DPUSet with NoEffect action")
 			dpuSet = &provisioningv1.DPUSet{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "test-dpuset-" + utilrand.String(5),
@@ -1365,9 +1393,6 @@ var _ = Describe("DPUSet", func() {
 							NodeEffect: provisioningv1.NodeEffect{
 								Action: provisioningv1.Action{
 									NoEffect: ptr.To(true),
-								},
-								UpgradePolicy: provisioningv1.UpgradePolicy{
-									ApplyOnLabelChange: ptr.To(false),
 								},
 							},
 						},
@@ -1393,7 +1418,7 @@ var _ = Describe("DPUSet", func() {
 			}).WithTimeout(5 * time.Second).WithPolling(100 * time.Millisecond).Should(Succeed())
 
 			By("Verifying DPU has correct config (same as DPUSet - no update needed)")
-			// The auto-created DPU should already have the same ApplyOnLabelChange and hash as the DPUSet
+			// The auto-created DPU should already have the same NodeEffect and hash as the DPUSet
 			// This test verifies that when there are no changes, updateDPUs doesn't patch
 
 			By("Updating DPU status to Ready phase")
@@ -1478,9 +1503,6 @@ var _ = Describe("DPUSet", func() {
 							DPUFlavor: ptr.To("test-flavor"),
 							NodeEffect: provisioningv1.NodeEffect{
 								Action: provisioningv1.Action{NoEffect: ptr.To(true)},
-								UpgradePolicy: provisioningv1.UpgradePolicy{
-									ApplyOnLabelChange: ptr.To(false),
-								},
 							},
 						},
 					},

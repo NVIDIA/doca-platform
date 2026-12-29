@@ -2479,7 +2479,9 @@ _Appears in:_
 
 
 
-
+ClusterSpec holds the node labels and annotations that the DPUs of a DPUSet
+apply to their node in the DPU cluster, and the selector of the DPUClusters
+they join.
 
 
 
@@ -2489,8 +2491,8 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `nodeLabels` _object (keys:string, values:string)_ | NodeLabels specifies the labels to be added to the node. |  | Optional: \{\} <br /> |
-| `nodeAnnotations` _object (keys:string, values:string)_ | NodeAnnotations specifies the annotations to be added to the node. |  | Optional: \{\} <br /> |
+| `nodeLabels` _object (keys:string, values:string)_ | NodeLabels specifies the labels to be added to the DPU cluster node.<br />They are applied as soon as they change, once the DPU has joined the<br />DPU cluster and its node is Ready. A change never triggers Node Effect.<br />Labels that should trigger Node Effect go in<br />nodeEffect.nodeLabels instead. A key must not be set in both. |  | Optional: \{\} <br /> |
+| `nodeAnnotations` _object (keys:string, values:string)_ | NodeAnnotations specifies the annotations to be added to the DPU cluster<br />node. They are applied with the same rule as NodeLabels. Annotations that<br />should trigger Node Effect go in nodeEffect.nodeAnnotations. |  | Optional: \{\} <br /> |
 | `selector` _[LabelSelector](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.34/#labelselector-v1-meta)_ | Selector defines the selector of the DPUClusters the produced DPUs<br />should join |  | Optional: \{\} <br /> |
 
 
@@ -2783,7 +2785,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `nodeLabels` _object (keys:string, values:string)_ | NodeLabels specifies labels to be added to the DPU cluster node for<br />this device. |  | Optional: \{\} <br /> |
+| `nodeLabels` _object (keys:string, values:string)_ | NodeLabels specifies labels to be added to the DPU cluster node for<br />this device. They are applied immediately, with the same rules as<br />DPUSet cluster.nodeLabels. |  | Optional: \{\} <br /> |
 | `nodeAnnotations` _object (keys:string, values:string)_ | NodeAnnotations specifies annotations to be added to the DPU cluster node<br />for this device. |  | Optional: \{\} <br /> |
 
 
@@ -4036,8 +4038,8 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `name` _string_ | Name is the name of the DPUs Kubernetes cluster |  | Optional: \{\} <br /> |
 | `namespace` _string_ | Namespace is the tenants namespace name where the Kubernetes cluster<br />will be deployed |  | Optional: \{\} <br /> |
-| `nodeLabels` _object (keys:string, values:string)_ | NodeLabels specifies the labels to be added to the node. |  | Optional: \{\} <br /> |
-| `nodeAnnotations` _object (keys:string, values:string)_ | NodeAnnotations specifies the annotations to be added to the node. |  | Optional: \{\} <br /> |
+| `nodeLabels` _object (keys:string, values:string)_ | NodeLabels specifies the labels to be added to the DPU cluster node.<br />They are applied as soon as they change, once the DPU has joined the<br />DPU cluster and its node is Ready. A change never triggers Node Effect.<br />Labels that should trigger Node Effect go in<br />nodeEffect.nodeLabels instead. A key must not be set in both. |  | Optional: \{\} <br /> |
+| `nodeAnnotations` _object (keys:string, values:string)_ | NodeAnnotations specifies the annotations to be added to the DPU cluster<br />node. They are applied with the same rule as NodeLabels. Annotations that<br />should trigger Node Effect go in nodeEffect.nodeAnnotations. |  | Optional: \{\} <br /> |
 | `selector` _[LabelSelector](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.34/#labelselector-v1-meta)_ | Selector defines the selector of the DPUClusters the produced DPUs<br />should join |  | Optional: \{\} <br /> |
 
 
@@ -4215,7 +4217,9 @@ _Appears in:_
 | `customAction` _string_ | Name of a config map which contains a pod yaml definition to run which<br />will apply the nodeEffect. The pod is expected to exit when node effect<br />is done, if pod terminates with error then DPU would move to an error<br />phase. The DPUNode's name will be exported as an environment variable,<br />named as DPUNODE_NAME, to each container and init container in the pod.<br />The labels and annotations of DPUNode will be exported in<br />`/etc/dpu/dpf-pod-info/labels` and `/etc/dpu/dpf-pod-info/annotations`<br />accordingly; the volume name `dpf-pod-info` is used to mount the labels<br />and annotations. If any name confliction for env or volume, the<br />controller will not export the name or labels/annotations of DPUNode<br />accordingly. |  | Optional: \{\} <br /> |
 | `hold` _boolean_ | Places annotation `wait-for-external-nodeeffect` and waits for it to be<br />removed this is the default behavior in a non K8S environment |  | Optional: \{\} <br /> |
 | `force` _boolean_ | Force is the flag to indicate if the node effect should be applied<br />immediately. If true, dpfOperatorConfig.multiDPUOperationsSyncWaitTime<br />and dpfOperatorConfig.maxUnavailableDPUNodes will be ignored when<br />applying node effect for DPUNodeMaintenance CR | false | Optional: \{\} <br /> |
-| `applyOnLabelChange` _boolean_ | Apply node effect when labels change on the DPU object<br />When set to true, label changes in Ready state will trigger node effect<br />logic | false | Optional: \{\} <br /> |
+| `applyOnLabelChange` _boolean_ | ApplyOnLabelChange makes cluster.nodeLabels and cluster.nodeAnnotations<br />trigger Node Effect when they change. It is only honored when neither<br />nodeEffect.nodeLabels nor nodeEffect.nodeAnnotations is set, and is<br />ignored otherwise.<br />Deprecated: This field is deprecated and will be removed with v31.0.0.<br />Use nodeEffect.nodeLabels and nodeEffect.nodeAnnotations instead. |  | Optional: \{\} <br /> |
+| `nodeLabels` _object (keys:string, values:string)_ | NodeLabels are labels applied to the DPU cluster node that<br />trigger Node Effect when they change. A change in Ready state runs the<br />configured Node Effect (for example, draining the node when drain: true),<br />then the labels are applied in ClusterConfig.<br />A key must not be set in both cluster.nodeLabels and this field. |  | Optional: \{\} <br /> |
+| `nodeAnnotations` _object (keys:string, values:string)_ | NodeAnnotations are annotations applied to the DPU cluster node<br />that trigger Node Effect when they change, with the same rules as<br />NodeLabels. A key must not be set in both<br />cluster.nodeAnnotations and this field. |  | Optional: \{\} <br /> |
 | `nodeMaintenanceAdditionalRequestors` _string array_ | Additional requestors to be added to the NvidiaNodeMaintenance CR when<br />Drain is selected |  | Optional: \{\} <br /> |
 
 
@@ -4758,7 +4762,9 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `applyOnLabelChange` _boolean_ | Apply node effect when labels change on the DPU object<br />When set to true, label changes in Ready state will trigger node effect<br />logic | false | Optional: \{\} <br /> |
+| `applyOnLabelChange` _boolean_ | ApplyOnLabelChange makes cluster.nodeLabels and cluster.nodeAnnotations<br />trigger Node Effect when they change. It is only honored when neither<br />nodeEffect.nodeLabels nor nodeEffect.nodeAnnotations is set, and is<br />ignored otherwise.<br />Deprecated: This field is deprecated and will be removed with v31.0.0.<br />Use nodeEffect.nodeLabels and nodeEffect.nodeAnnotations instead. |  | Optional: \{\} <br /> |
+| `nodeLabels` _object (keys:string, values:string)_ | NodeLabels are labels applied to the DPU cluster node that<br />trigger Node Effect when they change. A change in Ready state runs the<br />configured Node Effect (for example, draining the node when drain: true),<br />then the labels are applied in ClusterConfig.<br />A key must not be set in both cluster.nodeLabels and this field. |  | Optional: \{\} <br /> |
+| `nodeAnnotations` _object (keys:string, values:string)_ | NodeAnnotations are annotations applied to the DPU cluster node<br />that trigger Node Effect when they change, with the same rules as<br />NodeLabels. A key must not be set in both<br />cluster.nodeAnnotations and this field. |  | Optional: \{\} <br /> |
 | `nodeMaintenanceAdditionalRequestors` _string array_ | Additional requestors to be added to the NvidiaNodeMaintenance CR when<br />Drain is selected |  | Optional: \{\} <br /> |
 
 

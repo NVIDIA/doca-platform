@@ -19,6 +19,7 @@ package state
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
@@ -31,6 +32,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
@@ -49,29 +51,6 @@ func NodeEffectRemoval(ctx context.Context, dpu *provisioningv1.DPU, ctrlCtx *du
 		return *state, err
 	}
 
-	ann := dpu.Spec.Cluster.NodeAnnotations
-	if ann == nil {
-		ann = map[string]string{}
-	}
-	needUpdateLabels, err := cutil.NeedUpdateLabelsOnNodeInDPUCluster(node, dpu.Spec.Cluster.NodeLabels)
-	if err != nil {
-		cutil.SetDPUCondition(state, cutil.NewCondition(provisioningv1.DPUCondNodeEffectRemoved.String(), err, "UpdateLabelsOnNodeInDPUClusterError", err.Error()))
-		return *state, err
-	}
-	needUpdateAnn, err := cutil.NeedUpdateAnnotationsOnNodeInDPUCluster(node, ann)
-	if err != nil {
-		cutil.SetDPUCondition(state, cutil.NewCondition(provisioningv1.DPUCondNodeEffectRemoved.String(), err, "UpdateAnnotationsOnNodeInDPUClusterError", err.Error()))
-		return *state, err
-	}
-	if needUpdateLabels || needUpdateAnn {
-		// Reset the NodeEffectRemoved condition so the removal timeout timer starts fresh
-		// when we re-enter NodeEffectRemoval after the label update in ClusterConfig.
-		meta.RemoveStatusCondition(&state.Conditions, provisioningv1.DPUCondNodeEffectRemoved.String())
-		state.Phase = provisioningv1.DPUClusterConfig
-		logger.V(3).Info(fmt.Sprintf("node %s needs to update cluster node labels or annotations", node.Name))
-		return *state, nil
-	}
-
 	dpunodemaintenanceName, err := cutil.GenerateDPUNodeMaintenanceObjectName(dpu.Spec.DPUNodeName, dpu.Spec.NodeEffect)
 	if err != nil {
 		cutil.SetDPUCondition(state, cutil.NewCondition(provisioningv1.DPUCondNodeEffectRemoved.String(), err, "FailedGetGenerateDPUNodeMaintenanceObjectName", err.Error()))
@@ -80,7 +59,51 @@ func NodeEffectRemoval(ctx context.Context, dpu *provisioningv1.DPU, ctrlCtx *du
 
 	dpunodemaintenance := &provisioningv1.DPUNodeMaintenance{}
 	key := types.NamespacedName{Namespace: dpu.Namespace, Name: dpunodemaintenanceName}
-	if err := ctrlCtx.Client.Get(ctx, key, dpunodemaintenance); err != nil {
+	getErr := ctrlCtx.Client.Get(ctx, key, dpunodemaintenance)
+
+	// Only the disruptive labels and annotations are checked. They are applied in ClusterConfig, after this
+	// Node Effect is complete. Immediate labels are applied before phase dispatch and are not checked here.
+	labels, annotations, disruptiveLabels, disruptiveAnn := cutil.EffectiveClusterMetadata(dpu)
+	needUpdateLabels, err := cutil.NeedUpdateDisruptiveLabelsOnNodeInDPUCluster(node, disruptiveLabels, labels)
+	if err != nil {
+		cutil.SetDPUCondition(state, cutil.NewCondition(provisioningv1.DPUCondNodeEffectRemoved.String(), err, "UpdateLabelsOnNodeInDPUClusterError", err.Error()))
+		return *state, err
+	}
+	needUpdateAnn, err := cutil.NeedUpdateDisruptiveAnnotationsOnNodeInDPUCluster(node, disruptiveAnn, annotations)
+	if err != nil {
+		cutil.SetDPUCondition(state, cutil.NewCondition(provisioningv1.DPUCondNodeEffectRemoved.String(), err, "UpdateAnnotationsOnNodeInDPUClusterError", err.Error()))
+		return *state, err
+	}
+
+	// Disruptive labels are applied in ClusterConfig while the DPUNodeMaintenance is still actively held
+	// (either by this DPU or by another requestor such as a DPUService/DPUServiceChain). This allows a
+	// rollback during a failed disruptive upgrade to update node labels while the node is still drained.
+	// Once no requestors remain or the DPUNodeMaintenance is deleting/gone, the DPU finishes NodeEffectRemoval
+	// and Ready starts a new Node Effect for the change.
+	if (needUpdateLabels || needUpdateAnn) && getErr == nil && len(dpunodemaintenance.Spec.Requestor) > 0 && dpunodemaintenance.DeletionTimestamp.IsZero() {
+		// Re-add this DPU as a requestor before returning to ClusterConfig so the
+		// DPUNodeMaintenance stays held even if another requestor releases it before
+		// ClusterConfig patches the node. Using Patch with an optimistic lock ensures
+		// that if the DPUNodeMaintenance changed concurrently (e.g. another requestor
+		// dropped or deletion started), we conflict and re-evaluate on the next reconcile.
+		if !slices.Contains(dpunodemaintenance.Spec.Requestor, dpu.Name) {
+			patchBase := dpunodemaintenance.DeepCopy()
+			dpunodemaintenance.Spec.Requestor = append(dpunodemaintenance.Spec.Requestor, dpu.Name)
+			tracing.InjectIntoObject(ctx, dpunodemaintenance)
+			if err := ctrlCtx.Client.Patch(ctx, dpunodemaintenance, client.MergeFromWithOptions(patchBase, client.MergeFromWithOptimisticLock{})); err != nil {
+				cutil.SetDPUCondition(state, cutil.NewCondition(provisioningv1.DPUCondNodeEffectRemoved.String(), err, "FailedAddRequestor", err.Error()))
+				return *state, err
+			}
+		}
+		// Reset the NodeEffectRemoved condition so the removal timeout timer starts fresh
+		// when we re-enter NodeEffectRemoval after the label update in ClusterConfig.
+		meta.RemoveStatusCondition(&state.Conditions, provisioningv1.DPUCondNodeEffectRemoved.String())
+		state.Phase = provisioningv1.DPUClusterConfig
+		logger.V(3).Info(fmt.Sprintf("node %s needs to update disruptive cluster node labels or annotations", node.Name))
+		return *state, nil
+	}
+
+	if err := getErr; err != nil {
 		if apierrors.IsNotFound(err) {
 			cutil.SetDPUCondition(state, cutil.DPUCondition(provisioningv1.DPUCondNodeEffectRemoved, "", ""))
 			state.Phase = provisioningv1.DPUReady

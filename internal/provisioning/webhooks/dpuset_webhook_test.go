@@ -182,7 +182,7 @@ var _ = Describe("DPUSet", func() {
 					Force: ptr.To(false),
 				},
 				UpgradePolicy: provisioningv1.UpgradePolicy{
-					ApplyOnLabelChange: ptr.To(false),
+					ApplyOnLabelChange: ptr.To(false), //nolint:staticcheck // testing deprecated field
 				},
 			}
 
@@ -196,7 +196,7 @@ var _ = Describe("DPUSet", func() {
 			Expect(objFetched.Spec.DPUTemplate.Spec.NodeEffect).To(Equal(refValue))
 		})
 
-		It("spec.dpuTemplate.spec.nodeEffect.applyOnLabelChange defaults to false", func() {
+		It("spec.dpuTemplate.spec.nodeEffect.applyOnLabelChange (deprecated, ignored) is still accepted and defaults to false", func() {
 			obj := createObj("obj-apply-on-label-change-default")
 			obj.Spec.DPUTemplate.Spec.DPUFlavor = ptr.To(dpuFlavor)
 			obj.Spec.DPUTemplate.Spec.NodeEffect = provisioningv1.NodeEffect{
@@ -209,10 +209,11 @@ var _ = Describe("DPUSet", func() {
 
 			objFetched := &provisioningv1.DPUSet{}
 			Expect(k8sClient.Get(ctx, getObjKey(obj), objFetched)).To(Succeed())
-			Expect(objFetched.Spec.DPUTemplate.Spec.NodeEffect.UpgradePolicy.ApplyOnLabelChange).To(Equal(ptr.To(false)))
+			// ApplyOnLabelChange not set, should remain nil (no CRD default)
+			Expect(objFetched.Spec.DPUTemplate.Spec.NodeEffect.UpgradePolicy.ApplyOnLabelChange).To(BeNil()) //nolint:staticcheck // testing deprecated field default
 		})
 
-		It("spec.dpuTemplate.spec.nodeEffect.applyOnLabelChange is mutable", func() {
+		It("spec.dpuTemplate.spec.nodeEffect.applyOnLabelChange (deprecated, ignored) is still mutable", func() {
 			obj := createObj("obj-apply-on-label-change-mutable")
 			obj.Spec.DPUTemplate.Spec.DPUFlavor = ptr.To(dpuFlavor)
 			obj.Spec.DPUTemplate.Spec.NodeEffect = provisioningv1.NodeEffect{
@@ -220,19 +221,70 @@ var _ = Describe("DPUSet", func() {
 					NoEffect: ptr.To(true),
 				},
 				UpgradePolicy: provisioningv1.UpgradePolicy{
-					ApplyOnLabelChange: ptr.To(false),
+					ApplyOnLabelChange: ptr.To(false), //nolint:staticcheck // testing deprecated field
 				},
 			}
 			Expect(k8sClient.Create(ctx, obj)).To(Succeed())
 
 			// Update the field using Patch
 			patch := client.MergeFrom(obj.DeepCopy())
-			obj.Spec.DPUTemplate.Spec.NodeEffect.UpgradePolicy.ApplyOnLabelChange = ptr.To(true)
+			obj.Spec.DPUTemplate.Spec.NodeEffect.UpgradePolicy.ApplyOnLabelChange = ptr.To(true) //nolint:staticcheck // testing deprecated field mutability
 			Expect(k8sClient.Patch(ctx, obj, patch)).To(Succeed())
 
 			objFetched := &provisioningv1.DPUSet{}
 			Expect(k8sClient.Get(ctx, getObjKey(obj), objFetched)).To(Succeed())
-			Expect(objFetched.Spec.DPUTemplate.Spec.NodeEffect.UpgradePolicy.ApplyOnLabelChange).To(Equal(ptr.To(true)))
+			Expect(objFetched.Spec.DPUTemplate.Spec.NodeEffect.UpgradePolicy.ApplyOnLabelChange).To(Equal(ptr.To(true))) //nolint:staticcheck // testing deprecated field mutability
+		})
+
+		It("spec.dpuTemplate.spec.nodeEffect.nodeLabels and nodeEffect.nodeAnnotations are preserved and mutable", func() {
+			obj := createObj("obj-disruptive-maps-mutable")
+			obj.Spec.DPUTemplate.Spec.DPUFlavor = ptr.To(dpuFlavor)
+			obj.Spec.DPUTemplate.Spec.NodeEffect = provisioningv1.NodeEffect{
+				Action: provisioningv1.Action{
+					NoEffect: ptr.To(true),
+				},
+				UpgradePolicy: provisioningv1.UpgradePolicy{
+					NodeLabels:      map[string]string{"tier": "standard"},
+					NodeAnnotations: map[string]string{"dpf.example.com/config-rev": "1"},
+				},
+			}
+			Expect(k8sClient.Create(ctx, obj)).To(Succeed())
+
+			objFetched := &provisioningv1.DPUSet{}
+			Expect(k8sClient.Get(ctx, getObjKey(obj), objFetched)).To(Succeed())
+			policy := objFetched.Spec.DPUTemplate.Spec.NodeEffect.UpgradePolicy
+			Expect(policy.NodeLabels).To(Equal(map[string]string{"tier": "standard"}))
+			Expect(policy.NodeAnnotations).To(Equal(map[string]string{"dpf.example.com/config-rev": "1"}))
+
+			patch := client.MergeFrom(obj.DeepCopy())
+			obj.Spec.DPUTemplate.Spec.NodeEffect.UpgradePolicy.NodeLabels = map[string]string{"tier": "premium"}
+			obj.Spec.DPUTemplate.Spec.NodeEffect.UpgradePolicy.NodeAnnotations = map[string]string{"dpf.example.com/config-rev": "2"}
+			Expect(k8sClient.Patch(ctx, obj, patch)).To(Succeed())
+
+			Expect(k8sClient.Get(ctx, getObjKey(obj), objFetched)).To(Succeed())
+			policy = objFetched.Spec.DPUTemplate.Spec.NodeEffect.UpgradePolicy
+			Expect(policy.NodeLabels).To(Equal(map[string]string{"tier": "premium"}))
+			Expect(policy.NodeAnnotations).To(Equal(map[string]string{"dpf.example.com/config-rev": "2"}))
+		})
+
+		It("a label key set in both cluster.nodeLabels and nodeEffect.nodeLabels is rejected", func() {
+			obj := createObj("obj-label-conflict")
+			obj.Spec.DPUTemplate.Spec.DPUFlavor = ptr.To(dpuFlavor)
+			obj.Spec.DPUTemplate.Spec.Cluster = &provisioningv1.ClusterSpec{NodeLabels: map[string]string{"tier": "standard"}}
+			obj.Spec.DPUTemplate.Spec.NodeEffect.UpgradePolicy.NodeLabels = map[string]string{"tier": "premium"}
+			err := k8sClient.Create(ctx, obj)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("a label key must not be set in both cluster.nodeLabels and nodeEffect.nodeLabels"))
+		})
+
+		It("an annotation key set in both cluster.nodeAnnotations and nodeEffect.nodeAnnotations is rejected", func() {
+			obj := createObj("obj-annotation-conflict")
+			obj.Spec.DPUTemplate.Spec.DPUFlavor = ptr.To(dpuFlavor)
+			obj.Spec.DPUTemplate.Spec.Cluster = &provisioningv1.ClusterSpec{NodeAnnotations: map[string]string{"owner": "team-net"}}
+			obj.Spec.DPUTemplate.Spec.NodeEffect.UpgradePolicy.NodeAnnotations = map[string]string{"owner": "team-x"}
+			err := k8sClient.Create(ctx, obj)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("an annotation key must not be set in both cluster.nodeAnnotations and nodeEffect.nodeAnnotations"))
 		})
 
 		It("spec.dpuTemplate.spec.nodeEffect.nodeMaintenanceAdditionalRequestors is mutable", func() {

@@ -379,6 +379,8 @@ type K8sCluster struct {
 
 // DPUSpec defines the desired state of DPU
 // +kubebuilder:validation:XValidation:rule="has(self.bfb) != has(self.blueFieldSoftware)",message="exactly one of bfb or blueFieldSoftware must be set"
+// +kubebuilder:validation:XValidation:rule="!has(self.cluster) || !has(self.cluster.nodeLabels) || !has(self.nodeEffect.nodeLabels) || self.nodeEffect.nodeLabels.all(k, !(k in self.cluster.nodeLabels))",message="a label key must not be set in both cluster.nodeLabels and nodeEffect.nodeLabels"
+// +kubebuilder:validation:XValidation:rule="!has(self.cluster) || !has(self.cluster.nodeAnnotations) || !has(self.nodeEffect.nodeAnnotations) || self.nodeEffect.nodeAnnotations.all(k, !(k in self.cluster.nodeAnnotations))",message="an annotation key must not be set in both cluster.nodeAnnotations and nodeEffect.nodeAnnotations"
 type DPUSpec struct {
 	// Specifies the DPUNode this DPU belongs to
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf", message="Value is immutable"

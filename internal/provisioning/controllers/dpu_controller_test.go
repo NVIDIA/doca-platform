@@ -934,8 +934,8 @@ var _ = Describe("DPU", func() {
 			By("changing the last-applied labels annotation")
 			setTestNodeAnnotation(ctx, node.Name, cutil.LastAppliedLabelsOnDPUKey, `{"zone":"a"}`)
 
-			By("expecting state.Ready to leave Ready for cluster config")
-			expectClusterConfigFromNode(objFetched)
+			By("expecting the immediate change not to move the Ready DPU out of Ready")
+			expectStaysReady(objFetched)
 		})
 
 		It("DPU: a Ready DPU is reconciled when DPU-cluster Node last-applied annotations change", func() {
@@ -945,8 +945,8 @@ var _ = Describe("DPU", func() {
 			By("changing the last-applied annotations annotation")
 			setTestNodeAnnotation(ctx, node.Name, cutil.LastAppliedAnnotationsOnDPUKey, `{"note":"a"}`)
 
-			By("expecting state.Ready to leave Ready for cluster config")
-			expectClusterConfigFromNode(objFetched)
+			By("expecting the immediate change not to move the Ready DPU out of Ready")
+			expectStaysReady(objFetched)
 		})
 
 		It("DPU: a DPU should have set a DPF version in the status and NodeLabels", func() {
@@ -1300,6 +1300,16 @@ var _ = Describe("DPU cluster Node watch", func() {
 		annotations.ResourceVersion = "6"
 		annotations.Annotations[cutil.LastAppliedAnnotationsOnDPUKey] = `{"a":"c"}`
 		Expect(dpuctrl.NodeChangeAffectsDPU(base, annotations)).To(BeTrue())
+
+		disruptiveLabels := unchanged.DeepCopy()
+		disruptiveLabels.ResourceVersion = "7"
+		disruptiveLabels.Annotations[cutil.LastAppliedDisruptiveLabelsOnDPUKey] = `{"x":"y"}`
+		Expect(dpuctrl.NodeChangeAffectsDPU(base, disruptiveLabels)).To(BeTrue())
+
+		disruptiveAnnotations := unchanged.DeepCopy()
+		disruptiveAnnotations.ResourceVersion = "8"
+		disruptiveAnnotations.Annotations[cutil.LastAppliedDisruptiveAnnotationsOnDPUKey] = `{"x":"y"}`
+		Expect(dpuctrl.NodeChangeAffectsDPU(base, disruptiveAnnotations)).To(BeTrue())
 	})
 
 	It("selects only a Ready DPU with the Node name and cluster", func() {
@@ -1397,20 +1407,11 @@ func setTestNodeAnnotation(ctx context.Context, name, key, value string) {
 	}).WithTimeout(10 * time.Second).Should(Succeed())
 }
 
-// expectClusterConfigFromNode reports that a Node metadata change enqueued the Ready DPU.
-// The mock ClusterConfig handler then moves the phase to ServiceReadiness on the following reconcile.
-func expectClusterConfigFromNode(obj *provisioningv1.DPU) {
-	Eventually(func(g Gomega) {
+// expectStaysReady checks that a Node metadata change does not move the Ready DPU out of Ready. Immediate
+// labels and annotations are applied in place and never start Node Effect or ClusterConfig.
+func expectStaysReady(obj *provisioningv1.DPU) {
+	Consistently(func(g Gomega) {
 		g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(obj), obj)).To(Succeed())
-		switch obj.Status.Phase {
-		case provisioningv1.DPUClusterConfig:
-			cond := meta.FindStatusCondition(obj.Status.Conditions, string(provisioningv1.DPUCondProvisioned))
-			g.Expect(cond).NotTo(BeNil())
-			g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
-		case provisioningv1.DPUServiceReadiness:
-			g.Expect(obj.Status.PreviousPhase).To(Equal(provisioningv1.DPUClusterConfig))
-		default:
-			g.Expect(obj.Status.Phase).To(Equal(provisioningv1.DPUClusterConfig))
-		}
-	}).WithTimeout(20 * time.Second).Should(Succeed())
+		g.Expect(obj.Status.Phase).To(Equal(provisioningv1.DPUReady))
+	}).WithTimeout(5 * time.Second).WithPolling(250 * time.Millisecond).Should(Succeed())
 }

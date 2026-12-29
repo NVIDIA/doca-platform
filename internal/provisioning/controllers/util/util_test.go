@@ -30,6 +30,7 @@ import (
 
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	"github.com/nvidia/doca-platform/internal/provisioning/bfbregistry"
+	"github.com/nvidia/doca-platform/internal/release"
 	"github.com/nvidia/doca-platform/internal/utils/tracing"
 	"github.com/nvidia/doca-platform/pkg/dpucluster"
 	testutils "github.com/nvidia/doca-platform/test/utils"
@@ -42,6 +43,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
@@ -475,7 +477,7 @@ var _ = Describe("Util", func() {
 				NodeLabels:      map[string]string{"b": "2"},
 				NodeAnnotations: map[string]string{"z": "w"},
 			}
-			l, a, err := MergeDPUClusterNodeMetadata(tpl, dev)
+			l, a, err := MergeDPUClusterNodeMetadata(tpl, nil, nil, dev)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(l).To(Equal(map[string]string{"a": "1", "b": "2"}))
 			Expect(a).To(Equal(map[string]string{"x": "y", "z": "w"}))
@@ -484,7 +486,7 @@ var _ = Describe("Util", func() {
 		It("allows same key and value from both sides", func() {
 			tpl := &provisioningv1.ClusterSpec{NodeLabels: map[string]string{"k": "v"}}
 			dev := &provisioningv1.DPUDeviceClusterSpec{NodeLabels: map[string]string{"k": "v"}}
-			l, _, err := MergeDPUClusterNodeMetadata(tpl, dev)
+			l, _, err := MergeDPUClusterNodeMetadata(tpl, nil, nil, dev)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(l["k"]).To(Equal("v"))
 		})
@@ -492,9 +494,48 @@ var _ = Describe("Util", func() {
 		It("errors on label value conflict", func() {
 			tpl := &provisioningv1.ClusterSpec{NodeLabels: map[string]string{"k": "1"}}
 			dev := &provisioningv1.DPUDeviceClusterSpec{NodeLabels: map[string]string{"k": "2"}}
-			_, _, err := MergeDPUClusterNodeMetadata(tpl, dev)
+			_, _, err := MergeDPUClusterNodeMetadata(tpl, nil, nil, dev)
 			Expect(err).To(HaveOccurred())
 		})
+
+		It("does not merge the disruptive maps into the immediate output", func() {
+			tpl := &provisioningv1.ClusterSpec{NodeLabels: map[string]string{"a": "1"}}
+			l, a, err := MergeDPUClusterNodeMetadata(tpl, map[string]string{"d": "4"}, map[string]string{"da": "5"}, nil)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(l).To(Equal(map[string]string{"a": "1"}))
+			Expect(a).To(BeEmpty())
+		})
+
+		It("errors when a key is in both nodeLabels and the template's disruptive labels", func() {
+			tpl := &provisioningv1.ClusterSpec{NodeLabels: map[string]string{"k": "v"}}
+			_, _, err := MergeDPUClusterNodeMetadata(tpl, map[string]string{"k": "v"}, nil, nil)
+			Expect(err).To(MatchError(ContainSubstring("must not be set in both nodeLabels and nodeEffect.nodeLabels")))
+		})
+
+		It("errors when a device label is also a template disruptive label", func() {
+			dev := &provisioningv1.DPUDeviceClusterSpec{NodeLabels: map[string]string{"k": "v"}}
+			_, _, err := MergeDPUClusterNodeMetadata(nil, map[string]string{"k": "v"}, nil, dev)
+			Expect(err).To(MatchError(ContainSubstring("must not be set in both nodeLabels and nodeEffect.nodeLabels")))
+		})
+
+		It("errors when a key is in both nodeAnnotations and the template's disruptive annotations", func() {
+			tpl := &provisioningv1.ClusterSpec{NodeAnnotations: map[string]string{"k": "v"}}
+			_, _, err := MergeDPUClusterNodeMetadata(tpl, nil, map[string]string{"k": "v"}, nil)
+			Expect(err).To(MatchError(ContainSubstring("must not be set in both nodeAnnotations and nodeEffect.nodeAnnotations")))
+		})
+
+		DescribeTable("errors on a label key reserved for the controller",
+			func(key string, template *provisioningv1.ClusterSpec, disruptive map[string]string, device *provisioningv1.DPUDeviceClusterSpec) {
+				_, _, err := MergeDPUClusterNodeMetadata(template, disruptive, nil, device)
+				Expect(err).To(MatchError(And(ContainSubstring(key), ContainSubstring("reserved"))))
+			},
+			Entry("node name in template nodeLabels", provisioningv1.DPUNodeNameLabel,
+				&provisioningv1.ClusterSpec{NodeLabels: map[string]string{provisioningv1.DPUNodeNameLabel: "x"}}, nil, nil),
+			Entry("node namespace in device nodeLabels", provisioningv1.DPUNodeNamespaceLabel,
+				nil, nil, &provisioningv1.DPUDeviceClusterSpec{NodeLabels: map[string]string{provisioningv1.DPUNodeNamespaceLabel: "x"}}),
+			Entry("DPF version in template nodeEffect disruptive labels", release.DPFVersionLabelKey,
+				nil, map[string]string{release.DPFVersionLabelKey: "x"}, nil),
+		)
 	})
 
 	Context("GetStringMapFromAnnotation", func() {
@@ -539,82 +580,61 @@ var _ = Describe("Util", func() {
 		})
 	})
 
-	Context("NeedUpdateLabelsOnNodeInDPUCluster", func() {
-		It("returns false when desired matches last applied", func() {
+	Context("NeedUpdateLabelsAndAnnotationsOnNodeInDPUCluster", func() {
+		It("returns false when the node already has the immediate values", func() {
 			n := &corev1.Node{
 				ObjectMeta: metav1.ObjectMeta{
+					Labels: map[string]string{"a": "1"},
 					Annotations: map[string]string{
-						LastAppliedLabelsOnDPUKey: `{"a":"1"}`,
+						LastAppliedLabelsOnDPUKey:      `{"a":"1"}`,
+						LastAppliedAnnotationsOnDPUKey: `{"p":"q"}`,
+						"p":                            "q",
 					},
 				},
 			}
-			need, err := NeedUpdateLabelsOnNodeInDPUCluster(n, map[string]string{"a": "1"})
+			need, err := NeedUpdateLabelsAndAnnotationsOnNodeInDPUCluster(n, map[string]string{"a": "1"}, map[string]string{"p": "q"}, nil, nil)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(need).To(BeFalse())
 		})
 
-		It("returns true when desired differs from last applied", func() {
-			n := &corev1.Node{
-				ObjectMeta: metav1.ObjectMeta{
-					Annotations: map[string]string{
-						LastAppliedLabelsOnDPUKey: `{"a":"1"}`,
-					},
-				},
-			}
-			need, err := NeedUpdateLabelsOnNodeInDPUCluster(n, map[string]string{"a": "2"})
+		It("returns true when a desired label is missing from the node", func() {
+			n := &corev1.Node{}
+			need, err := NeedUpdateLabelsAndAnnotationsOnNodeInDPUCluster(n, map[string]string{"a": "1"}, nil, nil, nil)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(need).To(BeTrue())
+		})
+
+		It("returns true when a recorded label is no longer desired in either map", func() {
+			n := &corev1.Node{
+				ObjectMeta: metav1.ObjectMeta{
+					Labels:      map[string]string{"old": "1"},
+					Annotations: map[string]string{LastAppliedLabelsOnDPUKey: `{"old":"1"}`},
+				},
+			}
+			need, err := NeedUpdateLabelsAndAnnotationsOnNodeInDPUCluster(n, nil, nil, nil, nil)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(need).To(BeTrue())
+		})
+
+		It("returns false when a recorded label moved to the disruptive labels", func() {
+			n := &corev1.Node{
+				ObjectMeta: metav1.ObjectMeta{
+					Labels:      map[string]string{"moved": "v"},
+					Annotations: map[string]string{LastAppliedLabelsOnDPUKey: `{"moved":"v"}`},
+				},
+			}
+			need, err := NeedUpdateLabelsAndAnnotationsOnNodeInDPUCluster(n, nil, nil, map[string]string{"moved": "v"}, nil)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(need).To(BeFalse())
 		})
 
 		It("returns error when last-applied JSON is invalid", func() {
 			n := &corev1.Node{
 				ObjectMeta: metav1.ObjectMeta{
-					Annotations: map[string]string{
-						LastAppliedLabelsOnDPUKey: `not-json`,
-					},
+					Annotations: map[string]string{LastAppliedLabelsOnDPUKey: `not-json`},
 				},
 			}
-			_, err := NeedUpdateLabelsOnNodeInDPUCluster(n, map[string]string{})
-			Expect(err).To(HaveOccurred())
-		})
-	})
-
-	Context("NeedUpdateAnnotationsOnNodeInDPUCluster", func() {
-		It("returns false when desired matches last applied", func() {
-			n := &corev1.Node{
-				ObjectMeta: metav1.ObjectMeta{
-					Annotations: map[string]string{
-						LastAppliedAnnotationsOnDPUKey: `{"p":"q"}`,
-					},
-				},
-			}
-			need, err := NeedUpdateAnnotationsOnNodeInDPUCluster(n, map[string]string{"p": "q"})
-			Expect(err).NotTo(HaveOccurred())
-			Expect(need).To(BeFalse())
-		})
-
-		It("returns true when desired differs from last applied", func() {
-			n := &corev1.Node{
-				ObjectMeta: metav1.ObjectMeta{
-					Annotations: map[string]string{
-						LastAppliedAnnotationsOnDPUKey: `{"p":"q"}`,
-					},
-				},
-			}
-			need, err := NeedUpdateAnnotationsOnNodeInDPUCluster(n, map[string]string{"p": "r"})
-			Expect(err).NotTo(HaveOccurred())
-			Expect(need).To(BeTrue())
-		})
-
-		It("returns error when last-applied JSON is invalid", func() {
-			n := &corev1.Node{
-				ObjectMeta: metav1.ObjectMeta{
-					Annotations: map[string]string{
-						LastAppliedAnnotationsOnDPUKey: `{`,
-					},
-				},
-			}
-			_, err := NeedUpdateAnnotationsOnNodeInDPUCluster(n, map[string]string{})
+			_, err := NeedUpdateLabelsAndAnnotationsOnNodeInDPUCluster(n, map[string]string{}, nil, nil, nil)
 			Expect(err).To(HaveOccurred())
 		})
 	})
@@ -635,7 +655,7 @@ var _ = Describe("Util", func() {
 
 			labels := map[string]string{"role": "dpu"}
 			annotations := map[string]string{"custom": "v"}
-			Expect(UpdateLabelsAndAnnotationsToNode(ctx, cl, n, labels, annotations)).To(Succeed())
+			Expect(UpdateLabelsAndAnnotationsToNode(ctx, cl, n, labels, annotations, nil, nil)).To(Succeed())
 
 			updated := &corev1.Node{}
 			Expect(cl.Get(ctx, client.ObjectKey{Name: "worker-1"}, updated)).To(Succeed())
@@ -658,7 +678,417 @@ var _ = Describe("Util", func() {
 			}
 			cl := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(n.DeepCopy()).Build()
 			Expect(cl.Get(ctx, client.ObjectKey{Name: "bad-labels"}, n)).To(Succeed())
-			Expect(UpdateLabelsAndAnnotationsToNode(ctx, cl, n, map[string]string{}, map[string]string{})).To(HaveOccurred())
+			Expect(UpdateLabelsAndAnnotationsToNode(ctx, cl, n, map[string]string{}, map[string]string{}, nil, nil)).To(HaveOccurred())
+		})
+
+		It("removes labels and annotations that are no longer desired", func() {
+			ctx := context.Background()
+			n := &corev1.Node{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:            "stale",
+					ResourceVersion: "1",
+					Labels:          map[string]string{"old": "1", "keep": "x", "foreign": "f"},
+					Annotations: map[string]string{
+						"old-ann":                      "1",
+						"foreign-ann":                  "f",
+						LastAppliedLabelsOnDPUKey:      `{"old":"1","keep":"x"}`,
+						LastAppliedAnnotationsOnDPUKey: `{"old-ann":"1"}`,
+					},
+				},
+			}
+			cl := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(n.DeepCopy()).Build()
+			Expect(cl.Get(ctx, client.ObjectKey{Name: "stale"}, n)).To(Succeed())
+
+			Expect(UpdateLabelsAndAnnotationsToNode(ctx, cl, n, map[string]string{"keep": "x"}, nil, nil, nil)).To(Succeed())
+
+			updated := &corev1.Node{}
+			Expect(cl.Get(ctx, client.ObjectKey{Name: "stale"}, updated)).To(Succeed())
+			Expect(updated.Labels).To(Equal(map[string]string{"keep": "x", "foreign": "f"}))
+			Expect(updated.Annotations).NotTo(HaveKey("old-ann"))
+			Expect(updated.Annotations).To(HaveKeyWithValue("foreign-ann", "f"))
+			Expect(updated.Annotations[LastAppliedLabelsOnDPUKey]).To(Equal(`{"keep":"x"}`))
+			Expect(updated.Annotations[LastAppliedAnnotationsOnDPUKey]).To(Equal(`{}`))
+		})
+
+		It("keeps a label that moved to the disruptive labels and drops it from its record", func() {
+			ctx := context.Background()
+			n := &corev1.Node{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:            "moving",
+					ResourceVersion: "1",
+					Labels:          map[string]string{"moved": "v", "gone": "x"},
+					Annotations: map[string]string{
+						LastAppliedLabelsOnDPUKey: `{"moved":"v","gone":"x"}`,
+					},
+				},
+			}
+			cl := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(n.DeepCopy()).Build()
+			Expect(cl.Get(ctx, client.ObjectKey{Name: "moving"}, n)).To(Succeed())
+
+			Expect(UpdateLabelsAndAnnotationsToNode(ctx, cl, n, nil, nil, map[string]string{"moved": "v"}, nil)).To(Succeed())
+
+			updated := &corev1.Node{}
+			Expect(cl.Get(ctx, client.ObjectKey{Name: "moving"}, updated)).To(Succeed())
+			Expect(updated.Labels).To(Equal(map[string]string{"moved": "v"}))
+			Expect(updated.Annotations[LastAppliedLabelsOnDPUKey]).To(Equal(`{}`))
+		})
+	})
+
+	Context("ApplyDisruptiveLabelsToNode", func() {
+		It("applies labels and records them under its own last-applied key", func() {
+			ctx := context.Background()
+			node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker-1", ResourceVersion: "1"}}
+			cl := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(node.DeepCopy()).Build()
+			n := &corev1.Node{}
+			Expect(cl.Get(ctx, client.ObjectKey{Name: "worker-1"}, n)).To(Succeed())
+
+			Expect(ApplyDisruptiveLabelsToNode(ctx, cl, n, map[string]string{"disruptive": "v"}, nil)).To(Succeed())
+
+			updated := &corev1.Node{}
+			Expect(cl.Get(ctx, client.ObjectKey{Name: "worker-1"}, updated)).To(Succeed())
+			Expect(updated.Labels).To(HaveKeyWithValue("disruptive", "v"))
+			Expect(updated.Annotations[LastAppliedDisruptiveLabelsOnDPUKey]).To(Equal(`{"disruptive":"v"}`))
+			Expect(updated.Annotations).NotTo(HaveKey(LastAppliedLabelsOnDPUKey))
+			Expect(updated.Annotations).NotTo(HaveKey(LastAppliedAnnotationsOnDPUKey))
+		})
+
+		It("leaves labels and annotations managed by UpdateLabelsAndAnnotationsToNode untouched", func() {
+			ctx := context.Background()
+			n := &corev1.Node{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:            "worker-1",
+					ResourceVersion: "1",
+					Labels:          map[string]string{"role": "dpu", "gone": "x"},
+					Annotations: map[string]string{
+						"custom":                            "v",
+						LastAppliedLabelsOnDPUKey:           `{"role":"dpu"}`,
+						LastAppliedAnnotationsOnDPUKey:      `{"custom":"v"}`,
+						LastAppliedDisruptiveLabelsOnDPUKey: `{"gone":"x"}`,
+					},
+				},
+			}
+			cl := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(n.DeepCopy()).Build()
+			Expect(cl.Get(ctx, client.ObjectKey{Name: "worker-1"}, n)).To(Succeed())
+
+			Expect(ApplyDisruptiveLabelsToNode(ctx, cl, n, map[string]string{"new": "y"}, nil)).To(Succeed())
+
+			updated := &corev1.Node{}
+			Expect(cl.Get(ctx, client.ObjectKey{Name: "worker-1"}, updated)).To(Succeed())
+			Expect(updated.Labels).To(Equal(map[string]string{"role": "dpu", "new": "y"}))
+			Expect(updated.Annotations["custom"]).To(Equal("v"))
+			Expect(updated.Annotations[LastAppliedLabelsOnDPUKey]).To(Equal(`{"role":"dpu"}`))
+			Expect(updated.Annotations[LastAppliedAnnotationsOnDPUKey]).To(Equal(`{"custom":"v"}`))
+			Expect(updated.Annotations[LastAppliedDisruptiveLabelsOnDPUKey]).To(Equal(`{"new":"y"}`))
+		})
+
+		It("removes every previously applied label when given nil", func() {
+			ctx := context.Background()
+			n := &corev1.Node{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:            "worker-1",
+					ResourceVersion: "1",
+					Labels:          map[string]string{"gone": "x"},
+					Annotations:     map[string]string{LastAppliedDisruptiveLabelsOnDPUKey: `{"gone":"x"}`},
+				},
+			}
+			cl := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(n.DeepCopy()).Build()
+			Expect(cl.Get(ctx, client.ObjectKey{Name: "worker-1"}, n)).To(Succeed())
+
+			Expect(ApplyDisruptiveLabelsToNode(ctx, cl, n, nil, nil)).To(Succeed())
+
+			updated := &corev1.Node{}
+			Expect(cl.Get(ctx, client.ObjectKey{Name: "worker-1"}, updated)).To(Succeed())
+			Expect(updated.Labels).NotTo(HaveKey("gone"))
+			Expect(updated.Annotations[LastAppliedDisruptiveLabelsOnDPUKey]).To(Equal(`{}`))
+		})
+
+		It("keeps a previously applied label that moved to the regular node labels", func() {
+			ctx := context.Background()
+			// "moved" was a disruptive label and has just been written as a regular label by
+			// UpdateLabelsAndAnnotationsToNode, which also recorded it under LastAppliedLabelsOnDPUKey.
+			n := &corev1.Node{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:            "worker-1",
+					ResourceVersion: "1",
+					Labels:          map[string]string{"moved": "v", "gone": "x"},
+					Annotations: map[string]string{
+						LastAppliedLabelsOnDPUKey:           `{"moved":"v"}`,
+						LastAppliedDisruptiveLabelsOnDPUKey: `{"moved":"v","gone":"x"}`,
+					},
+				},
+			}
+			cl := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(n.DeepCopy()).Build()
+			Expect(cl.Get(ctx, client.ObjectKey{Name: "worker-1"}, n)).To(Succeed())
+
+			Expect(ApplyDisruptiveLabelsToNode(ctx, cl, n, nil, map[string]string{"moved": "v"})).To(Succeed())
+
+			updated := &corev1.Node{}
+			Expect(cl.Get(ctx, client.ObjectKey{Name: "worker-1"}, updated)).To(Succeed())
+			Expect(updated.Labels).To(HaveKeyWithValue("moved", "v"))
+			Expect(updated.Labels).NotTo(HaveKey("gone"))
+			Expect(updated.Annotations[LastAppliedDisruptiveLabelsOnDPUKey]).To(Equal(`{}`))
+			Expect(updated.Annotations[LastAppliedLabelsOnDPUKey]).To(Equal(`{"moved":"v"}`))
+		})
+
+		It("returns error when existing last-applied JSON is invalid", func() {
+			ctx := context.Background()
+			n := &corev1.Node{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:            "bad",
+					ResourceVersion: "1",
+					Annotations:     map[string]string{LastAppliedDisruptiveLabelsOnDPUKey: `not-json`},
+				},
+			}
+			cl := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(n.DeepCopy()).Build()
+			Expect(cl.Get(ctx, client.ObjectKey{Name: "bad"}, n)).To(Succeed())
+			Expect(ApplyDisruptiveLabelsToNode(ctx, cl, n, map[string]string{"a": "1"}, nil)).To(HaveOccurred())
+		})
+	})
+
+	Context("ApplyDisruptiveAnnotationsToNode", func() {
+		It("applies annotations and records them under its own last-applied key", func() {
+			ctx := context.Background()
+			node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker-1", ResourceVersion: "1"}}
+			cl := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(node.DeepCopy()).Build()
+			n := &corev1.Node{}
+			Expect(cl.Get(ctx, client.ObjectKey{Name: "worker-1"}, n)).To(Succeed())
+
+			Expect(ApplyDisruptiveAnnotationsToNode(ctx, cl, n, map[string]string{"d": "v"}, nil)).To(Succeed())
+
+			updated := &corev1.Node{}
+			Expect(cl.Get(ctx, client.ObjectKey{Name: "worker-1"}, updated)).To(Succeed())
+			Expect(updated.Annotations).To(HaveKeyWithValue("d", "v"))
+			Expect(updated.Annotations[LastAppliedDisruptiveAnnotationsOnDPUKey]).To(Equal(`{"d":"v"}`))
+			Expect(updated.Annotations).NotTo(HaveKey(LastAppliedAnnotationsOnDPUKey))
+		})
+	})
+
+	Context("HandOverMovedKeys", func() {
+		handOver := func(n *corev1.Node, labels, annotations, disruptiveLabels, disruptiveAnnotations map[string]string) *corev1.Node {
+			ctx := context.Background()
+			cl := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(n.DeepCopy()).Build()
+			Expect(cl.Get(ctx, client.ObjectKey{Name: n.Name}, n)).To(Succeed())
+			Expect(HandOverMovedKeys(ctx, cl, n, labels, annotations, disruptiveLabels, disruptiveAnnotations)).To(Succeed())
+			updated := &corev1.Node{}
+			Expect(cl.Get(ctx, client.ObjectKey{Name: n.Name}, updated)).To(Succeed())
+			return updated
+		}
+
+		It("hands a label moved from the disruptive to the immediate labels over to the immediate record", func() {
+			n := &corev1.Node{ObjectMeta: metav1.ObjectMeta{
+				Name:   "worker-1",
+				Labels: map[string]string{"moved": "v", "gone": "x"},
+				Annotations: map[string]string{
+					LastAppliedDisruptiveLabelsOnDPUKey: `{"gone":"x","moved":"v"}`,
+				},
+			}}
+			labels := map[string]string{"moved": "v"}
+
+			updated := handOver(n, labels, nil, nil, nil)
+			Expect(updated.Labels).To(Equal(map[string]string{"moved": "v", "gone": "x"}))
+			Expect(updated.Annotations[LastAppliedLabelsOnDPUKey]).To(Equal(`{"moved":"v"}`))
+			Expect(updated.Annotations[LastAppliedDisruptiveLabelsOnDPUKey]).To(Equal(`{"gone":"x"}`))
+
+			By("removing the label from the immediate labels, which removes it without Node Effect")
+			need, err := NeedUpdateLabelsAndAnnotationsOnNodeInDPUCluster(updated, nil, nil, nil, nil)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(need).To(BeTrue())
+		})
+
+		It("does not trigger Node Effect when a label handed over to the immediate labels is removed", func() {
+			n := &corev1.Node{ObjectMeta: metav1.ObjectMeta{
+				Name:        "worker-1",
+				Labels:      map[string]string{"moved": "v"},
+				Annotations: map[string]string{LastAppliedDisruptiveLabelsOnDPUKey: `{"moved":"v"}`},
+			}}
+
+			updated := handOver(n, map[string]string{"moved": "v"}, nil, nil, nil)
+			need, err := NeedUpdateDisruptiveLabelsOnNodeInDPUCluster(updated, nil, nil)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(need).To(BeFalse())
+		})
+
+		It("hands a label moved from the immediate to the disruptive labels over to the disruptive record", func() {
+			n := &corev1.Node{ObjectMeta: metav1.ObjectMeta{
+				Name:        "worker-1",
+				Labels:      map[string]string{"moved": "v", "role": "dpu"},
+				Annotations: map[string]string{LastAppliedLabelsOnDPUKey: `{"moved":"v","role":"dpu"}`},
+			}}
+			labels := map[string]string{"role": "dpu"}
+			disruptiveLabels := map[string]string{"moved": "v"}
+
+			updated := handOver(n, labels, nil, disruptiveLabels, nil)
+			Expect(updated.Labels).To(Equal(map[string]string{"moved": "v", "role": "dpu"}))
+			Expect(updated.Annotations[LastAppliedLabelsOnDPUKey]).To(Equal(`{"role":"dpu"}`))
+			Expect(updated.Annotations[LastAppliedDisruptiveLabelsOnDPUKey]).To(Equal(`{"moved":"v"}`))
+
+			By("removing the label from the disruptive labels, which needs Node Effect and no immediate removal")
+			need, err := NeedUpdateDisruptiveLabelsOnNodeInDPUCluster(updated, nil, labels)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(need).To(BeTrue())
+			need, err = NeedUpdateLabelsAndAnnotationsOnNodeInDPUCluster(updated, labels, nil, nil, nil)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(need).To(BeFalse())
+		})
+
+		It("transfers the old record entry when a key moves with a new value, so removing it before apply still deletes it", func() {
+			n := &corev1.Node{ObjectMeta: metav1.ObjectMeta{
+				Name:        "worker-1",
+				Labels:      map[string]string{"moved": "old"},
+				Annotations: map[string]string{LastAppliedLabelsOnDPUKey: `{"moved":"old"}`},
+			}}
+
+			updated := handOver(n, nil, nil, map[string]string{"moved": "new"}, nil)
+			Expect(updated.Labels).To(Equal(map[string]string{"moved": "old"}))
+			Expect(updated.Annotations[LastAppliedLabelsOnDPUKey]).To(Equal(`{}`))
+			Expect(updated.Annotations[LastAppliedDisruptiveLabelsOnDPUKey]).To(Equal(`{"moved":"old"}`))
+
+			By("still triggering Node Effect because the live value differs from the desired value")
+			need, err := NeedUpdateDisruptiveLabelsOnNodeInDPUCluster(updated, map[string]string{"moved": "new"}, nil)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(need).To(BeTrue())
+
+			By("detecting removal if the key is removed before ClusterConfig applies the new value")
+			need, err = NeedUpdateDisruptiveLabelsOnNodeInDPUCluster(updated, nil, nil)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(need).To(BeTrue())
+		})
+
+		It("records newly managed keys that already match the node so a later removal deletes them", func() {
+			n := &corev1.Node{ObjectMeta: metav1.ObjectMeta{
+				Name:        "worker-1",
+				Labels:      map[string]string{"imm": "1", "dis": "2"},
+				Annotations: map[string]string{"imm-a": "a", "dis-a": "b"},
+			}}
+
+			updated := handOver(n, map[string]string{"imm": "1"}, map[string]string{"imm-a": "a"}, map[string]string{"dis": "2"}, map[string]string{"dis-a": "b"})
+			Expect(updated.Annotations[LastAppliedLabelsOnDPUKey]).To(Equal(`{"imm":"1"}`))
+			Expect(updated.Annotations[LastAppliedAnnotationsOnDPUKey]).To(Equal(`{"imm-a":"a"}`))
+			Expect(updated.Annotations[LastAppliedDisruptiveLabelsOnDPUKey]).To(Equal(`{"dis":"2"}`))
+			Expect(updated.Annotations[LastAppliedDisruptiveAnnotationsOnDPUKey]).To(Equal(`{"dis-a":"b"}`))
+
+			By("not triggering Node Effect while desired matches live")
+			need, err := NeedUpdateDisruptiveLabelsOnNodeInDPUCluster(updated, map[string]string{"dis": "2"}, map[string]string{"imm": "1"})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(need).To(BeFalse())
+
+			By("detecting later removal of both immediate and disruptive keys")
+			need, err = NeedUpdateLabelsAndAnnotationsOnNodeInDPUCluster(updated, nil, nil, map[string]string{"dis": "2"}, map[string]string{"dis-a": "b"})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(need).To(BeTrue())
+			need, err = NeedUpdateDisruptiveLabelsOnNodeInDPUCluster(updated, nil, map[string]string{"imm": "1"})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(need).To(BeTrue())
+		})
+
+		It("hands a moved annotation over to the record of its new map", func() {
+			n := &corev1.Node{ObjectMeta: metav1.ObjectMeta{
+				Name: "worker-1",
+				Annotations: map[string]string{
+					"moved":                        "v",
+					LastAppliedAnnotationsOnDPUKey: `{"moved":"v"}`,
+				},
+			}}
+
+			updated := handOver(n, nil, nil, nil, map[string]string{"moved": "v"})
+			Expect(updated.Annotations).To(HaveKeyWithValue("moved", "v"))
+			Expect(updated.Annotations[LastAppliedAnnotationsOnDPUKey]).To(Equal(`{}`))
+			Expect(updated.Annotations[LastAppliedDisruptiveAnnotationsOnDPUKey]).To(Equal(`{"moved":"v"}`))
+		})
+
+		It("does not patch the node when no key moved", func() {
+			n := &corev1.Node{ObjectMeta: metav1.ObjectMeta{
+				Name:   "worker-1",
+				Labels: map[string]string{"role": "dpu", "d": "1"},
+				Annotations: map[string]string{
+					LastAppliedLabelsOnDPUKey:           `{"role":"dpu"}`,
+					LastAppliedDisruptiveLabelsOnDPUKey: `{"d":"1"}`,
+				},
+			}}
+			ctx := context.Background()
+			cl := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(n.DeepCopy()).Build()
+			Expect(cl.Get(ctx, client.ObjectKey{Name: n.Name}, n)).To(Succeed())
+			resourceVersion := n.ResourceVersion
+
+			Expect(HandOverMovedKeys(ctx, cl, n, map[string]string{"role": "dpu"}, nil, map[string]string{"d": "1"}, nil)).To(Succeed())
+
+			updated := &corev1.Node{}
+			Expect(cl.Get(ctx, client.ObjectKey{Name: n.Name}, updated)).To(Succeed())
+			Expect(updated.ResourceVersion).To(Equal(resourceVersion))
+		})
+
+		It("returns error when a last-applied record is invalid JSON", func() {
+			ctx := context.Background()
+			n := &corev1.Node{ObjectMeta: metav1.ObjectMeta{
+				Name:        "bad",
+				Annotations: map[string]string{LastAppliedDisruptiveLabelsOnDPUKey: `not-json`},
+			}}
+			cl := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(n.DeepCopy()).Build()
+			Expect(cl.Get(ctx, client.ObjectKey{Name: n.Name}, n)).To(Succeed())
+			Expect(HandOverMovedKeys(ctx, cl, n, nil, nil, nil, nil)).To(HaveOccurred())
+		})
+	})
+
+	Context("NeedUpdateDisruptiveLabelsOnNodeInDPUCluster", func() {
+		nodeWith := func(labels, annotations map[string]string) *corev1.Node {
+			return &corev1.Node{ObjectMeta: metav1.ObjectMeta{Labels: labels, Annotations: annotations}}
+		}
+
+		It("returns false when the live label and the record match the desired value", func() {
+			n := nodeWith(map[string]string{"a": "1"}, map[string]string{LastAppliedDisruptiveLabelsOnDPUKey: `{"a":"1"}`})
+			need, err := NeedUpdateDisruptiveLabelsOnNodeInDPUCluster(n, map[string]string{"a": "1"}, nil)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(need).To(BeFalse())
+		})
+
+		It("returns true when the live label differs from the desired value", func() {
+			n := nodeWith(map[string]string{"a": "2"}, map[string]string{LastAppliedDisruptiveLabelsOnDPUKey: `{"a":"1"}`})
+			need, err := NeedUpdateDisruptiveLabelsOnNodeInDPUCluster(n, map[string]string{"a": "1"}, nil)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(need).To(BeTrue())
+		})
+
+		It("returns false for a migrated label already on the node with the desired value and no record", func() {
+			n := nodeWith(map[string]string{"a": "1"}, nil)
+			need, err := NeedUpdateDisruptiveLabelsOnNodeInDPUCluster(n, map[string]string{"a": "1"}, nil)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(need).To(BeFalse())
+		})
+
+		It("returns true when a recorded key is in neither map", func() {
+			n := nodeWith(map[string]string{"gone": "x"}, map[string]string{LastAppliedDisruptiveLabelsOnDPUKey: `{"gone":"x"}`})
+			need, err := NeedUpdateDisruptiveLabelsOnNodeInDPUCluster(n, nil, nil)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(need).To(BeTrue())
+		})
+
+		It("returns false when a recorded key moved to the regular labels with the same value", func() {
+			n := nodeWith(map[string]string{"moved": "v"}, map[string]string{LastAppliedDisruptiveLabelsOnDPUKey: `{"moved":"v"}`})
+			need, err := NeedUpdateDisruptiveLabelsOnNodeInDPUCluster(n, nil, map[string]string{"moved": "v"})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(need).To(BeFalse())
+		})
+
+		It("returns error when last-applied JSON is invalid", func() {
+			n := nodeWith(nil, map[string]string{LastAppliedDisruptiveLabelsOnDPUKey: `{`})
+			_, err := NeedUpdateDisruptiveLabelsOnNodeInDPUCluster(n, nil, nil)
+			Expect(err).To(HaveOccurred())
+		})
+	})
+
+	Context("NeedUpdateDisruptiveAnnotationsOnNodeInDPUCluster", func() {
+		It("returns true when the live annotation differs from the desired value", func() {
+			n := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{"p": "q"}}}
+			need, err := NeedUpdateDisruptiveAnnotationsOnNodeInDPUCluster(n, map[string]string{"p": "r"}, nil)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(need).To(BeTrue())
+		})
+
+		It("returns false when the live annotation matches the desired value", func() {
+			n := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{"p": "q"}}}
+			need, err := NeedUpdateDisruptiveAnnotationsOnNodeInDPUCluster(n, map[string]string{"p": "q"}, nil)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(need).To(BeFalse())
 		})
 	})
 
@@ -1065,3 +1495,125 @@ func TestGetClientsetEndpoint(t *testing.T) {
 		})
 	}
 }
+
+var _ = Describe("EffectiveClusterMetadata", func() {
+	type effectiveMetadataCase struct {
+		applyOnChange  *bool
+		disruptiveLbls map[string]string
+		disruptiveAnns map[string]string
+		wantImmLabels  map[string]string
+		wantImmAnn     map[string]string
+		wantDisLabels  map[string]string
+		wantDisAnn     map[string]string
+	}
+
+	cluster := map[string]string{"cluster": "label"}
+	clusterAnn := map[string]string{"cluster": "ann"}
+	disruptive := map[string]string{"disruptive": "label"}
+	disruptiveAnn := map[string]string{"disruptive": "ann"}
+
+	DescribeTable("returns the immediate and disruptive maps",
+		func(tt effectiveMetadataCase) {
+			dpu := &provisioningv1.DPU{}
+			dpu.Spec.Cluster.NodeLabels = cluster
+			dpu.Spec.Cluster.NodeAnnotations = clusterAnn
+			dpu.Spec.NodeEffect.UpgradePolicy.ApplyOnLabelChange = tt.applyOnChange //nolint:staticcheck
+			dpu.Spec.NodeEffect.UpgradePolicy.NodeLabels = tt.disruptiveLbls
+			dpu.Spec.NodeEffect.UpgradePolicy.NodeAnnotations = tt.disruptiveAnns
+
+			immLabels, immAnn, disLabels, disAnn := EffectiveClusterMetadata(dpu)
+			Expect(immLabels).To(Equal(tt.wantImmLabels), "immediate labels")
+			Expect(immAnn).To(Equal(tt.wantImmAnn), "immediate annotations")
+			Expect(disLabels).To(Equal(tt.wantDisLabels), "disruptive labels")
+			Expect(disAnn).To(Equal(tt.wantDisAnn), "disruptive annotations")
+		},
+		Entry("new model: cluster metadata is immediate", effectiveMetadataCase{
+			wantImmLabels: cluster,
+			wantImmAnn:    clusterAnn,
+		}),
+		Entry("new model: disruptive fields are used as set", effectiveMetadataCase{
+			disruptiveLbls: disruptive,
+			disruptiveAnns: disruptiveAnn,
+			wantImmLabels:  cluster,
+			wantImmAnn:     clusterAnn,
+			wantDisLabels:  disruptive,
+			wantDisAnn:     disruptiveAnn,
+		}),
+		Entry("legacy DPU without disruptive fields: cluster metadata is disruptive", effectiveMetadataCase{
+			applyOnChange: ptr.To(true),
+			wantDisLabels: cluster,
+			wantDisAnn:    clusterAnn,
+		}),
+		Entry("legacy flag ignored once the DPU sets disruptive labels", effectiveMetadataCase{
+			applyOnChange:  ptr.To(true),
+			disruptiveLbls: disruptive,
+			wantImmLabels:  cluster,
+			wantImmAnn:     clusterAnn,
+			wantDisLabels:  disruptive,
+		}),
+		Entry("legacy flag ignored once the DPU sets disruptive annotations", effectiveMetadataCase{
+			applyOnChange:  ptr.To(true),
+			disruptiveAnns: disruptiveAnn,
+			wantImmLabels:  cluster,
+			wantImmAnn:     clusterAnn,
+			wantDisAnn:     disruptiveAnn,
+		}),
+	)
+})
+
+var _ = Describe("HandOverLegacyImmediateRecords", func() {
+	It("keeps a label removed from the spec on the node until Node Effect runs", func() {
+		ctx := context.Background()
+		dpu := &provisioningv1.DPU{}
+		dpu.Spec.Cluster.NodeLabels = map[string]string{"a": "1"}           // "b" was removed from the spec
+		dpu.Spec.NodeEffect.UpgradePolicy.ApplyOnLabelChange = ptr.To(true) //nolint:staticcheck
+
+		node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{
+			Name:        "n",
+			Labels:      map[string]string{"a": "1", "b": "2"},
+			Annotations: map[string]string{LastAppliedLabelsOnDPUKey: `{"a":"1","b":"2"}`},
+		}}
+		cl := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(node.DeepCopy()).Build()
+
+		Expect(IsLegacyClusterMetadata(dpu)).To(BeTrue())
+		Expect(HandOverLegacyImmediateRecords(ctx, cl, node)).To(Succeed())
+		immLabels, immAnn, disLabels, disAnn := EffectiveClusterMetadata(dpu)
+		Expect(HandOverMovedKeys(ctx, cl, node, immLabels, immAnn, disLabels, disAnn)).To(Succeed())
+
+		// The immediate path must not remove b.
+		needImmediate, err := NeedUpdateLabelsAndAnnotationsOnNodeInDPUCluster(node, immLabels, immAnn, disLabels, disAnn)
+		Expect(err).NotTo(HaveOccurred())
+		if needImmediate {
+			Expect(UpdateLabelsAndAnnotationsToNode(ctx, cl, node, immLabels, immAnn, disLabels, disAnn)).To(Succeed())
+		}
+		got := &corev1.Node{}
+		Expect(cl.Get(ctx, client.ObjectKey{Name: "n"}, got)).To(Succeed())
+		Expect(got.Labels).To(HaveKey("b"), "label b must not be removed without Node Effect")
+
+		// The disruptive path must report the removal, so Node Effect runs.
+		needDisruptive, err := NeedUpdateDisruptiveLabelsOnNodeInDPUCluster(got, disLabels, immLabels)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(needDisruptive).To(BeTrue(), "removal of label b must be detected on the disruptive path")
+	})
+
+	It("keeps the disruptive value of a key already recorded as disruptive", func() {
+		node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{
+			Name: "n",
+			Annotations: map[string]string{
+				LastAppliedLabelsOnDPUKey:           `{"a":"old","b":"2"}`,
+				LastAppliedDisruptiveLabelsOnDPUKey: `{"a":"new"}`,
+			},
+		}}
+		cl := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(node.DeepCopy()).Build()
+
+		Expect(HandOverLegacyImmediateRecords(context.Background(), cl, node)).To(Succeed())
+
+		disruptive, err := lastAppliedFromAnnotations(node.Annotations, LastAppliedDisruptiveLabelsOnDPUKey)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(disruptive).To(Equal(map[string]string{"a": "new", "b": "2"}))
+
+		immediate, err := lastAppliedFromAnnotations(node.Annotations, LastAppliedLabelsOnDPUKey)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(immediate).To(BeEmpty())
+	})
+})

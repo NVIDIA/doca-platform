@@ -85,17 +85,8 @@ func ClusterConfig(ctx context.Context, dpu *provisioningv1.DPU, ctrlCtx *dutil.
 		return *state, err
 	}
 
-	ann := dpu.Spec.Cluster.NodeAnnotations
-	if ann == nil {
-		ann = map[string]string{}
-	}
-	if err = cutil.UpdateLabelsAndAnnotationsToNode(ctx, newClient, node, dpu.Spec.Cluster.NodeLabels, ann); err != nil {
-		err = fmt.Errorf("failed to update node labels and annotations: %w", err)
-		cutil.SetDPUCondition(state, cutil.NewCondition(provisioningv1.DPUCondDPUClusterReady.String(), err, "AddLabelsOrAnnotationsToObjectError", err.Error()))
-		return *state, err
-	}
-
-	// Revoke the short-lived kubeadm bootstrap token once the node has joined.
+	// Revoke the short-lived kubeadm bootstrap token once the node has joined. The join credentials are
+	// revoked before the node metadata writes, so a failed write cannot leave them usable.
 	if err := dutil.DeleteNodeJoinBootstrapTokens(ctx, newClient, dpu.Name, dpu.Namespace); err != nil {
 		err = fmt.Errorf("failed to delete node-join bootstrap tokens: %w", err)
 		cutil.SetDPUCondition(state, cutil.NewCondition(provisioningv1.DPUCondDPUClusterReady.String(), err, "DeleteNodeJoinBootstrapTokensError", err.Error()))
@@ -118,6 +109,31 @@ func ClusterConfig(ctx context.Context, dpu *provisioningv1.DPU, ctrlCtx *dutil.
 	if err := cutil.DeleteDPUAgentBootstrapCredentials(ctx, ctrlCtx.Client, dpu.Name, dpu.Namespace); err != nil {
 		err = fmt.Errorf("failed to delete DPU agent bootstrap credentials: %w", err)
 		cutil.SetDPUCondition(state, cutil.NewCondition(provisioningv1.DPUCondDPUClusterReady.String(), err, "DeleteDPUAgentBootstrapTokensError", err.Error()))
+		return *state, err
+	}
+
+	// Immediate labels and annotations are applied here. Disruptive ones are applied after Node Effect, so
+	// the old value stays on the node until then. Each apply keeps the keys the other one still wants.
+	// Hand over moved keys first so a failed disruptive patch cannot leave a moved key untracked by either record.
+	labels, ann, disruptiveLabels, disruptiveAnn := cutil.EffectiveClusterMetadata(dpu)
+	if err = cutil.HandOverMovedKeys(ctx, newClient, node, labels, ann, disruptiveLabels, disruptiveAnn); err != nil {
+		err = fmt.Errorf("failed to hand over moved node labels and annotations: %w", err)
+		cutil.SetDPUCondition(state, cutil.NewCondition(provisioningv1.DPUCondDPUClusterReady.String(), err, "AddLabelsOrAnnotationsToObjectError", err.Error()))
+		return *state, err
+	}
+	if err = cutil.UpdateLabelsAndAnnotationsToNode(ctx, newClient, node, labels, ann, disruptiveLabels, disruptiveAnn); err != nil {
+		err = fmt.Errorf("failed to update node labels and annotations: %w", err)
+		cutil.SetDPUCondition(state, cutil.NewCondition(provisioningv1.DPUCondDPUClusterReady.String(), err, "AddLabelsOrAnnotationsToObjectError", err.Error()))
+		return *state, err
+	}
+	if err = cutil.ApplyDisruptiveLabelsToNode(ctx, newClient, node, disruptiveLabels, labels); err != nil {
+		err = fmt.Errorf("failed to update disruptive node labels: %w", err)
+		cutil.SetDPUCondition(state, cutil.NewCondition(provisioningv1.DPUCondDPUClusterReady.String(), err, "AddLabelsOrAnnotationsToObjectError", err.Error()))
+		return *state, err
+	}
+	if err = cutil.ApplyDisruptiveAnnotationsToNode(ctx, newClient, node, disruptiveAnn, ann); err != nil {
+		err = fmt.Errorf("failed to update disruptive node annotations: %w", err)
+		cutil.SetDPUCondition(state, cutil.NewCondition(provisioningv1.DPUCondDPUClusterReady.String(), err, "AddLabelsOrAnnotationsToObjectError", err.Error()))
 		return *state, err
 	}
 

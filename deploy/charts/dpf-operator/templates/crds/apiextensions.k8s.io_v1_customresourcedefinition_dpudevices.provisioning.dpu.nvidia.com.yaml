@@ -130,7 +130,8 @@ spec:
                       type: string
                     description: |-
                       NodeLabels specifies labels to be added to the DPU cluster node for
-                      this device.
+                      this device. They are applied immediately, with the same rules as
+                      DPUSet cluster.nodeLabels.
                     type: object
                 type: object
               nicDeviceCount:

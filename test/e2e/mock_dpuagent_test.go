@@ -212,11 +212,10 @@ func verifyOnDeleteKeepsDPUsOnClusterSelectorChange(ctx context.Context, env *mo
 // mockHoldNodeLabel is the DPU cluster node label whose change sends the Ready DPUs back to Node Effect.
 const mockHoldNodeLabel = "e2e.test.io/mock-dpu-hold"
 
-// holdMockDPUsInNodeEffect switches the DPUSet to a hold node effect applied on label change and
-// changes the node labels, so every Ready DPU goes back to Node Effect and waits there for the hold
-// to be released.
+// holdMockDPUsInNodeEffect switches the DPUSet to a hold node effect and adds a disruptive node
+// label, so every Ready DPU goes back to Node Effect and waits there for the hold to be released.
 func holdMockDPUsInNodeEffect(ctx context.Context, env *mockDPUEnv) {
-	By("Switching the DPUSet to a hold node effect and changing the node labels")
+	By("Switching the DPUSet to a hold node effect and adding a disruptive node label")
 	dpuSet := &provisioningv1.DPUSet{}
 	Expect(env.client.Get(ctx, types.NamespacedName{Namespace: env.namespace, Name: mockDPUSetName}, dpuSet)).To(Succeed())
 	original := dpuSet.DeepCopy()
@@ -227,10 +226,9 @@ func holdMockDPUsInNodeEffect(ctx context.Context, env *mockDPUEnv) {
 			Force: ptr.To(true),
 		},
 		UpgradePolicy: provisioningv1.UpgradePolicy{
-			ApplyOnLabelChange: ptr.To(true),
+			NodeLabels: map[string]string{mockHoldNodeLabel: "true"},
 		},
 	}
-	dpuSet.Spec.DPUTemplate.Spec.Cluster.NodeLabels[mockHoldNodeLabel] = "true"
 	Expect(env.client.Patch(ctx, dpuSet, client.MergeFrom(original))).To(Succeed())
 
 	By("Waiting for every DPU to be held in Node Effect")

@@ -406,7 +406,7 @@ func (r *DPUSetReconciler) Handle(ctx context.Context, dpuSet *provisioningv1.DP
 
 	dpusUpdated, err := r.UpdateDPUs(ctx, dpuSet, dpuMap, dpuDeviceMap)
 	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("failed to update node effect ApplyOnLabelChange for DPUs %w", err)
+		return ctrl.Result{}, fmt.Errorf("failed to update DPUs %w", err)
 	}
 
 	if err := r.reconcileDPUOutdatedStatus(ctx, dpuSet, dpuMap, dpuClusterList.Items, templateEvals); err != nil {
@@ -676,17 +676,12 @@ func (r *DPUSetReconciler) createDPU(ctx context.Context, dpuSet *provisioningv1
 		cutil.DPUDeviceNameLabel:        dpuDevice.Name,
 		provisioningv1.DPUNodeNameLabel: dpuNodeName,
 	}
-	for k, v := range dpuSet.Labels {
-		labels[k] = v
-	}
-
-	for k, v := range dpuDevice.Labels {
-		labels[k] = v
-	}
-
+	maps.Copy(labels, dpuSet.Labels)
+	maps.Copy(labels, dpuDevice.Labels)
 	owner := metav1.NewControllerRef(dpuSet, provisioningv1.GroupVersion.WithKind(provisioningv1.DPUSetKind))
 
-	userLabels, userAnnotations, err := cutil.MergeDPUClusterNodeMetadata(dpuSet.Spec.DPUTemplate.Spec.Cluster, dpuDevice.Spec.Cluster)
+	disruptiveLabels, disruptiveAnnotations := templateDisruptiveMaps(dpuSet)
+	userLabels, userAnnotations, err := cutil.MergeDPUClusterNodeMetadata(dpuSet.Spec.DPUTemplate.Spec.Cluster, disruptiveLabels, disruptiveAnnotations, dpuDevice.Spec.Cluster)
 	if err != nil {
 		return fmt.Errorf("merge cluster metadata for DPUDevice %s: %w", dpuDevice.Name, err)
 	}
@@ -1271,38 +1266,47 @@ func (r *DPUSetReconciler) deleteStaleDPUs(ctx context.Context, dpuSet *provisio
 }
 
 func (r *DPUSetReconciler) validateDPUClusterMetadata(dpuSet *provisioningv1.DPUSet, dpuDeviceMap map[string]provisioningv1.DPUDevice) error {
+	disruptiveLabels, disruptiveAnnotations := templateDisruptiveMaps(dpuSet)
 	for name, dd := range dpuDeviceMap {
-		if _, _, err := cutil.MergeDPUClusterNodeMetadata(dpuSet.Spec.DPUTemplate.Spec.Cluster, dd.Spec.Cluster); err != nil {
+		if _, _, err := cutil.MergeDPUClusterNodeMetadata(dpuSet.Spec.DPUTemplate.Spec.Cluster, disruptiveLabels, disruptiveAnnotations, dd.Spec.Cluster); err != nil {
 			return fmt.Errorf("DPUDevice %q: %w", name, err)
 		}
 	}
 	return nil
 }
 
+// templateDisruptiveMaps returns the DPUSet template's nodeEffect.nodeLabels and
+// nodeEffect.nodeAnnotations. Only the template sets them, never a DPUDevice.
+func templateDisruptiveMaps(dpuSet *provisioningv1.DPUSet) (labels, annotations map[string]string) {
+	upgrade := dpuSet.Spec.DPUTemplate.Spec.NodeEffect.UpgradePolicy
+	return upgrade.NodeLabels, upgrade.NodeAnnotations
+}
+
 // UpdateDPUs updates the DPUs in the DPUSet.
 // in this function, it will:
-// 1. update merged cluster node labels and annotations on DPUs (template + DPUDevice)
+// 1. update merged immediate cluster node labels and annotations on DPUs (template + DPUDevice)
 // 2. update the NodeEffect Action fields for DPUs
-// 3. update the ApplyOnLabelChange field for DPUs
+// 3. update the disruptive node labels and annotations on DPUs (template only)
 // 4. update the NodeMaintenanceAdditionalRequestors field for DPUs
 // 5. stamp the DPU template hash label once DPU spec has converged and is Ready
 // Returns true if any DPUs were updated, false otherwise.
 func (r *DPUSetReconciler) UpdateDPUs(ctx context.Context, dpuSet *provisioningv1.DPUSet, dpuMap map[string]provisioningv1.DPU, dpuDeviceMap map[string]provisioningv1.DPUDevice) (bool, error) {
 	anyUpdated := false
 	desiredTemplateSpecHash := dpuSet.GetLabels()[cutil.DPUSetDPUTemplateSpecHashLabelKey]
+	disruptiveLabels, disruptiveAnnotations := templateDisruptiveMaps(dpuSet)
 	for i := range dpuMap {
 		dpu := dpuMap[i]
 		dpuDevice, ok := dpuDeviceMap[dpu.Spec.DPUDeviceName]
 		if !ok {
 			continue
 		}
-		userLabels, userAnn, mergeErr := cutil.MergeDPUClusterNodeMetadata(dpuSet.Spec.DPUTemplate.Spec.Cluster, dpuDevice.Spec.Cluster)
+		userLabels, userAnn, mergeErr := cutil.MergeDPUClusterNodeMetadata(dpuSet.Spec.DPUTemplate.Spec.Cluster, disruptiveLabels, disruptiveAnnotations, dpuDevice.Spec.Cluster)
 		if mergeErr != nil {
 			return false, mergeErr
 		}
 		update := false
 		patcher := patch.NewSerialPatcher(&dpu, r.Client)
-		// 1. update the merged cluster node labels and annotations for DPU
+		// 1. update the merged immediate cluster node labels and annotations for DPU
 		if updateLabelsAndAnnotationsForDPU(ctx, &dpu, dpuSet, userLabels, userAnn) {
 			update = true
 			// A change the DPUSet caused was recorded during the update and wins over this one.
@@ -1310,7 +1314,11 @@ func (r *DPUSetReconciler) UpdateDPUs(ctx context.Context, dpuSet *provisioningv
 		}
 		// 2. update the NodeEffect Action fields for DPU
 		templateUpdate := updateNodeEffectAction(ctx, dpuSet, &dpu)
-		// 3. update the ApplyOnLabelChange field for DPU
+		// 3. update the disruptive node labels and annotations for DPU
+		if updateDisruptiveMetadataForDPU(ctx, dpuSet, &dpu) {
+			templateUpdate = true
+		}
+		// 3b. sync the deprecated ApplyOnLabelChange from the DPUSet template
 		if updateNodeEffectApplyOnLabelChange(ctx, dpuSet, &dpu) {
 			templateUpdate = true
 		}
@@ -1354,9 +1362,7 @@ func (r *DPUSetReconciler) UpdateDPUs(ctx context.Context, dpuSet *provisioningv
 
 func buildDPUClusterNodeLabels(userLabels map[string]string, dpuNodeName, dpuDeviceNamespace string) map[string]string {
 	out := make(map[string]string)
-	for k, v := range userLabels {
-		out[k] = v
-	}
+	maps.Copy(out, userLabels)
 	out[provisioningv1.DPUNodeNameLabel] = dpuNodeName
 	out[provisioningv1.DPUNodeNamespaceLabel] = dpuDeviceNamespace
 	out[release.DPFVersionLabelKey] = release.DPFVersion()
@@ -1368,9 +1374,7 @@ func copyStringMapIfNonEmpty(m map[string]string) map[string]string {
 		return nil
 	}
 	out := make(map[string]string, len(m))
-	for k, v := range m {
-		out[k] = v
-	}
+	maps.Copy(out, m)
 	return out
 }
 
@@ -1436,6 +1440,34 @@ func updateNodeAnnotationsForDPU(ctx context.Context, dpu *provisioningv1.DPU, n
 	}
 }
 
+// updateDisruptiveMetadataForDPU copies the template's nodeEffect.nodeLabels and
+// nodeEffect.nodeAnnotations to the DPU spec. The DPUSet template is the only source, and the copy
+// runs in every DPU phase, so a DPU that is not Ready receives the new values with its other fields. The DPU
+// controller decides when they are applied: a change is only applied after Node Effect.
+func updateDisruptiveMetadataForDPU(ctx context.Context, dpuSet *provisioningv1.DPUSet, dpu *provisioningv1.DPU) bool {
+	logger := log.FromContext(ctx)
+	expectedLabels, expectedAnnotations := templateDisruptiveMaps(dpuSet)
+	current := &dpu.Spec.NodeEffect.UpgradePolicy
+
+	changed := false
+	if !maps.Equal(current.NodeLabels, expectedLabels) {
+		logger.V(3).Info(fmt.Sprintf("Updating disruptive node labels for DPU (%s/%s)", dpu.Namespace, dpu.Name))
+		current.NodeLabels = copyStringMapIfNonEmpty(expectedLabels)
+		changed = true
+	}
+	if !maps.Equal(current.NodeAnnotations, expectedAnnotations) {
+		logger.V(3).Info(fmt.Sprintf("Updating disruptive node annotations for DPU (%s/%s)", dpu.Namespace, dpu.Name))
+		current.NodeAnnotations = copyStringMapIfNonEmpty(expectedAnnotations)
+		changed = true
+	}
+	if changed {
+		tracing.RecordTrigger(ctx, dpu, dpuSet)
+	}
+	return changed
+}
+
+// updateLabelsAndAnnotationsForDPU updates the immediate node labels and annotations on the DPU spec and the
+// DPU's last-applied records.
 func updateLabelsAndAnnotationsForDPU(ctx context.Context, dpu *provisioningv1.DPU, dpuSet *provisioningv1.DPUSet, mergedUserLabels, mergedUserAnnotations map[string]string) bool {
 	needUpdateLabels, newLabels, removedLabels := isNodeLabelUpdateNeeded(dpu, mergedUserLabels)
 	needUpdateAnnotations, newAnnotations, removedAnnotations := isNodeAnnotationUpdateNeeded(dpu, mergedUserAnnotations)
@@ -1539,27 +1571,25 @@ func updateNodeEffectAction(ctx context.Context, dpuSet *provisioningv1.DPUSet, 
 	return false
 }
 
-// updateNodeEffectApplyOnLabelChange updates the ApplyOnLabelChange field for existing DPUs when the DPUSet template changes.
-// This function ensures that changes to the ApplyOnLabelChange field are propagated to existing DPUs without requiring recreation.
+// updateNodeEffectApplyOnLabelChange syncs the deprecated ApplyOnLabelChange from the DPUSet template to existing DPUs.
+// Only the effective value is compared, so nil and false are equal and do not patch a DPU.
 func updateNodeEffectApplyOnLabelChange(ctx context.Context, dpuSet *provisioningv1.DPUSet, dpu *provisioningv1.DPU) bool {
 	logger := log.FromContext(ctx)
 
-	// Get the expected ApplyOnLabelChange value from the DPUSet template
-	expectedApplyOnLabelChange := dpuSet.Spec.DPUTemplate.Spec.NodeEffect.UpgradePolicy.ApplyOnLabelChange
+	expected := dpuSet.Spec.DPUTemplate.Spec.NodeEffect.UpgradePolicy.ApplyOnLabelChange //nolint:staticcheck // deprecated field is synced to legacy DPUs
+	current := dpu.Spec.NodeEffect.UpgradePolicy.ApplyOnLabelChange                      //nolint:staticcheck // deprecated field is synced to legacy DPUs
 
-	// Update ApplyOnLabelChange for existing DPUs if it has changed
-
-	// Get current ApplyOnLabelChange value from DPU
-	currentApplyOnLabelChange := dpu.Spec.NodeEffect.UpgradePolicy.ApplyOnLabelChange
-
-	// Check if ApplyOnLabelChange has changed
-	if !reflect.DeepEqual(currentApplyOnLabelChange, expectedApplyOnLabelChange) {
-		logger.V(3).Info(fmt.Sprintf("Updating ApplyOnLabelChange for DPU (%s/%s)", dpu.Namespace, dpu.Name))
-		dpu.Spec.NodeEffect.UpgradePolicy.ApplyOnLabelChange = expectedApplyOnLabelChange
-		return true
+	if effectiveApplyOnLabelChange(current) == effectiveApplyOnLabelChange(expected) {
+		return false
 	}
+	logger.V(3).Info(fmt.Sprintf("Updating ApplyOnLabelChange for DPU (%s/%s)", dpu.Namespace, dpu.Name))
+	dpu.Spec.NodeEffect.UpgradePolicy.ApplyOnLabelChange = expected //nolint:staticcheck // deprecated field is synced to legacy DPUs
+	return true
+}
 
-	return false
+// effectiveApplyOnLabelChange returns the value the controller reads: a nil flag is the same as false.
+func effectiveApplyOnLabelChange(v *bool) bool {
+	return v != nil && *v
 }
 
 // setDPUTemplateSpecHashLabel sets the label that holds the digest of the DPU template spec.

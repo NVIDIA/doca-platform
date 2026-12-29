@@ -21,9 +21,9 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
-	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -31,6 +31,7 @@ import (
 
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	"github.com/nvidia/doca-platform/internal/provisioning/bfbregistry"
+	"github.com/nvidia/doca-platform/internal/release"
 	"github.com/nvidia/doca-platform/internal/utils/tracing"
 	"github.com/nvidia/doca-platform/pkg/dpucluster"
 
@@ -42,6 +43,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	kerrors "k8s.io/apimachinery/pkg/util/errors"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/util/retry"
@@ -126,6 +128,13 @@ const (
 	LastAppliedLabelsOnDPUKey = DPUProvisioningPrefix + "last-applied-labels-on-dpu"
 	// LastAppliedAnnotationsOnDPUKey is the key for the last applied annotations on the cluster node.
 	LastAppliedAnnotationsOnDPUKey = DPUProvisioningPrefix + "last-applied-annotations-on-dpu"
+	// LastAppliedDisruptiveLabelsOnDPUKey is the key for the last applied disruptive labels on the cluster
+	// node. It is tracked separately from LastAppliedLabelsOnDPUKey so that updating these labels never
+	// removes or rewrites the labels tracked there, and vice versa.
+	LastAppliedDisruptiveLabelsOnDPUKey = DPUProvisioningPrefix + "last-applied-disruptive-labels-on-dpu"
+	// LastAppliedDisruptiveAnnotationsOnDPUKey is the key for the last applied disruptive annotations on the
+	// cluster node. It is tracked separately from LastAppliedAnnotationsOnDPUKey for the same reason.
+	LastAppliedDisruptiveAnnotationsOnDPUKey = DPUProvisioningPrefix + "last-applied-disruptive-annotations-on-dpu"
 	// ProvisioningComponentLabelKey is the label for the component of the DPU.
 	ProvisioningComponentLabelKey = DPUProvisioningPrefix + "component"
 	// HostNameDPULabelKey is the label added to the DPU Kubernetes Node that indicates the hostname
@@ -364,103 +373,218 @@ func AddLabelsToObject(ctx context.Context, client crclient.Client, obj metav1.O
 // It will add the new labels and remove the labels that are not in the new labels.
 // It will also update the last applied labels annotation.
 func UpdateLabelsToNode(ctx context.Context, client crclient.Client, node *corev1.Node, labels map[string]string) error {
+	ensureNodeMaps(node)
+	if err := applyMapToNode(node.Labels, node.Annotations, labels, LastAppliedLabelsOnDPUKey, nil); err != nil {
+		return err
+	}
+	return client.Update(ctx, node)
+}
+
+// UpdateLabelsAndAnnotationsToNode sets the immediate labels and annotations on the node and removes the ones
+// that were applied last time but are no longer desired. What was applied is recorded in
+// LastAppliedLabelsOnDPUKey and LastAppliedAnnotationsOnDPUKey.
+//
+// disruptiveLabels and disruptiveAnnotations are the keys gated by Node Effect. A key that is still desired
+// there is not deleted, so a key that moves from the immediate to the disruptive map is not removed before
+// the Node Effect that should come first. Those keys are dropped from this record and are owned by
+// ApplyDisruptiveLabelsToNode and ApplyDisruptiveAnnotationsToNode.
+func UpdateLabelsAndAnnotationsToNode(ctx context.Context, client crclient.Client, node *corev1.Node, labels, annotations, disruptiveLabels, disruptiveAnnotations map[string]string) error {
+	patchBase := node.DeepCopy()
+	ensureNodeMaps(node)
+
+	if err := applyMapToNode(node.Labels, node.Annotations, labels, LastAppliedLabelsOnDPUKey, disruptiveLabels); err != nil {
+		return err
+	}
+	if err := applyMapToNode(node.Annotations, node.Annotations, annotations, LastAppliedAnnotationsOnDPUKey, disruptiveAnnotations); err != nil {
+		return err
+	}
+	return client.Patch(ctx, node, crclient.MergeFrom(patchBase))
+}
+
+// NeedUpdateLabelsAndAnnotationsOnNodeInDPUCluster returns true if UpdateLabelsAndAnnotationsToNode would change
+// the node. A key that is still desired in the disruptive maps is not counted as a removal.
+func NeedUpdateLabelsAndAnnotationsOnNodeInDPUCluster(node *corev1.Node, labels, annotations, disruptiveLabels, disruptiveAnnotations map[string]string) (bool, error) {
+	needLabels, err := needUpdateManagedMap(node.Labels, node.Annotations, labels, disruptiveLabels, LastAppliedLabelsOnDPUKey)
+	if err != nil || needLabels {
+		return needLabels, err
+	}
+	return needUpdateManagedMap(node.Annotations, node.Annotations, annotations, disruptiveAnnotations, LastAppliedAnnotationsOnDPUKey)
+}
+
+// ApplyDisruptiveLabelsToNode sets the disruptive labels on the node and removes the ones that were applied
+// last time but are no longer desired. It only manages the labels it applied itself, recorded in
+// LastAppliedDisruptiveLabelsOnDPUKey. Labels managed by UpdateLabelsAndAnnotationsToNode are left untouched,
+// so a key must not be desired by both (the DPUSet and DPU validation enforce this).
+//
+// regularLabels are the labels desired through UpdateLabelsAndAnnotationsToNode. A key that moved from the
+// disruptive labels to the regular labels is still recorded as applied by this function, but the regular
+// labels now own it. It is dropped from the record without deleting it from the node, which would
+// otherwise remove a label that is desired and that the regular labels record already tracks.
+func ApplyDisruptiveLabelsToNode(ctx context.Context, client crclient.Client, node *corev1.Node, labels, regularLabels map[string]string) error {
+	patchBase := node.DeepCopy()
+	ensureNodeMaps(node)
+
+	if err := applyMapToNode(node.Labels, node.Annotations, labels, LastAppliedDisruptiveLabelsOnDPUKey, regularLabels); err != nil {
+		return err
+	}
+	return client.Patch(ctx, node, crclient.MergeFrom(patchBase))
+}
+
+// ApplyDisruptiveAnnotationsToNode is the annotation counterpart of ApplyDisruptiveLabelsToNode. It uses
+// LastAppliedDisruptiveAnnotationsOnDPUKey and regularAnnotations for the same reasons.
+func ApplyDisruptiveAnnotationsToNode(ctx context.Context, client crclient.Client, node *corev1.Node, annotations, regularAnnotations map[string]string) error {
+	patchBase := node.DeepCopy()
+	ensureNodeMaps(node)
+
+	if err := applyMapToNode(node.Annotations, node.Annotations, annotations, LastAppliedDisruptiveAnnotationsOnDPUKey, regularAnnotations); err != nil {
+		return err
+	}
+	return client.Patch(ctx, node, crclient.MergeFrom(patchBase))
+}
+
+// HandOverMovedKeys reconciles the last-applied records for keys that moved between the immediate and the
+// disruptive maps, and records newly managed keys whose value already matches the node. No label or annotation
+// value is changed.
+//
+// A moved key is transferred from its previous owner's record to its new owner's record even when its desired
+// value differs from the live value on the node: the live-value comparison still triggers Node Effect when
+// needed, and if the key is removed before the new map applies it, the new owner still removes the old value
+// from the node. A newly managed key that already matches the node is recorded without triggering an apply or
+// Node Effect, so a later removal still deletes it.
+func HandOverMovedKeys(ctx context.Context, client crclient.Client, node *corev1.Node, labels, annotations, disruptiveLabels, disruptiveAnnotations map[string]string) error {
+	patchBase := node.DeepCopy()
+	ensureNodeMaps(node)
+
+	changedLabels, err := handOverMovedKeys(node.Labels, node.Annotations, labels, disruptiveLabels, LastAppliedLabelsOnDPUKey, LastAppliedDisruptiveLabelsOnDPUKey)
+	if err != nil {
+		return err
+	}
+	changedAnnotations, err := handOverMovedKeys(node.Annotations, node.Annotations, annotations, disruptiveAnnotations, LastAppliedAnnotationsOnDPUKey, LastAppliedDisruptiveAnnotationsOnDPUKey)
+	if err != nil {
+		return err
+	}
+	if !changedLabels && !changedAnnotations {
+		return nil
+	}
+	return client.Patch(ctx, node, crclient.MergeFromWithOptions(patchBase, crclient.MergeFromWithOptimisticLock{}))
+}
+
+// handOverMovedKeys rewrites the immediate and disruptive records stored in nodeAnnotations for one kind
+// (labels or annotations), whose live values are current. It reports whether a record changed.
+func handOverMovedKeys(current, nodeAnnotations, immediate, disruptive map[string]string, immediateKey, disruptiveKey string) (bool, error) {
+	immediateRecord, err := lastAppliedFromAnnotations(nodeAnnotations, immediateKey)
+	if err != nil {
+		return false, err
+	}
+	disruptiveRecord, err := lastAppliedFromAnnotations(nodeAnnotations, disruptiveKey)
+	if err != nil {
+		return false, err
+	}
+
+	records := []struct {
+		key            string
+		previous, next map[string]string
+	}{
+		{immediateKey, immediateRecord, handOverRecord(immediateRecord, disruptiveRecord, immediate, disruptive, current)},
+		{disruptiveKey, disruptiveRecord, handOverRecord(disruptiveRecord, immediateRecord, disruptive, immediate, current)},
+	}
+	changed := false
+	for _, r := range records {
+		if maps.Equal(r.previous, r.next) {
+			continue
+		}
+		encoded, err := MarshalJSON(r.next)
+		if err != nil {
+			return false, fmt.Errorf("failed to marshal %s: %w", r.key, err)
+		}
+		nodeAnnotations[r.key] = encoded
+		changed = true
+	}
+	return changed, nil
+}
+
+// handOverRecord returns record without the keys the other map desires, plus:
+//   - any key of otherRecord that desired now holds, keeping the previously applied value so ownership is not
+//     lost if the key is removed before the new map applies it;
+//   - any unrecorded key of desired whose value already matches current on the node, so a later removal still
+//     deletes it without requiring an apply or Node Effect now.
+//
+// desired and otherDesired must not share a key, which the DPU CEL validation enforces. A shared key would
+// move from one record to the other on every call.
+func handOverRecord(record, otherRecord, desired, otherDesired, current map[string]string) map[string]string {
+	out := maps.Clone(record)
+	for key := range otherDesired {
+		delete(out, key)
+	}
+	for key, value := range otherRecord {
+		if _, ok := desired[key]; ok {
+			out[key] = value
+		}
+	}
+	for key, value := range desired {
+		if _, recorded := out[key]; recorded {
+			continue
+		}
+		if live, ok := current[key]; ok && live == value {
+			out[key] = value
+		}
+	}
+	return out
+}
+
+// ensureNodeMaps makes sure the labels and annotations maps of the node can be written to.
+func ensureNodeMaps(node *corev1.Node) {
 	if node.Labels == nil {
 		node.Labels = make(map[string]string)
 	}
-
 	if node.Annotations == nil {
 		node.Annotations = make(map[string]string)
 	}
+}
 
-	oldLabels := make(map[string]string)
-	if lastAppliedLabelsStr, ok := node.Annotations[LastAppliedLabelsOnDPUKey]; ok {
-		if err := json.Unmarshal([]byte(lastAppliedLabelsStr), &oldLabels); err != nil {
-			return err
-		}
+// applyMapToNode writes desired into target and deletes the entries of target that were recorded under
+// lastAppliedKey in nodeAnnotations but are no longer in desired. It then records desired under lastAppliedKey.
+// target is either the labels or the annotations of the node. A nil desired is the same as an empty one.
+// Entries whose key is in keep are not deleted, even when they are no longer in desired.
+func applyMapToNode(target, nodeAnnotations, desired map[string]string, lastAppliedKey string, keep map[string]string) error {
+	if desired == nil {
+		desired = map[string]string{}
 	}
-
-	removedLabels := GetRemovedLabels(oldLabels, labels)
-
-	// Add labels
-	for key, value := range labels {
-		node.GetLabels()[key] = value
-	}
-
-	// Remove labels
-	for _, key := range removedLabels {
-		delete(node.GetLabels(), key)
-	}
-
-	// Update last applied labels
-	if jsonStr, err := MarshalJSON(labels); err != nil {
-		return fmt.Errorf("failed to marshal labels: %w", err)
-	} else {
-		node.Annotations[LastAppliedLabelsOnDPUKey] = jsonStr
-	}
-
-	if err := client.Update(ctx, node); err != nil {
+	lastApplied, err := lastAppliedFromAnnotations(nodeAnnotations, lastAppliedKey)
+	if err != nil {
 		return err
 	}
-
+	removed := GetRemovedLabels(lastApplied, desired)
+	for key, value := range desired {
+		target[key] = value
+	}
+	for _, key := range removed {
+		if _, ok := keep[key]; ok {
+			continue
+		}
+		delete(target, key)
+	}
+	encoded, err := MarshalJSON(desired)
+	if err != nil {
+		return fmt.Errorf("failed to marshal %s: %w", lastAppliedKey, err)
+	}
+	nodeAnnotations[lastAppliedKey] = encoded
 	return nil
 }
 
-func UpdateLabelsAndAnnotationsToNode(ctx context.Context, client crclient.Client, node *corev1.Node, labels map[string]string, annotations map[string]string) error {
-	patchBase := node.DeepCopy()
-
-	if node.Labels == nil {
-		node.Labels = make(map[string]string)
-	}
-	if node.Annotations == nil {
-		node.Annotations = make(map[string]string)
-	}
-	if labels == nil {
-		labels = map[string]string{}
-	}
-	if annotations == nil {
-		annotations = map[string]string{}
-	}
-
-	oldLabels := make(map[string]string)
-	if lastAppliedLabelsStr, ok := node.Annotations[LastAppliedLabelsOnDPUKey]; ok {
-		if err := json.Unmarshal([]byte(lastAppliedLabelsStr), &oldLabels); err != nil {
-			return err
+// lastAppliedFromAnnotations returns the map recorded as JSON under key. A missing key gives an empty map.
+// Unlike GetStringMapFromAnnotation, invalid JSON is an error.
+func lastAppliedFromAnnotations(annotations map[string]string, key string) (map[string]string, error) {
+	lastApplied := map[string]string{}
+	if raw, ok := annotations[key]; ok {
+		if err := json.Unmarshal([]byte(raw), &lastApplied); err != nil {
+			return nil, err
 		}
 	}
-	removedLabels := GetRemovedLabels(oldLabels, labels)
-	for key, value := range labels {
-		node.Labels[key] = value
+	if lastApplied == nil {
+		lastApplied = map[string]string{}
 	}
-	for _, key := range removedLabels {
-		delete(node.Labels, key)
-	}
-	labelsJSON, err := MarshalJSON(labels)
-	if err != nil {
-		return fmt.Errorf("failed to marshal labels: %w", err)
-	}
-	node.Annotations[LastAppliedLabelsOnDPUKey] = labelsJSON
-
-	oldAnn := make(map[string]string)
-	if lastAppliedStr, ok := node.Annotations[LastAppliedAnnotationsOnDPUKey]; ok {
-		if err := json.Unmarshal([]byte(lastAppliedStr), &oldAnn); err != nil {
-			return err
-		}
-	}
-	removedAnn := GetRemovedLabels(oldAnn, annotations)
-	for key, value := range annotations {
-		node.Annotations[key] = value
-	}
-	for _, key := range removedAnn {
-		delete(node.Annotations, key)
-	}
-	annJSON, err := MarshalJSON(annotations)
-	if err != nil {
-		return fmt.Errorf("failed to marshal annotations: %w", err)
-	}
-	node.Annotations[LastAppliedAnnotationsOnDPUKey] = annJSON
-
-	patch := crclient.MergeFrom(patchBase)
-	return client.Patch(ctx, node, patch)
+	return lastApplied, nil
 }
 
 // GetRemovedLabels returns the labels that are present in oldLabels but not in newLabels
@@ -474,39 +598,91 @@ func GetRemovedLabels(oldLabels, newLabels map[string]string) []string {
 	return removedLabels
 }
 
-// MergeDPUClusterNodeMetadata merges DPUSet template ClusterSpec with DPUDevice cluster metadata.
+// MergeDPUClusterNodeMetadata merges the immediate cluster metadata of the DPUSet template with the DPUDevice's.
 // Template and device must agree on values for any shared label or annotation key.
-func MergeDPUClusterNodeMetadata(template *provisioningv1.ClusterSpec, device *provisioningv1.DPUDeviceClusterSpec) (labels, annotations map[string]string, err error) {
+//
+// disruptiveLabels and disruptiveAnnotations are the template's nodeEffect.nodeLabels and
+// nodeEffect.nodeAnnotations. They are not merged with the device, because the DPUDevice has no
+// nodeEffect. They are only checked against the merged immediate maps.
+func MergeDPUClusterNodeMetadata(template *provisioningv1.ClusterSpec, disruptiveLabels, disruptiveAnnotations map[string]string, device *provisioningv1.DPUDeviceClusterSpec) (labels, annotations map[string]string, err error) {
 	labels = map[string]string{}
 	annotations = map[string]string{}
 
 	if template != nil {
-		for k, v := range template.NodeLabels {
+		maps.Copy(labels, template.NodeLabels)
+		maps.Copy(annotations, template.NodeAnnotations)
+	}
+
+	if device != nil {
+		for k, v := range device.NodeLabels {
+			if existing, ok := labels[k]; ok && existing != v {
+				return nil, nil, fmt.Errorf("label key %q: DPUSet template and DPUDevice disagree (%q vs %q)", k, existing, v)
+			}
 			labels[k] = v
 		}
-		for k, v := range template.NodeAnnotations {
+		for k, v := range device.NodeAnnotations {
+			if existing, ok := annotations[k]; ok && existing != v {
+				return nil, nil, fmt.Errorf("annotation key %q: DPUSet template and DPUDevice disagree (%q vs %q)", k, existing, v)
+			}
 			annotations[k] = v
 		}
 	}
 
-	if device == nil {
-		return labels, annotations, nil
+	if err := validateDPUClusterNodeMetadata(labels, annotations, disruptiveLabels, disruptiveAnnotations); err != nil {
+		return nil, nil, err
 	}
-
-	for k, v := range device.NodeLabels {
-		if existing, ok := labels[k]; ok && existing != v {
-			return nil, nil, fmt.Errorf("label key %q: DPUSet template and DPUDevice disagree (%q vs %q)", k, existing, v)
-		}
-		labels[k] = v
-	}
-	for k, v := range device.NodeAnnotations {
-		if existing, ok := annotations[k]; ok && existing != v {
-			return nil, nil, fmt.Errorf("annotation key %q: DPUSet template and DPUDevice disagree (%q vs %q)", k, existing, v)
-		}
-		annotations[k] = v
-	}
-
 	return labels, annotations, nil
+}
+
+// reservedDPUClusterNodeLabelKeys are the labels the DPUSet controller sets on every DPU cluster node itself.
+// They must not be set by users, because the controller's value would silently replace theirs.
+var reservedDPUClusterNodeLabelKeys = []string{
+	provisioningv1.DPUNodeNameLabel,
+	provisioningv1.DPUNodeNamespaceLabel,
+	release.DPFVersionLabelKey,
+}
+
+var reservedDPUClusterNodeAnnotationKeys = []string{
+	LastAppliedLabelsOnDPUKey,
+	LastAppliedAnnotationsOnDPUKey,
+	LastAppliedDisruptiveLabelsOnDPUKey,
+	LastAppliedDisruptiveAnnotationsOnDPUKey,
+}
+
+// validateDPUClusterNodeMetadata checks the merged user metadata: no label or annotation key may be
+// reserved for the controller, and no key may be set in both an immediate map and a disruptive map.
+func validateDPUClusterNodeMetadata(labels, annotations, disruptiveLabels, disruptiveAnnotations map[string]string) error {
+	for _, key := range reservedDPUClusterNodeLabelKeys {
+		if _, ok := labels[key]; ok {
+			return fmt.Errorf("label key %q in nodeLabels is reserved and set by the controller", key)
+		}
+		if _, ok := disruptiveLabels[key]; ok {
+			return fmt.Errorf("label key %q in nodeEffect.nodeLabels is reserved and set by the controller", key)
+		}
+	}
+	for _, key := range reservedDPUClusterNodeAnnotationKeys {
+		if _, ok := annotations[key]; ok {
+			return fmt.Errorf("annotation key %q in nodeAnnotations is reserved and set by the controller", key)
+		}
+		if _, ok := disruptiveAnnotations[key]; ok {
+			return fmt.Errorf("annotation key %q in nodeEffect.nodeAnnotations is reserved and set by the controller", key)
+		}
+	}
+	if err := checkKeysDisjoint("label", "nodeLabels", "nodeEffect.nodeLabels", labels, disruptiveLabels); err != nil {
+		return err
+	}
+	return checkKeysDisjoint("annotation", "nodeAnnotations", "nodeEffect.nodeAnnotations", annotations, disruptiveAnnotations)
+}
+
+// checkKeysDisjoint returns an error if a key is in both immediate and disruptive. The CRD validation only
+// catches this within a single object, so it is checked again once the DPUSet template and the DPUDevice are
+// merged. Both maps are tracked separately on the node, so a shared key would be fought over.
+func checkKeysDisjoint(kind, immediateField, disruptiveField string, immediate, disruptive map[string]string) error {
+	shared := sets.List(sets.KeySet(disruptive).Intersection(sets.KeySet(immediate)))
+	if len(shared) > 0 {
+		return fmt.Errorf("%s keys %q must not be set in both %s and %s", kind, shared, immediateField, disruptiveField)
+	}
+	return nil
 }
 
 // GetStringMapFromAnnotation unmarshals annotations[key] as a JSON object into map[string]string.
@@ -1070,24 +1246,35 @@ func RemoveDuplicates(arr []string) []string {
 	return result
 }
 
+// GetNodeFromDPUCluster returns the DPU's Node in the DPUCluster it belongs to.
 func GetNodeFromDPUCluster(ctx context.Context, client crclient.Client, dpu *provisioningv1.DPU) (*corev1.Node, error) {
+	node, _, err := GetNodeAndClientFromDPUCluster(ctx, client, dpu)
+	if err != nil {
+		return nil, err
+	}
+	return node, nil
+}
+
+// GetNodeAndClientFromDPUCluster returns the DPU's Node together with the client of the DPUCluster it lives in.
+// Use the returned client, not the management cluster one, to write to the Node.
+func GetNodeAndClientFromDPUCluster(ctx context.Context, client crclient.Client, dpu *provisioningv1.DPU) (*corev1.Node, crclient.Client, error) {
 	tenantNamespace := dpu.Spec.Cluster.Namespace
 	tenantName := dpu.Spec.Cluster.Name
 
 	dpuCluster := &provisioningv1.DPUCluster{}
 	err := client.Get(ctx, types.NamespacedName{Namespace: tenantNamespace, Name: tenantName}, dpuCluster)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	newClient, err := dpucluster.NewConfig(client, dpuCluster).Client(ctx, dpucluster.ClientOptionInClusterEndpoint{Enabled: true})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	node := &corev1.Node{}
 	if err := newClient.Get(ctx, types.NamespacedName{Namespace: tenantNamespace, Name: dpu.Name}, node); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return node, nil
+	return node, newClient, nil
 }
 
 // ShouldSkipHWProvisioning checks whether the DPUDevice associated with the given DPU
@@ -1103,39 +1290,113 @@ func ShouldSkipHWProvisioning(ctx context.Context, c crclient.Reader, dpu *provi
 	return dpuDevice.Labels[provisioningv1.DPUDeviceLabelSkipHWProvisioning] == "true", nil
 }
 
-func NeedUpdateLabelsOnNodeInDPUCluster(dpuNode *corev1.Node, labelsOnDPUObject map[string]string) (bool, error) {
-	if labelsOnDPUObject == nil {
-		labelsOnDPUObject = map[string]string{}
+// EffectiveClusterMetadata returns the immediate and disruptive label and annotation maps for a DPU.
+//
+// The deprecated ApplyOnLabelChange is synced from the DPUSet template to the DPU by UpdateDPUs, so it is
+// only trusted for a DPU that is on the old form, meaning it sets no disruptive labels or annotations. For such
+// a DPU, cluster.nodeLabels and cluster.nodeAnnotations are treated as disruptive, as before. A DPU that sets
+// disruptive fields is on the new model, and ApplyOnLabelChange is ignored for it.
+func EffectiveClusterMetadata(dpu *provisioningv1.DPU) (immediateLabels, immediateAnn, disruptiveLabels, disruptiveAnn map[string]string) {
+	up := dpu.Spec.NodeEffect.UpgradePolicy
+	if IsLegacyClusterMetadata(dpu) {
+		return nil, nil, dpu.Spec.Cluster.NodeLabels, dpu.Spec.Cluster.NodeAnnotations
 	}
-	lastAppliedLabels := make(map[string]string)
-	if dpuNode.Annotations != nil {
-		if lastAppliedLabelsStr, ok := dpuNode.Annotations[LastAppliedLabelsOnDPUKey]; ok {
-			if err := json.Unmarshal([]byte(lastAppliedLabelsStr), &lastAppliedLabels); err != nil {
-				return false, err
-			}
-		}
-	}
-
-	if !reflect.DeepEqual(labelsOnDPUObject, lastAppliedLabels) {
-		return true, nil
-	}
-	return false, nil
+	return dpu.Spec.Cluster.NodeLabels, dpu.Spec.Cluster.NodeAnnotations, up.NodeLabels, up.NodeAnnotations
 }
 
-// NeedUpdateAnnotationsOnNodeInDPUCluster returns true if node annotations differ from what was last applied.
-func NeedUpdateAnnotationsOnNodeInDPUCluster(dpuNode *corev1.Node, annotationsOnDPUObject map[string]string) (bool, error) {
-	if annotationsOnDPUObject == nil {
-		annotationsOnDPUObject = map[string]string{}
+// IsLegacyClusterMetadata reports whether the DPU is on the old form that the deprecated ApplyOnLabelChange describes:
+// the flag is true and the DPU sets no disruptive labels or annotations. See EffectiveClusterMetadata.
+func IsLegacyClusterMetadata(dpu *provisioningv1.DPU) bool {
+	up := dpu.Spec.NodeEffect.UpgradePolicy
+	return up.ApplyOnLabelChange != nil && *up.ApplyOnLabelChange && len(up.NodeLabels) == 0 && len(up.NodeAnnotations) == 0 //nolint:staticcheck
+}
+
+// HandOverLegacyImmediateRecords moves every key recorded in the immediate records of the node labels and annotations
+// into the matching disruptive records. It is for a legacy DPU (see IsLegacyClusterMetadata), where all of
+// cluster.nodeLabels and cluster.nodeAnnotations are disruptive. Without it, a key that was applied immediately before
+// the DPU became legacy would be removed from the node at once when it leaves the spec, without Node Effect. With it,
+// the removal waits for Node Effect, as it does for any disruptive key. A key already recorded as disruptive keeps its
+// disruptive value. Once the immediate records are empty, the function does nothing, so it is safe to call on every
+// reconcile.
+func HandOverLegacyImmediateRecords(ctx context.Context, client crclient.Client, node *corev1.Node) error {
+	patchBase := node.DeepCopy()
+	ensureNodeMaps(node)
+
+	changed := false
+	for _, keys := range []struct{ immediateKey, disruptiveKey string }{
+		{LastAppliedLabelsOnDPUKey, LastAppliedDisruptiveLabelsOnDPUKey},
+		{LastAppliedAnnotationsOnDPUKey, LastAppliedDisruptiveAnnotationsOnDPUKey},
+	} {
+		immediate, err := lastAppliedFromAnnotations(node.Annotations, keys.immediateKey)
+		if err != nil {
+			return err
+		}
+		if len(immediate) == 0 {
+			continue
+		}
+		disruptive, err := lastAppliedFromAnnotations(node.Annotations, keys.disruptiveKey)
+		if err != nil {
+			return err
+		}
+		merged := maps.Clone(immediate)
+		maps.Copy(merged, disruptive)
+		encodedMerged, err := MarshalJSON(merged)
+		if err != nil {
+			return fmt.Errorf("failed to marshal %s: %w", keys.disruptiveKey, err)
+		}
+		encodedEmpty, err := MarshalJSON(map[string]string{})
+		if err != nil {
+			return fmt.Errorf("failed to marshal %s: %w", keys.immediateKey, err)
+		}
+		node.Annotations[keys.disruptiveKey] = encodedMerged
+		node.Annotations[keys.immediateKey] = encodedEmpty
+		changed = true
 	}
-	lastApplied := make(map[string]string)
-	if dpuNode.Annotations != nil {
-		if lastAppliedStr, ok := dpuNode.Annotations[LastAppliedAnnotationsOnDPUKey]; ok {
-			if err := json.Unmarshal([]byte(lastAppliedStr), &lastApplied); err != nil {
-				return false, err
-			}
+	if !changed {
+		return nil
+	}
+	return client.Patch(ctx, node, crclient.MergeFrom(patchBase))
+}
+
+// NeedUpdateDisruptiveLabelsOnNodeInDPUCluster returns true if the disruptive labels need Node Effect. See
+// needUpdateManagedMap for the rules.
+func NeedUpdateDisruptiveLabelsOnNodeInDPUCluster(dpuNode *corev1.Node, disruptiveLabels, regularLabels map[string]string) (bool, error) {
+	return needUpdateManagedMap(dpuNode.Labels, dpuNode.Annotations, disruptiveLabels, regularLabels, LastAppliedDisruptiveLabelsOnDPUKey)
+}
+
+// NeedUpdateDisruptiveAnnotationsOnNodeInDPUCluster returns true if the disruptive annotations need Node Effect.
+// See needUpdateManagedMap for the rules.
+func NeedUpdateDisruptiveAnnotationsOnNodeInDPUCluster(dpuNode *corev1.Node, disruptiveAnnotations, regularAnnotations map[string]string) (bool, error) {
+	return needUpdateManagedMap(dpuNode.Annotations, dpuNode.Annotations, disruptiveAnnotations, regularAnnotations, LastAppliedDisruptiveAnnotationsOnDPUKey)
+}
+
+// needUpdateManagedMap decides whether a map that is applied to the node needs to change. desired is the map.
+// other is the map of the other kind (immediate or disruptive) that owns keys the record may still contain. It
+// returns true when:
+//   - a desired entry differs from the value on the node now (a new key or a changed value). The live value
+//     is compared, not the record, so a label already on the node with the desired value does not trigger
+//     Node Effect, for example for a migrated manifest after an upgrade.
+//   - a key this controller applied last time is in neither desired nor other. This is a removal from both
+//     maps, and it is the only case where the record is read.
+//
+// A move of a key between the two maps with the same value on the node needs no change.
+func needUpdateManagedMap(current, nodeAnnotations, desired, other map[string]string, lastAppliedKey string) (bool, error) {
+	for k, v := range desired {
+		if cur, ok := current[k]; !ok || cur != v {
+			return true, nil
 		}
 	}
-	if !reflect.DeepEqual(annotationsOnDPUObject, lastApplied) {
+	lastApplied, err := lastAppliedFromAnnotations(nodeAnnotations, lastAppliedKey)
+	if err != nil {
+		return false, err
+	}
+	for k := range lastApplied {
+		if _, ok := desired[k]; ok {
+			continue
+		}
+		if _, ok := other[k]; ok {
+			continue
+		}
 		return true, nil
 	}
 	return false, nil

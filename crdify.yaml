@@ -21,6 +21,22 @@ validations:
           kind: "DPUDevice"
           field: ".status.dpuMode"
           error: 'default added when there was none previously : "\"dpu\""'
+        # Deprecated applyOnLabelChange is ignored. Keeping its CRD default of
+        # false would stamp it on every object and trigger the deprecation
+        # warning VAP, so the default is removed. Breaking change: requires
+        # CODEOWNERS approval (api and breaking-change labels).
+        - apiVersion: "provisioning.dpu.nvidia.com/v1alpha1"
+          kind: "DPU"
+          field: ".spec.nodeEffect.applyOnLabelChange"
+          error: 'default value removed : "false"'
+        - apiVersion: "provisioning.dpu.nvidia.com/v1alpha1"
+          kind: "DPUNodeMaintenance"
+          field: ".spec.nodeEffect.applyOnLabelChange"
+          error: 'default value removed : "false"'
+        - apiVersion: "provisioning.dpu.nvidia.com/v1alpha1"
+          kind: "DPUSet"
+          field: ".spec.dpuTemplate.spec.nodeEffect.applyOnLabelChange"
+          error: 'default value removed : "false"'
   - name: description
     enforcement: Warn # changing to warning is important for the deprecation feature
   - name: minLength

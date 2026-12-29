@@ -253,6 +253,73 @@ var _ = Describe("DPU: cluster config", func() {
 				HaveField("Message", expectedMessage),
 			)))
 		})
+
+		DescribeTable("revokes the join credentials when the node labels cannot be applied",
+			func(name string, configure func(context.Context, *provisioningv1.DPU, *dutil.ControllerContext) (provisioningv1.DPUStatus, error)) {
+				By("preparing the DPUCluster")
+				dpuCluster := staticDPUClusterObj(defaultDPUClusterName)
+				kamajiSecret, err := testutils.GetFakeKamajiClusterSecretFromEnvtest(*dpuCluster, cfg)
+				Expect(err).ToNot(HaveOccurred())
+				createObject(kamajiSecret)
+				createObject(dpuCluster)
+				dpuClusterClient, err := dpucluster.NewConfig(k8sClient, dpuCluster).Client(ctx)
+				Expect(err).ToNot(HaveOccurred())
+
+				By("preparing a DPU with a node label value the API server rejects")
+				dpu := dpuObj("dpu-revoke-" + name)
+				dpu.Spec.Cluster.Namespace = dpuCluster.Namespace
+				dpu.Spec.Cluster.Name = dpuCluster.Name
+				dpu.Spec.Cluster.NodeLabels = map[string]string{"key1": "bad value"}
+				dpu.Status.Phase = provisioningv1.DPUClusterConfig
+				dpu.Status.DPUInstallInterface = ptr.To(string(provisioningv1.InstallViaGNOI))
+
+				By("creating a Ready Node in the DPUCluster")
+				nodeInDPUCluster := &corev1.Node{
+					ObjectMeta: metav1.ObjectMeta{Name: dpu.Name},
+					Status: corev1.NodeStatus{
+						Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}},
+					},
+				}
+				Expect(dpuClusterClient.Create(ctx, nodeInDPUCluster)).To(Succeed())
+				DeferCleanup(testutils.CleanupAndWait, ctx, dpuClusterClient, nodeInDPUCluster)
+
+				By("creating the node-join token, the kubeadm join secret and the DPU agent bootstrap token")
+				Expect(client.IgnoreAlreadyExists(k8sClient.Create(ctx, &corev1.Namespace{
+					ObjectMeta: metav1.ObjectMeta{Name: "kube-system"},
+				}))).To(Succeed())
+				dpuLabels := map[string]string{
+					cutil.LabelDPUName:      dpu.Name,
+					cutil.LabelDPUNamespace: dpu.Namespace,
+				}
+				nodeJoinToken := &corev1.Secret{
+					ObjectMeta: metav1.ObjectMeta{Name: "bootstrap-token-nj" + name, Namespace: "kube-system", Labels: dpuLabels},
+					Type:       corev1.SecretTypeBootstrapToken,
+				}
+				Expect(dpuClusterClient.Create(ctx, nodeJoinToken)).To(Succeed())
+				DeferCleanup(func() error { return client.IgnoreNotFound(dpuClusterClient.Delete(ctx, nodeJoinToken)) })
+				createObject(&corev1.Secret{
+					ObjectMeta: metav1.ObjectMeta{Name: cutil.KubeadmJoinSecretName(dpu.Name), Namespace: dpu.Namespace},
+					Data:       map[string][]byte{"join": []byte("kubeadm join example --token abc123.xyz789")},
+				})
+				agentToken := &corev1.Secret{
+					ObjectMeta: metav1.ObjectMeta{Name: "bootstrap-token-ag" + name, Namespace: "kube-system", Labels: dpuLabels},
+					Type:       corev1.SecretTypeBootstrapToken,
+				}
+				createObject(agentToken)
+
+				_, err = configure(ctx, dpu, &dutil.ControllerContext{Client: k8sClient})
+				Expect(err).To(MatchError(ContainSubstring("failed to update node labels and annotations")))
+
+				By("checking that every join credential is revoked")
+				tokenList := &corev1.SecretList{}
+				Expect(k8sClient.List(ctx, tokenList, client.InNamespace("kube-system"), client.MatchingLabels(dpuLabels))).To(Succeed())
+				Expect(tokenList.Items).To(BeEmpty())
+				err = k8sClient.Get(ctx, client.ObjectKey{Namespace: dpu.Namespace, Name: cutil.KubeadmJoinSecretName(dpu.Name)}, &corev1.Secret{})
+				Expect(apierrors.IsNotFound(err)).To(BeTrue())
+			},
+			Entry("standard", "std", state.ClusterConfig),
+			Entry("CMX", "cmx", cmx.ClusterConfig),
+		)
 	})
 })
 

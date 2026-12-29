@@ -18,10 +18,23 @@ package dpu
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	"github.com/nvidia/doca-platform/internal/provisioning/controllers/dpu/util"
+	"github.com/nvidia/doca-platform/internal/provisioning/controllers/events"
+	cutil "github.com/nvidia/doca-platform/internal/provisioning/controllers/util"
+
+	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/tools/record"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
 // TestPhaseHandlerForDispatchesCMXToIsolatedHandlers verifies BlueField4CMX DPUs use cmxHandlers
@@ -89,4 +102,60 @@ func TestPhaseHandlerForDispatchesCMXToIsolatedHandlers(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestReconcilePrePhaseDoesNotBlockOnImmediateMetadataFailure checks that a rejected Node patch for
+// cluster.nodeLabels is reported and retried without stopping phase dispatch.
+func TestReconcilePrePhaseDoesNotBlockOnImmediateMetadataFailure(t *testing.T) {
+	g := NewWithT(t)
+	ctx := context.Background()
+
+	scheme := runtime.NewScheme()
+	g.Expect(corev1.AddToScheme(scheme)).To(Succeed())
+	g.Expect(provisioningv1.AddToScheme(scheme)).To(Succeed())
+
+	node := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{Name: "dpu-1"},
+		Status: corev1.NodeStatus{
+			Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}},
+		},
+	}
+	dpuClusterClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(node).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Patch: func(context.Context, client.WithWatch, client.Object, client.Patch, ...client.PatchOption) error {
+				return errors.New("label value is invalid")
+			},
+		}).Build()
+
+	dpu := &provisioningv1.DPU{
+		ObjectMeta: metav1.ObjectMeta{Name: "dpu-1", Namespace: "dpf"},
+		Spec: provisioningv1.DPUSpec{
+			DPUNodeName: "worker-1",
+			NodeEffect:  provisioningv1.NodeEffect{Action: provisioningv1.Action{NoEffect: ptr.To(true)}},
+			Cluster: provisioningv1.K8sCluster{
+				Name:        "cluster",
+				Namespace:   "dpf",
+				ClusterSpec: provisioningv1.ClusterSpec{NodeLabels: map[string]string{"key1": "bad value"}},
+			},
+		},
+		Status: provisioningv1.DPUStatus{Phase: provisioningv1.DPUServiceReadiness},
+	}
+	cutil.SetDPUCondition(&dpu.Status, cutil.DPUCondition(provisioningv1.DPUCondDPUClusterReady, "", "cluster configured"))
+
+	recorder := record.NewFakeRecorder(10)
+	r := &DPUReconciler{
+		ctrlCtx: &util.ControllerContext{
+			Client:   fake.NewClientBuilder().WithScheme(scheme).Build(),
+			Scheme:   scheme,
+			Recorder: recorder,
+		},
+		dpuClusterNode: func(context.Context, client.Client, *provisioningv1.DPU) (*corev1.Node, client.Client, error) {
+			return node.DeepCopy(), dpuClusterClient, nil
+		},
+	}
+
+	requeue, err := r.reconcilePrePhase(ctx, dpu)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(requeue).To(BeTrue())
+	g.Expect(recorder.Events).To(Receive(ContainSubstring(events.EventNodeMetadataApplyFailedReason)))
 }

@@ -17,7 +17,9 @@ limitations under the License.
 package controller
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -28,9 +30,11 @@ import (
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	argocdpkg "github.com/nvidia/doca-platform/internal/argocd"
 	"github.com/nvidia/doca-platform/internal/digest"
+	"github.com/nvidia/doca-platform/internal/operator/certmanagement"
 	"github.com/nvidia/doca-platform/internal/operator/inventory"
 	"github.com/nvidia/doca-platform/internal/provisioning/controllers/util"
 	"github.com/nvidia/doca-platform/internal/release"
+	"github.com/nvidia/doca-platform/pkg/certmanager"
 	"github.com/nvidia/doca-platform/pkg/conditions"
 	"github.com/nvidia/doca-platform/pkg/dpucluster"
 	testutils "github.com/nvidia/doca-platform/test/utils"
@@ -44,6 +48,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
@@ -1238,6 +1243,88 @@ func testObject(namespace, name string) *unstructured.Unstructured {
 	uns.SetNamespace(namespace)
 	uns.SetName(name)
 	return uns
+}
+
+// notReadyComponent is a component whose rollout is still in progress.
+type notReadyComponent struct {
+	recordingComponent
+}
+
+func (c notReadyComponent) IsReady(context.Context, client.Client, string) error {
+	return errors.New("deployment is rolling out")
+}
+
+// TestReconcileSystemComponentsUpgradeOrdering covers the upgrade ordering: dpuservice-controller is
+// upgraded only once dpf-provisioning-controller has rolled out, and the wait is reported as pending
+// rather than as an error.
+func TestReconcileSystemComponentsUpgradeOrdering(t *testing.T) {
+	for _, tt := range []struct {
+		name              string
+		version           *string
+		provisioningReady bool
+		wantPending       bool
+	}{
+		{
+			name:        "an upgrade holds dpuservice-controller while the provisioning controller rolls out",
+			version:     ptr.To("v0.0.0-previous"),
+			wantPending: true,
+		},
+		{
+			name:              "an upgrade applies dpuservice-controller once the provisioning controller is ready",
+			version:           ptr.To("v0.0.0-previous"),
+			provisioningReady: true,
+		},
+		{
+			name: "a new install does not wait",
+		},
+		{
+			name:    "a reconcile at the current version does not wait",
+			version: ptr.To(release.DPFVersion()),
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			s := runtime.NewScheme()
+			g.Expect(corev1.AddToScheme(s)).To(Succeed())
+
+			provisioningGenerated := false
+			dpuServiceGenerated := false
+			provisioning := recordingComponent{
+				StubComponent: inventory.StubComponentWithObjs(operatorv1.ProvisioningControllerName, nil),
+				generated:     &provisioningGenerated,
+			}
+			var provisioningComponent inventory.Component = provisioning
+			if !tt.provisioningReady {
+				provisioningComponent = notReadyComponent{recordingComponent: provisioning}
+			}
+			systemComponents := stubSystemComponents(provisioningComponent)
+			systemComponents.DPUService = recordingComponent{
+				StubComponent: inventory.StubComponentWithObjs(operatorv1.DPUServiceControllerName, nil),
+				generated:     &dpuServiceGenerated,
+			}
+			r := &DPFOperatorConfigReconciler{
+				Client:    fake.NewClientBuilder().WithScheme(s).Build(),
+				Inventory: systemComponents,
+				Defaults:  testReleaseDefaults(),
+			}
+			config := testOperatorConfig()
+			config.Status.Version = tt.version
+			config.Status.TargetVersion = ptr.To(release.DPFVersion())
+
+			err := r.reconcileSystemComponents(context.Background(), config, nil,
+				certmanager.IssuerReference{Name: operatorv1.PlatformIssuerName}, certmanagement.MigrationState{})
+
+			g.Expect(provisioningGenerated).To(BeTrue(), "the provisioning controller is always applied")
+			if tt.wantPending {
+				var pending *componentRolloutPendingError
+				g.Expect(errors.As(err, &pending)).To(BeTrue(), "want a pending rollout, got %v", err)
+				g.Expect(dpuServiceGenerated).To(BeFalse(), "dpuservice-controller must wait for the provisioning controller")
+				return
+			}
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(dpuServiceGenerated).To(BeTrue())
+		})
+	}
 }
 
 func TestDPFOperatorConfigReconciler_ReconcilePreUpgradeValidations(t *testing.T) {

@@ -18,6 +18,9 @@ spec:
     - expression: "!has(object.spec.bmcIP)"
       message: >-
         spec.bmcIP is deprecated. Use BMCIP from DPUDevice instead.
+    - expression: "!has(object.spec.nodeEffect) || !has(object.spec.nodeEffect.applyOnLabelChange)"
+      message: >-
+        spec.nodeEffect.applyOnLabelChange is deprecated. This field is deprecated and will be removed with v31.0.0. Use nodeEffect.nodeLabels and nodeEffect.nodeAnnotations instead.
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

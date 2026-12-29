@@ -2211,8 +2211,15 @@ func TestDPFProvisioningControllerObjects_IsReadyChecksBFBRegistry(t *testing.T)
 	g.Expect(appsv1.AddToScheme(scheme)).To(Succeed())
 	deployment := func(name string, ready, replicas int32) *appsv1.Deployment {
 		return &appsv1.Deployment{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name},
-			Status:     appsv1.DeploymentStatus{Replicas: replicas, ReadyReplicas: ready},
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace: ns,
+				Name:      name,
+			},
+			Status: appsv1.DeploymentStatus{
+				Replicas:        replicas,
+				ReadyReplicas:   ready,
+				UpdatedReplicas: replicas,
+			},
 		}
 	}
 	daemonSet := func(available, desired int32) *appsv1.DaemonSet {
@@ -2271,4 +2278,45 @@ func TestDPFProvisioningControllerObjects_IsReadyChecksBFBRegistry(t *testing.T)
 			}
 		})
 	}
+}
+
+// TestDPFProvisioningControllerObjects_IsReadyWaitsForRollout verifies that IsReady reports
+// the provisioning controller Deployment as not ready while a rollout is still in progress
+// (ReadyReplicas == Replicas, but UpdatedReplicas < Replicas) and succeeds once all replicas
+// run the updated template.
+func TestDPFProvisioningControllerObjects_IsReadyWaitsForRollout(t *testing.T) {
+	g := NewGomegaWithT(t)
+	const ns = "dpf-operator-system"
+
+	provCtrl := &provisioningControllerObjects{
+		data:            provisioningControllerData,
+		bfbRegistryData: bfbRegistryData,
+		platformCAData:  platformCAData,
+	}
+	g.Expect(provCtrl.Parse()).NotTo(HaveOccurred())
+	provCtrl.bfbRegistryEnabled = false
+
+	scheme := runtime.NewScheme()
+	g.Expect(appsv1.AddToScheme(scheme)).To(Succeed())
+	// The old ReplicaSet keeps both Pods Ready while only one Pod runs the new template.
+	rollingOut := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: ns,
+			Name:      DPFProvisioningControllerName,
+		},
+		Status: appsv1.DeploymentStatus{
+			Replicas:        2,
+			ReadyReplicas:   2,
+			UpdatedReplicas: 1,
+		},
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(rollingOut).Build()
+
+	g.Expect(provCtrl.IsReady(context.Background(), c, ns)).To(MatchError(ContainSubstring(
+		"deployment dpf-operator-system/dpf-provisioning-controller-manager is rolling out: 1 of 2 replicas are updated")))
+
+	rolledOut := rollingOut.DeepCopy()
+	rolledOut.Status.UpdatedReplicas = 2
+	c = fake.NewClientBuilder().WithScheme(scheme).WithObjects(rolledOut).Build()
+	g.Expect(provCtrl.IsReady(context.Background(), c, ns)).To(Succeed())
 }

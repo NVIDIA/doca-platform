@@ -68,4 +68,9 @@ const (
 	// bootstrap token rotation attempt failed; the reconcile keeps running and
 	// the DPU is no worse off than without renewal.
 	EventNodeJoinTokenRenewalFailedReason = "NodeJoinTokenRenewalFailed"
+
+	// EventNodeMetadataApplyFailedReason indicates the cluster.nodeLabels and
+	// cluster.nodeAnnotations of a joined DPU could not be applied to its
+	// DPU-cluster node; the DPU does not progress until they are.
+	EventNodeMetadataApplyFailedReason = "NodeMetadataApplyFailed"
 )

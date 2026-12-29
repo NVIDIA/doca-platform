@@ -100,6 +100,9 @@ type DPUReconciler struct {
 	cmxHandlers          map[provisioningv1.DPUPhase]PhaseHandlerFunc
 	DPUInProvisioningMap *util.DPUInProvisioningMap
 	controller           controller.Controller
+	// dpuClusterNode returns the DPU's Node and a client of its DPUCluster. When nil,
+	// cutil.GetNodeAndClientFromDPUCluster is used.
+	dpuClusterNode func(context.Context, client.Client, *provisioningv1.DPU) (*corev1.Node, client.Client, error)
 }
 
 // NewDPUReconciler builds the DPU reconciler and its phase handlers. redfishClients is the
@@ -306,9 +309,9 @@ func (r *DPUReconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl
 	// PS: Users are able to create DPUs without DPUSets, which is not officially supported but also not forbidden. If the cluster field is empty, a DPUCluster will be allocated for it as usual.
 	r.ctrlCtx.ClusterAllocator.SaveAssignedDPU(dpu)
 
-	if err := r.UpdateDPUNodeMaintenanceRequestors(ctx, dpu, r.ctrlCtx.Client); err != nil {
-		// Return error to trigger requeue with backoff
-		return ctrl.Result{}, fmt.Errorf("failed to update DPUNodeMaintenanceRequestors: %w", err)
+	prePhaseRequeue, prePhaseErr := r.reconcilePrePhase(ctx, dpu)
+	if prePhaseErr != nil {
+		return ctrl.Result{}, prePhaseErr
 	}
 
 	h := r.phaseHandlerFor(ctx, dpu)
@@ -429,7 +432,12 @@ func (r *DPUReconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl
 		r.ctrlCtx.Recorder.Event(dpu, corev1.EventTypeWarning, events.EventNodeJoinTokenRenewalFailedReason, renewErr.Error())
 	}
 
-	if StayReadyWithoutRequeue(phase, nextState.Phase) {
+	return reconcileResult(ctx, phase, nextState.Phase, prePhaseRequeue, err)
+}
+
+func reconcileResult(ctx context.Context, phase, nextPhase provisioningv1.DPUPhase, prePhaseRequeue bool, err error) (ctrl.Result, error) {
+	logger := log.FromContext(ctx)
+	if StayReadyWithoutRequeue(phase, nextPhase) {
 		// A DPU that is already Ready and stays Ready is not polled on the provisioning
 		// interval. DPU update and delete events enqueue it, as does a relevant Node
 		// change from the DPUCluster cache. A handler error uses the same fixed interval
@@ -439,12 +447,16 @@ func (r *DPUReconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl
 			logger.Info("DPU is Ready but the handler failed; requeueing", "error", err.Error(), "interval", cutil.RequeueInterval)
 			return ctrl.Result{RequeueAfter: cutil.RequeueInterval}, nil
 		}
+		if prePhaseRequeue {
+			logger.Info("DPU is Ready but immediate metadata was not applied; requeueing", "interval", cutil.RequeueInterval)
+			return ctrl.Result{RequeueAfter: cutil.RequeueInterval}, nil
+		}
 		logger.V(1).Info("DPU is Ready; waiting for an event before reconciling again")
 		return ctrl.Result{}, nil
 	}
-	if nextState.Phase != provisioningv1.DPUError {
+	if nextPhase != provisioningv1.DPUError {
 		// TODO: move the state checking in state machine
-		logger.Info(fmt.Sprintf("Requeue in %s", cutil.RequeueInterval), "current phase", dpu.Status.Phase)
+		logger.Info(fmt.Sprintf("Requeue in %s", cutil.RequeueInterval), "current phase", nextPhase)
 		return ctrl.Result{RequeueAfter: cutil.RequeueInterval}, nil
 	}
 
@@ -760,7 +772,93 @@ func NodeChangeAffectsDPU(oldNode, newNode *corev1.Node) bool {
 		log.Log.V(4).Info("DPU-cluster Node last-applied annotations changed", "node", newNode.Name)
 		return true
 	}
+	if annotation(oldNode, cutil.LastAppliedDisruptiveLabelsOnDPUKey) != annotation(newNode, cutil.LastAppliedDisruptiveLabelsOnDPUKey) {
+		log.Log.V(4).Info("DPU-cluster Node last-applied disruptive labels changed", "node", newNode.Name)
+		return true
+	}
+	if annotation(oldNode, cutil.LastAppliedDisruptiveAnnotationsOnDPUKey) != annotation(newNode, cutil.LastAppliedDisruptiveAnnotationsOnDPUKey) {
+		log.Log.V(4).Info("DPU-cluster Node last-applied disruptive annotations changed", "node", newNode.Name)
+		return true
+	}
 	return false
+}
+
+// reconcilePrePhase runs the per-reconcile updates that must happen before phase dispatch.
+// It returns requeue=true when a non-blocking step (a DPU-cluster node lookup or an immediate
+// metadata write) should be retried without blocking phase dispatch. A metadata write can fail
+// until the user fixes the spec, for example on an invalid label value, and the phase handler must
+// still run so the DPU can finish service checks and release its maintenance requestor.
+func (r *DPUReconciler) reconcilePrePhase(ctx context.Context, dpu *provisioningv1.DPU) (bool, error) {
+	if err := r.UpdateDPUNodeMaintenanceRequestors(ctx, dpu, r.ctrlCtx.Client); err != nil {
+		// Return error to trigger requeue with backoff
+		return false, fmt.Errorf("failed to update DPUNodeMaintenanceRequestors: %w", err)
+	}
+	requeue, err := r.applyImmediateClusterMetadata(ctx, dpu)
+	if err != nil {
+		log.FromContext(ctx).Info("Failed to apply immediate node labels and annotations; continuing", "error", err.Error())
+		r.ctrlCtx.Recorder.Event(dpu, corev1.EventTypeWarning, events.EventNodeMetadataApplyFailedReason, err.Error())
+		return true, nil
+	}
+	return requeue, nil
+}
+
+// applyImmediateClusterMetadata applies cluster.nodeLabels and cluster.nodeAnnotations to the DPU-cluster node
+// once the DPU has joined. It runs before phase dispatch, so a change is applied in every phase after the join,
+// not only in Ready, and it is not delayed by Node Effect. Before the join, ClusterConfig applies them.
+//
+// The step is skipped, and retried on a later reconcile, when the DPU has not joined yet, when the node is
+// not found, or when the node is not Ready. When the DPU-cluster node lookup fails, it returns requeue=true, nil
+// so Reconcile schedules a retry without blocking phase dispatch.
+func (r *DPUReconciler) applyImmediateClusterMetadata(ctx context.Context, dpu *provisioningv1.DPU) (bool, error) {
+	logger := log.FromContext(ctx)
+	if !dpu.DeletionTimestamp.IsZero() {
+		return false, nil
+	}
+	// A reprovisioned DPU is a new object with an empty status, so this is false until it joins again.
+	if _, cond := cutil.GetDPUCondition(&dpu.Status, provisioningv1.DPUCondDPUClusterReady.String()); cond == nil || cond.Status != metav1.ConditionTrue {
+		return false, nil
+	}
+
+	getNode := r.dpuClusterNode
+	if getNode == nil {
+		getNode = cutil.GetNodeAndClientFromDPUCluster
+	}
+	node, client, err := getNode(ctx, r.ctrlCtx.Client, dpu)
+	if err != nil {
+		logger.V(3).Info("skipping immediate node labels and annotations, DPU-cluster node is not available", "error", err.Error())
+		return true, nil
+	}
+
+	labels, annotations, disruptiveLabels, disruptiveAnnotations := cutil.EffectiveClusterMetadata(dpu)
+
+	// A legacy DPU treats all of cluster.nodeLabels and cluster.nodeAnnotations as disruptive. Keys applied immediately
+	// before must move to the disruptive records, so that removing them waits for Node Effect.
+	if cutil.IsLegacyClusterMetadata(dpu) {
+		if err := cutil.HandOverLegacyImmediateRecords(ctx, client, node); err != nil {
+			return false, fmt.Errorf("failed to hand over legacy node labels and annotations: %w", err)
+		}
+	}
+	// The Ready phase reads the disruptive record to detect removals, so it is fixed even when the node is not Ready.
+	if err := cutil.HandOverMovedKeys(ctx, client, node, labels, annotations, disruptiveLabels, disruptiveAnnotations); err != nil {
+		return false, fmt.Errorf("failed to hand over moved node labels and annotations: %w", err)
+	}
+	if !cutil.IsNodeReady(node) {
+		logger.V(3).Info("skipping immediate node labels and annotations, DPU-cluster node is not Ready", "node", node.Name)
+		return false, nil
+	}
+
+	need, err := cutil.NeedUpdateLabelsAndAnnotationsOnNodeInDPUCluster(node, labels, annotations, disruptiveLabels, disruptiveAnnotations)
+	if err != nil {
+		return false, fmt.Errorf("failed to check node labels and annotations: %w", err)
+	}
+	if !need {
+		return false, nil
+	}
+	if err := cutil.UpdateLabelsAndAnnotationsToNode(ctx, client, node, labels, annotations, disruptiveLabels, disruptiveAnnotations); err != nil {
+		return false, fmt.Errorf("failed to apply immediate node labels and annotations: %w", err)
+	}
+	logger.V(3).Info("applied immediate node labels and annotations", "node", node.Name)
+	return false, nil
 }
 
 // ReadyDPUsForCluster returns stub Ready DPUs whose spec.cluster points at cluster.

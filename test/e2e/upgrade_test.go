@@ -40,6 +40,7 @@ var _ = Describe("DPF Upgrade", func() {
 		label:                           Domain.DPFUpgradeValidation,
 		artifactsKey:                    "after",
 		compareArtifactsToBeforeRollout: "before",
+		artifactNormalizes:              []artifactNormalize{normalizeDPUSetApplyOnLabelChange},
 		rolloutAfterUpgrade: rolloutDependencies(
 			rollout.ExpectDPFVersion(func() string { return tag }),
 			rollout.ForDPUDeployment(0, rollout.WithCurrentDependencies()),
@@ -70,6 +71,7 @@ var _ = Describe("DPF Upgrade Using LTS BFB", func() {
 		label:                           Domain.DPFUpgradeUsingLTSBFBValidation,
 		artifactsKey:                    "after",
 		compareArtifactsToBeforeRollout: "before",
+		artifactNormalizes:              []artifactNormalize{normalizeDPUSetApplyOnLabelChange},
 		rolloutAfterUpgrade: rolloutDependencies(
 			rollout.ExpectDPFVersion(func() string { return tag }),
 			rollout.ForDPUDeployment(0, rollout.ReprovisionWithCurrentDependencies()),
@@ -105,6 +107,7 @@ var _ = Describe("DPF Upgrade ZT", func() {
 		expectedDPFVersion:              func() string { return tag },
 		artifactsKey:                    "after",
 		compareArtifactsToBeforeRollout: "before",
+		artifactNormalizes:              []artifactNormalize{normalizeDPUSetApplyOnLabelChange},
 		rolloutAfterUpgrade: rolloutDependencies(
 			rollout.ExpectDPFVersion(func() string { return tag }),
 			rollout.ForDPUDeployment(0, rollout.WithCurrentDependencies()),

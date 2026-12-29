@@ -125,41 +125,57 @@ func localObjRefsFromStrings(names ...string) []corev1.LocalObjectReference {
 	return localObjectRefs
 }
 
-// nolint
+// getDeployment returns the Deployment among objects from the cluster.
+func getDeployment(ctx context.Context, c client.Client, namespace string, objects []*unstructured.Unstructured) (*appsv1.Deployment, error) {
+	deployment := &appsv1.Deployment{}
+	for _, obj := range objects {
+		if obj.GetKind() == string(DeploymentKind) {
+			if err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: obj.GetName()}, deployment); err != nil {
+				return nil, err
+			}
+			return deployment, nil
+		}
+	}
+	return nil, errors.New("deployment not found in objects")
+}
+
+// deploymentRolloutCheck reports whether every replica of the Deployment runs the latest pod template. During a
+// rollout, Pods of the old ReplicaSet can keep the Deployment Ready, so readiness alone does not show it.
+func deploymentRolloutCheck(ctx context.Context, c client.Client, namespace string, objects []*unstructured.Unstructured) error {
+	deployment, err := getDeployment(ctx, c, namespace, objects)
+	if err != nil {
+		return err
+	}
+	if deployment.Status.UpdatedReplicas != deployment.Status.Replicas {
+		return fmt.Errorf("deployment %s/%s is rolling out: %d of %d replicas are updated",
+			deployment.GetNamespace(), deployment.GetName(), deployment.Status.UpdatedReplicas, deployment.Status.Replicas)
+	}
+	return nil
+}
+
 // deploymentReadyCheck can be used to check for readiness of an inventory Component that has exactly one Kubernetes Deployment of interest.
 // The Component returns and error when the number of ReadyReplicas is zero or below the current number of Replicas.
 func deploymentReadyCheck(ctx context.Context, c client.Client, namespace string, objects []*unstructured.Unstructured, versionValidation bool) error {
-	deployment := &appsv1.Deployment{}
-	found := false
-	for _, obj := range objects {
-		if obj.GetKind() == string(DeploymentKind) {
-			err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: obj.GetName()}, deployment)
-			if err != nil {
-				return err
-			}
-			found = true
-			break
-		}
-	}
-	if !found {
-		return errors.New("deployment not found in objects")
+	deployment, err := getDeployment(ctx, c, namespace, objects)
+	if err != nil {
+		return err
 	}
 
 	if versionValidation {
 		if deployment.GetLabels()[release.DPFVersionLabelKey] != "" && deployment.GetLabels()[release.DPFVersionLabelKey] != release.DPFVersion() {
-			return fmt.Errorf("Deployment %s/%s has version %s, want %s",
+			return fmt.Errorf("Deployment %s/%s has version %s, want %s", //nolint:staticcheck
 				deployment.GetNamespace(), deployment.GetName(), deployment.GetLabels()[release.DPFVersionLabelKey], release.DPFVersion())
 		}
 	}
 	if deployment.GetGeneration() != deployment.Status.ObservedGeneration {
-		return fmt.Errorf("Deployment %s/%s is not ready: generation is not equal to observed generation", deployment.Namespace, deployment.Name)
+		return fmt.Errorf("Deployment %s/%s is not ready: generation is not equal to observed generation", deployment.Namespace, deployment.Name) //nolint:staticcheck
 	}
 	// Consider the deployment not ready if it has no replicas.
 	if deployment.Status.Replicas == 0 {
-		return fmt.Errorf("Deployment %s/%s has no replicas", deployment.GetNamespace(), deployment.GetName())
+		return fmt.Errorf("Deployment %s/%s has no replicas", deployment.GetNamespace(), deployment.GetName()) //nolint:staticcheck
 	}
 	if deployment.Status.ReadyReplicas != deployment.Status.Replicas {
-		return fmt.Errorf("Deployment %s/%s has %d readyReplicas, want %d",
+		return fmt.Errorf("Deployment %s/%s has %d readyReplicas, want %d", //nolint:staticcheck
 			deployment.GetNamespace(), deployment.GetName(), deployment.Status.ReadyReplicas, deployment.Status.Replicas)
 	}
 	return nil

@@ -81,6 +81,7 @@ var _ = Describe("DPF Upgrade LTS", func() {
 
 		artifactsKey:                    "current",
 		compareArtifactsToBeforeRollout: "v30.0",
+		artifactNormalizes:              []artifactNormalize{normalizeDPUSetApplyOnLabelChange},
 
 		expectedDPUServices: expectedDPUServicesCurrent,
 	})

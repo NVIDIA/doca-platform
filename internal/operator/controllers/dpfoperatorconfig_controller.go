@@ -80,7 +80,22 @@ const (
 	// flight, which is a handful of reconciles once in the life of a cluster, and every one of them
 	// is a cheap read of what cert-manager has issued so far.
 	migrationRequeueInterval = 10 * time.Second
+
+	// componentRolloutRequeueInterval paces the reconciles that wait for dpf-provisioning-controller to
+	// roll out during an upgrade before dpuservice-controller is upgraded.
+	componentRolloutRequeueInterval = 10 * time.Second
 )
+
+// componentRolloutPendingError indicates that a system component is held back during an upgrade until
+// another component has rolled out. It is not a failure: the caller reports it on
+// SystemComponentsReconciledCondition, runs the remaining steps, and requeues.
+type componentRolloutPendingError struct {
+	message string
+}
+
+func (e *componentRolloutPendingError) Error() string {
+	return e.message
+}
 
 var (
 	applyPatchOptions = []client.PatchOption{client.ForceOwnership, client.FieldOwner(dpfOperatorConfigControllerName)}
@@ -466,22 +481,34 @@ func (r *DPFOperatorConfigReconciler) reconcile(ctx context.Context, dpfOperator
 		return ctrl.Result{}, err
 	}
 
+	// A component held back for an upgrade is not a failure: the steps below still run, so the trust
+	// bundle keeps peers validating, and the reconcile requeues instead of returning an error.
+	var rolloutPending *componentRolloutPendingError
 	if err := r.reconcileSystemComponents(ctx, dpfOperatorConfig, dpuClusters, anchorState.IssuerRef, migration); err != nil {
-		message := fmt.Sprintf("System components must be reconciled for DPF Operator to continue:\n%v",
-			conditions.JoinErrors(err, 1))
+		if !errors.As(err, &rolloutPending) {
+			message := fmt.Sprintf("System components must be reconciled for DPF Operator to continue:\n%v",
+				conditions.JoinErrors(err, 1))
+			conditions.AddFalse(
+				dpfOperatorConfig,
+				operatorv1.SystemComponentsReconciledCondition,
+				conditions.ReasonError,
+				conditions.ConditionMessage(message))
+			return ctrl.Result{}, err
+		}
 		conditions.AddFalse(
 			dpfOperatorConfig,
 			operatorv1.SystemComponentsReconciledCondition,
-			conditions.ReasonError,
-			conditions.ConditionMessage(message))
-		return ctrl.Result{}, err
+			conditions.ReasonPending,
+			conditions.ConditionMessage(rolloutPending.Error()))
+	} else {
+		conditions.AddTrue(dpfOperatorConfig, operatorv1.SystemComponentsReconciledCondition)
 	}
-	conditions.AddTrue(dpfOperatorConfig, operatorv1.SystemComponentsReconciledCondition)
 
 	// The apply above is what anchors the platform CA, so the anchor counts as rolled out once it has
 	// succeeded. A rotation is the exception: the peers provisioned under the previous anchor still
-	// have to be brought over, and the difference recorded here is what keeps reporting that.
-	if !anchorState.RotationRequired() {
+	// have to be brought over, and the difference recorded here is what keeps reporting that. A
+	// component held back for an upgrade has not been applied yet, so the anchor is not recorded either.
+	if !anchorState.RotationRequired() && rolloutPending == nil {
 		certmanagement.RecordAnchor(dpfOperatorConfig, anchorState.IssuerRef)
 	}
 
@@ -503,6 +530,9 @@ func (r *DPFOperatorConfigReconciler) reconcile(ctx context.Context, dpfOperator
 				operatorv1.CATrustBundleReadyCondition,
 				pendingErr.reason,
 				conditions.ConditionMessage(pendingErr.Error()))
+			if rolloutPending != nil && certErr == nil {
+				return ctrl.Result{RequeueAfter: componentRolloutRequeueInterval}, nil
+			}
 			return ctrl.Result{}, certErr
 		}
 		message := fmt.Sprintf("CA trust bundle must be reconciled for DPF Operator to continue:\n%v",
@@ -520,7 +550,7 @@ func (r *DPFOperatorConfigReconciler) reconcile(ctx context.Context, dpfOperator
 	// measured against. Recorded under the same condition as the anchor, but only here, because the
 	// step above is what publishes it: recorded any earlier it would be one bundle behind, and the
 	// next rotation would be retired against a bundle the peers had applied before it began.
-	if !anchorState.RotationRequired() {
+	if !anchorState.RotationRequired() && rolloutPending == nil {
 		if err := certmanagement.RecordTrustBundleHash(ctx, r.Client, dpfOperatorConfig); err != nil {
 			certErr = errors.Join(certErr, err)
 		}
@@ -528,6 +558,12 @@ func (r *DPFOperatorConfigReconciler) reconcile(ctx context.Context, dpfOperator
 
 	if certErr != nil {
 		return ctrl.Result{}, certErr
+	}
+
+	// The version must not advance while a component is held back, or the next reconcile would no
+	// longer see the upgrade and would release the component early.
+	if rolloutPending != nil {
+		return ctrl.Result{RequeueAfter: componentRolloutRequeueInterval}, nil
 	}
 
 	// Update the DPF version in the status of the DPFOperatorConfig after a successful reconciliation.
@@ -700,6 +736,8 @@ func (r *DPFOperatorConfigReconciler) reconcileSystemComponents(ctx context.Cont
 	if caErr != nil {
 		errs = append(errs, caErr)
 	}
+	isUpgrade := config.UpgradeInProgress()
+	var rolloutPending *componentRolloutPendingError
 	// Create objects for system components.
 	for _, component := range r.Inventory.AllComponents() {
 		// Skip the opentelemetry-collector when its CA secret cannot be resolved: patching it
@@ -714,12 +752,28 @@ func (r *DPFOperatorConfigReconciler) reconcileSystemComponents(ctx context.Cont
 		if registryErr != nil && component.Name() == operatorv1.ProvisioningControllerName {
 			continue
 		}
+		// During an upgrade, wait for dpf-provisioning-controller to finish rolling out to the new
+		// version before upgrading dpuservice-controller, so the old provisioning controller never
+		// observes labels moved from cluster.nodeLabels to nodeEffect.nodeLabels.
+		if isUpgrade && component.Name() == operatorv1.DPUServiceControllerName && !vars.DisableSystemComponents[operatorv1.ProvisioningControllerName] {
+			if err := r.Inventory.DPFProvisioning.IsReady(ctx, r.Client, config.Namespace); err != nil {
+				rolloutPending = &componentRolloutPendingError{message: fmt.Sprintf("waiting for %s to be ready before upgrading %s: %v",
+					operatorv1.ProvisioningControllerName, operatorv1.DPUServiceControllerName, err)}
+				continue
+			}
+		}
 		if err := r.generateAndPatchObjects(ctx, component, vars); err != nil {
 			errs = append(errs, err)
 		}
 	}
 
-	return kerrors.NewAggregate(errs)
+	if len(errs) > 0 {
+		return kerrors.NewAggregate(errs)
+	}
+	if rolloutPending != nil {
+		return rolloutPending
+	}
+	return nil
 }
 
 // resolveOpenTelemetryCollectorCACerts reads the CA certificate Secrets referenced by

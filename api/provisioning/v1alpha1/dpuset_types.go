@@ -129,11 +129,20 @@ type BFBReference struct {
 	Name string `json:"name,omitempty"`
 }
 
+// ClusterSpec holds the node labels and annotations that the DPUs of a DPUSet
+// apply to their node in the DPU cluster, and the selector of the DPUClusters
+// they join.
 type ClusterSpec struct {
-	// NodeLabels specifies the labels to be added to the node.
+	// NodeLabels specifies the labels to be added to the DPU cluster node.
+	// They are applied as soon as they change, once the DPU has joined the
+	// DPU cluster and its node is Ready. A change never triggers Node Effect.
+	// Labels that should trigger Node Effect go in
+	// nodeEffect.nodeLabels instead. A key must not be set in both.
 	// +optional
 	NodeLabels map[string]string `json:"nodeLabels,omitempty"`
-	// NodeAnnotations specifies the annotations to be added to the node.
+	// NodeAnnotations specifies the annotations to be added to the DPU cluster
+	// node. They are applied with the same rule as NodeLabels. Annotations that
+	// should trigger Node Effect go in nodeEffect.nodeAnnotations.
 	// +optional
 	NodeAnnotations map[string]string `json:"nodeAnnotations,omitempty"`
 	// Selector defines the selector of the DPUClusters the produced DPUs
@@ -145,6 +154,8 @@ type ClusterSpec struct {
 // DPUTemplateSpec defines the desired provisioning template for DPUs.
 // +kubebuilder:validation:XValidation:rule="(has(self.bfb) && has(self.bfb.name) ? 1 : 0) + (has(self.blueFieldSoftware) && has(self.blueFieldSoftware.name) ? 1 : 0) == 1",message="exactly one of bfb or blueFieldSoftware must be set"
 // +kubebuilder:validation:XValidation:rule="has(self.dpuFlavor) != has(self.dpuFlavorTemplate)",message="exactly one of dpuFlavor or dpuFlavorTemplate must be set"
+// +kubebuilder:validation:XValidation:rule="!has(self.cluster) || !has(self.cluster.nodeLabels) || !has(self.nodeEffect.nodeLabels) || self.nodeEffect.nodeLabels.all(k, !(k in self.cluster.nodeLabels))",message="a label key must not be set in both cluster.nodeLabels and nodeEffect.nodeLabels"
+// +kubebuilder:validation:XValidation:rule="!has(self.cluster) || !has(self.cluster.nodeAnnotations) || !has(self.nodeEffect.nodeAnnotations) || self.nodeEffect.nodeAnnotations.all(k, !(k in self.cluster.nodeAnnotations))",message="an annotation key must not be set in both cluster.nodeAnnotations and nodeEffect.nodeAnnotations"
 type DPUTemplateSpec struct {
 	// Specifies a BFB CR
 	// +optional
@@ -244,12 +255,28 @@ type Action struct {
 
 // UpgradePolicy is the policy for the upgrade of the DPUSet.
 type UpgradePolicy struct {
-	// Apply node effect when labels change on the DPU object
-	// When set to true, label changes in Ready state will trigger node effect
-	// logic
+	// ApplyOnLabelChange makes cluster.nodeLabels and cluster.nodeAnnotations
+	// trigger Node Effect when they change. It is only honored when neither
+	// nodeEffect.nodeLabels nor nodeEffect.nodeAnnotations is set, and is
+	// ignored otherwise.
+	//
+	// Deprecated: This field is deprecated and will be removed with v31.0.0.
+	// Use nodeEffect.nodeLabels and nodeEffect.nodeAnnotations instead.
 	// +optional
-	// +kubebuilder:default=false
 	ApplyOnLabelChange *bool `json:"applyOnLabelChange,omitempty"`
+	// NodeLabels are labels applied to the DPU cluster node that
+	// trigger Node Effect when they change. A change in Ready state runs the
+	// configured Node Effect (for example, draining the node when drain: true),
+	// then the labels are applied in ClusterConfig.
+	// A key must not be set in both cluster.nodeLabels and this field.
+	// +optional
+	NodeLabels map[string]string `json:"nodeLabels,omitempty"`
+	// NodeAnnotations are annotations applied to the DPU cluster node
+	// that trigger Node Effect when they change, with the same rules as
+	// NodeLabels. A key must not be set in both
+	// cluster.nodeAnnotations and this field.
+	// +optional
+	NodeAnnotations map[string]string `json:"nodeAnnotations,omitempty"`
 	// Additional requestors to be added to the NvidiaNodeMaintenance CR when
 	// Drain is selected
 	// +optional

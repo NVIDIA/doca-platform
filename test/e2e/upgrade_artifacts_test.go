@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 
 	dpuservicev1 "github.com/nvidia/doca-platform/api/dpuservice/v1alpha1"
@@ -33,6 +34,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/selection"
 	"k8s.io/client-go/kubernetes/scheme"
@@ -168,6 +170,56 @@ func compareArtifactSnapshots(prev, curr []map[string]interface{}, phaseDescript
 	sort.Slice(curr, func(i, j int) bool { return fmt.Sprintf("%v", curr[i]) < fmt.Sprintf("%v", curr[j]) })
 	Expect(curr).To(BeComparableTo(prev),
 		"Object artifacts should be identical — no reprovisioning expected during %s upgrade", phaseDescription)
+}
+
+// normalizeDPUSetApplyOnLabelChange excuses the DPUSet change made by dropping the deprecated
+// applyOnLabelChange CRD default. A stored false is no longer re-stamped, so the field is absent after the
+// upgrade and the DPUSet generation is bumped with it. Readers treat absent and false the same, so an absent
+// field is read as false. The generation is excused only when the rest of the spec is otherwise identical,
+// so any other DPUSet change still fails the comparison.
+func normalizeDPUSetApplyOnLabelChange(before, after *[]map[string]any) {
+	beforeByName := map[string]map[string]any{}
+	for _, a := range *before {
+		if a["kind"] == "DPUSet" {
+			beforeByName[fmt.Sprint(a["name"])] = a
+		}
+	}
+	for _, a := range *after {
+		if a["kind"] != "DPUSet" {
+			continue
+		}
+		b, ok := beforeByName[fmt.Sprint(a["name"])]
+		if !ok {
+			continue
+		}
+		// NoCopy returns the live map, so the write below lands in the snapshot.
+		nodeEffectOf := func(obj map[string]any) map[string]any {
+			v, found, err := unstructured.NestedFieldNoCopy(obj, "spec", "dpuTemplate", "spec", "nodeEffect")
+			if err != nil || !found {
+				return nil
+			}
+			m, _ := v.(map[string]any)
+			return m
+		}
+		beforeNodeEffect := nodeEffectOf(b)
+		afterNodeEffect := nodeEffectOf(a)
+		if beforeNodeEffect == nil || afterNodeEffect == nil {
+			continue
+		}
+		// Only a stored false is excused. A stored true, or any other value, must still match exactly.
+		if v, set := beforeNodeEffect["applyOnLabelChange"]; !set || v != false {
+			continue
+		}
+		// Only a dropped field is excused. A field still present is compared as-is, so a generation bump
+		// without the field being dropped still fails.
+		if _, set := afterNodeEffect["applyOnLabelChange"]; set {
+			continue
+		}
+		afterNodeEffect["applyOnLabelChange"] = false
+		if reflect.DeepEqual(b["spec"], a["spec"]) {
+			a["generation"] = b["generation"]
+		}
+	}
 }
 
 // ToClientObjectSlice converts a slice of concrete Kubernetes objects to []client.Object.

@@ -2430,9 +2430,6 @@ var _ = Describe("DPUDeployment Controller", func() {
 										Drain: ptr.To(true),
 										Force: ptr.To(false),
 									},
-									UpgradePolicy: provisioningv1.UpgradePolicy{
-										ApplyOnLabelChange: ptr.To(false),
-									},
 								},
 							},
 						},
@@ -2464,9 +2461,6 @@ var _ = Describe("DPUDeployment Controller", func() {
 									Action: provisioningv1.Action{
 										Drain: ptr.To(true),
 										Force: ptr.To(false),
-									},
-									UpgradePolicy: provisioningv1.UpgradePolicy{
-										ApplyOnLabelChange: ptr.To(false),
 									},
 								},
 								Cluster: &provisioningv1.ClusterSpec{
@@ -2777,7 +2771,6 @@ var _ = Describe("DPUDeployment Controller", func() {
 								NodeEffect: provisioningv1.NodeEffect{
 									Action: provisioningv1.Action{Drain: ptr.To(true), Force: ptr.To(false)},
 									UpgradePolicy: provisioningv1.UpgradePolicy{
-										ApplyOnLabelChange: ptr.To(false),
 										NodeMaintenanceAdditionalRequestors: []string{
 											fmt.Sprintf("%s_%s", getParentDPUDeploymentLabelValue(types.NamespacedName{Namespace: dpuDeployment.Namespace, Name: dpuDeployment.Name}), dpuServiceChain.Name),
 											fmt.Sprintf("%s_%s", getParentDPUDeploymentLabelValue(types.NamespacedName{Namespace: dpuDeployment.Namespace, Name: dpuDeployment.Name}), dpuService.Name),
@@ -2810,7 +2803,6 @@ var _ = Describe("DPUDeployment Controller", func() {
 								NodeEffect: provisioningv1.NodeEffect{
 									Action: provisioningv1.Action{Drain: ptr.To(true), Force: ptr.To(false)},
 									UpgradePolicy: provisioningv1.UpgradePolicy{
-										ApplyOnLabelChange: ptr.To(false),
 										NodeMaintenanceAdditionalRequestors: []string{
 											fmt.Sprintf("%s_%s", getParentDPUDeploymentLabelValue(types.NamespacedName{Namespace: dpuDeployment.Namespace, Name: dpuDeployment.Name}), dpuServiceChain.Name),
 											fmt.Sprintf("%s_%s", getParentDPUDeploymentLabelValue(types.NamespacedName{Namespace: dpuDeployment.Namespace, Name: dpuDeployment.Name}), dpuService.Name),
@@ -3062,7 +3054,6 @@ var _ = Describe("DPUDeployment Controller", func() {
 							Force:    ptr.To(false),
 						},
 						UpgradePolicy: provisioningv1.UpgradePolicy{
-							ApplyOnLabelChange: ptr.To(false),
 							NodeMaintenanceAdditionalRequestors: []string{
 								fmt.Sprintf("%s_%s", getParentDPUDeploymentLabelValue(types.NamespacedName{Namespace: dpuDeployment.Namespace, Name: dpuDeployment.Name}), dpuServiceChain.Name),
 								fmt.Sprintf("%s_%s", getParentDPUDeploymentLabelValue(types.NamespacedName{Namespace: dpuDeployment.Namespace, Name: dpuDeployment.Name}), gotDPUService.Name),
@@ -3074,7 +3065,6 @@ var _ = Describe("DPUDeployment Controller", func() {
 							Force:    ptr.To(false),
 						},
 						UpgradePolicy: provisioningv1.UpgradePolicy{
-							ApplyOnLabelChange: ptr.To(false),
 							NodeMaintenanceAdditionalRequestors: []string{
 								fmt.Sprintf("%s_%s", getParentDPUDeploymentLabelValue(types.NamespacedName{Namespace: dpuDeployment.Namespace, Name: dpuDeployment.Name}), dpuServiceChain.Name),
 								fmt.Sprintf("%s_%s", getParentDPUDeploymentLabelValue(types.NamespacedName{Namespace: dpuDeployment.Namespace, Name: dpuDeployment.Name}), gotDPUService.Name),
@@ -3107,7 +3097,6 @@ var _ = Describe("DPUDeployment Controller", func() {
 							Force: ptr.To(false),
 						},
 						UpgradePolicy: provisioningv1.UpgradePolicy{
-							ApplyOnLabelChange: ptr.To(false),
 							NodeMaintenanceAdditionalRequestors: []string{
 								fmt.Sprintf("%s_%s", getParentDPUDeploymentLabelValue(types.NamespacedName{Namespace: dpuDeployment.Namespace, Name: dpuDeployment.Name}), dpuServiceChain.Name),
 								fmt.Sprintf("%s_%s", getParentDPUDeploymentLabelValue(types.NamespacedName{Namespace: dpuDeployment.Namespace, Name: dpuDeployment.Name}), gotDPUService.Name),
@@ -3120,7 +3109,6 @@ var _ = Describe("DPUDeployment Controller", func() {
 							Force: ptr.To(false),
 						},
 						UpgradePolicy: provisioningv1.UpgradePolicy{
-							ApplyOnLabelChange: ptr.To(false),
 							NodeMaintenanceAdditionalRequestors: []string{
 								fmt.Sprintf("%s_%s", getParentDPUDeploymentLabelValue(types.NamespacedName{Namespace: dpuDeployment.Namespace, Name: dpuDeployment.Name}), dpuServiceChain.Name),
 								fmt.Sprintf("%s_%s", getParentDPUDeploymentLabelValue(types.NamespacedName{Namespace: dpuDeployment.Namespace, Name: dpuDeployment.Name}), gotDPUService.Name),
@@ -3377,20 +3365,21 @@ var _ = Describe("DPUDeployment Controller", func() {
 					if expectedDPUSetSpecs[i].DPUTemplate.Spec.Cluster == nil {
 						expectedDPUSetSpecs[i].DPUTemplate.Spec.Cluster = &provisioningv1.ClusterSpec{}
 					}
-					expectedDPUSetSpecs[i].DPUTemplate.Spec.Cluster.NodeLabels = map[string]string{
-						"svc.dpu.nvidia.com/dpuservice-someservice-version": gotDPUService.Name,
-						dpuservicev1.ParentDPUDeploymentNameLabel:           fmt.Sprintf("%s_%s", dpuDeployment.Namespace, dpuDeployment.Name),
-						"svc.dpu.nvidia.com/dpuservicechain-version":        gotNewDPUServiceChain.Name,
-					}
-
 					expectedDPUSetSpecs[i].DPUTemplate.Spec.NodeEffect.UpgradePolicy.NodeMaintenanceAdditionalRequestors = []string{
 						fmt.Sprintf("%s_%s", getParentDPUDeploymentLabelValue(types.NamespacedName{Namespace: dpuDeployment.Namespace, Name: dpuDeployment.Name}), gotNewDPUServiceChain.Name),
 						fmt.Sprintf("%s_%s", getParentDPUDeploymentLabelValue(types.NamespacedName{Namespace: dpuDeployment.Namespace, Name: dpuDeployment.Name}), gotDPUService.Name),
 					}
 
-					// ApplyOnLabelChange should be true because we are modifying a disruptive DPUServiceConfiguration
-					// which forces the DPUServiceChain to also create a new disruptive revision
-					expectedDPUSetSpecs[i].DPUTemplate.Spec.NodeEffect.UpgradePolicy.ApplyOnLabelChange = ptr.To(true)
+					// The version labels are routed to nodeEffect.nodeLabels because we are modifying a disruptive
+					// DPUServiceConfiguration which forces the DPUServiceChain to also create a new disruptive
+					// revision. cluster.nodeLabels only keeps the parent DPUDeployment label.
+					expectedDPUSetSpecs[i].DPUTemplate.Spec.Cluster.NodeLabels = map[string]string{
+						dpuservicev1.ParentDPUDeploymentNameLabel: fmt.Sprintf("%s_%s", dpuDeployment.Namespace, dpuDeployment.Name),
+					}
+					expectedDPUSetSpecs[i].DPUTemplate.Spec.NodeEffect.UpgradePolicy.NodeLabels = map[string]string{
+						"svc.dpu.nvidia.com/dpuservice-someservice-version": gotDPUService.Name,
+						"svc.dpu.nvidia.com/dpuservicechain-version":        gotNewDPUServiceChain.Name,
+					}
 				}
 
 				By("checking that the DPUSets are correctly updated")
@@ -3419,7 +3408,7 @@ var _ = Describe("DPUDeployment Controller", func() {
 					g.Expect(specs).To(ConsistOf(expectedDPUSetSpecs))
 				}).WithTimeout(30 * time.Second).Should(Succeed())
 
-				By("triggering additional DPUDeployment reconciliations and ensuring the DPUSet generation doesn't change and ApplyOnLabelChange is still true")
+				By("triggering additional DPUDeployment reconciliations and ensuring the DPUSet generation doesn't change and the version labels are still disruptive")
 				Consistently(func(g Gomega) {
 					updatedDPUDeployment := &dpuservicev1.DPUDeployment{}
 					g.Expect(testClient.Get(ctx, client.ObjectKeyFromObject(dpuDeployment), updatedDPUDeployment)).To(Succeed())
@@ -3432,8 +3421,11 @@ var _ = Describe("DPUDeployment Controller", func() {
 					for _, dpuSet := range gotDPUSetList.Items {
 						// Validate that the generation hasn't changed
 						g.Expect(dpuSet.Generation).To(Equal(dpuSetGenerationAfterModification[dpuSet.Name]))
-						// Validate that ApplyOnLabelChange is still true
-						g.Expect(dpuSet.Spec.DPUTemplate.Spec.NodeEffect.UpgradePolicy.ApplyOnLabelChange).To(Equal(ptr.To(true)))
+						// Validate that the version labels are still routed to nodeEffect.nodeLabels
+						g.Expect(dpuSet.Spec.DPUTemplate.Spec.NodeEffect.UpgradePolicy.NodeLabels).To(HaveLen(2))
+						g.Expect(dpuSet.Spec.DPUTemplate.Spec.Cluster.NodeLabels).To(Equal(map[string]string{
+							dpuservicev1.ParentDPUDeploymentNameLabel: fmt.Sprintf("%s_%s", dpuDeployment.Namespace, dpuDeployment.Name),
+						}))
 					}
 				}).WithTimeout(5 * time.Second).Should(Succeed())
 
@@ -3502,7 +3494,7 @@ var _ = Describe("DPUDeployment Controller", func() {
 					Expect(testClient.Status().Patch(ctx, &dpuSet, client.Apply, client.ForceOwnership, client.FieldOwner("test"))).To(Succeed())
 				}
 
-				By("triggering additional DPUDeployment reconciliations and ensuring the DPUSet generation doesn't change and ApplyOnLabelChange is still true")
+				By("triggering additional DPUDeployment reconciliations and ensuring the DPUSet generation doesn't change and the version labels are still disruptive")
 				Consistently(func(g Gomega) {
 					updatedDPUDeployment := &dpuservicev1.DPUDeployment{}
 					g.Expect(testClient.Get(ctx, client.ObjectKeyFromObject(dpuDeployment), updatedDPUDeployment)).To(Succeed())
@@ -3515,8 +3507,11 @@ var _ = Describe("DPUDeployment Controller", func() {
 					for _, dpuSet := range gotDPUSetList.Items {
 						// Validate that the generation hasn't changed
 						g.Expect(dpuSet.Generation).To(Equal(dpuSetGenerationAfterModification[dpuSet.Name]))
-						// Validate that ApplyOnLabelChange is still true
-						g.Expect(dpuSet.Spec.DPUTemplate.Spec.NodeEffect.UpgradePolicy.ApplyOnLabelChange).To(Equal(ptr.To(true)))
+						// Validate that the version labels are still routed to nodeEffect.nodeLabels
+						g.Expect(dpuSet.Spec.DPUTemplate.Spec.NodeEffect.UpgradePolicy.NodeLabels).To(HaveLen(2))
+						g.Expect(dpuSet.Spec.DPUTemplate.Spec.Cluster.NodeLabels).To(Equal(map[string]string{
+							dpuservicev1.ParentDPUDeploymentNameLabel: fmt.Sprintf("%s_%s", dpuDeployment.Namespace, dpuDeployment.Name),
+						}))
 					}
 				}).WithTimeout(5 * time.Second).Should(Succeed())
 
@@ -3561,8 +3556,16 @@ var _ = Describe("DPUDeployment Controller", func() {
 				By("checking that the DPUSets are correctly updated")
 				for i := range expectedDPUSetSpecs {
 					// The old DPUService and old DPUServiceChain have been deleted and the upgrade is complete,
-					// so the ApplyOnLabelChange should be false
-					expectedDPUSetSpecs[i].DPUTemplate.Spec.NodeEffect.UpgradePolicy.ApplyOnLabelChange = ptr.To(false)
+					// so the version labels move back from nodeEffect.nodeLabels to cluster.nodeLabels
+					if expectedDPUSetSpecs[i].DPUTemplate.Spec.Cluster == nil {
+						expectedDPUSetSpecs[i].DPUTemplate.Spec.Cluster = &provisioningv1.ClusterSpec{}
+					}
+					expectedDPUSetSpecs[i].DPUTemplate.Spec.Cluster.NodeLabels = map[string]string{
+						dpuservicev1.ParentDPUDeploymentNameLabel:           fmt.Sprintf("%s_%s", dpuDeployment.Namespace, dpuDeployment.Name),
+						"svc.dpu.nvidia.com/dpuservice-someservice-version": gotDPUService.Name,
+						"svc.dpu.nvidia.com/dpuservicechain-version":        gotNewDPUServiceChain.Name,
+					}
+					expectedDPUSetSpecs[i].DPUTemplate.Spec.NodeEffect.UpgradePolicy.NodeLabels = nil
 				}
 				Eventually(func(g Gomega) {
 					gotDPUSetList := &provisioningv1.DPUSetList{}
@@ -3588,7 +3591,7 @@ var _ = Describe("DPUDeployment Controller", func() {
 					g.Expect(specs).To(ConsistOf(expectedDPUSetSpecs))
 				}).WithTimeout(30 * time.Second).Should(Succeed())
 
-				By("triggering additional DPUDeployment reconciliations and ensuring the DPUSet generation doesn't change and ApplyOnLabelChange is still false")
+				By("triggering additional DPUDeployment reconciliations and ensuring the DPUSet generation doesn't change and the version labels are still immediate")
 				Consistently(func(g Gomega) {
 					updatedDPUDeployment := &dpuservicev1.DPUDeployment{}
 					g.Expect(testClient.Get(ctx, client.ObjectKeyFromObject(dpuDeployment), updatedDPUDeployment)).To(Succeed())
@@ -3601,8 +3604,9 @@ var _ = Describe("DPUDeployment Controller", func() {
 					for _, dpuSet := range gotDPUSetList.Items {
 						// Validate that the generation hasn't changed
 						g.Expect(dpuSet.Generation).To(Equal(dpuSetGenerationAfterModification[dpuSet.Name] + 1))
-						// Validate that ApplyOnLabelChange is still false
-						g.Expect(dpuSet.Spec.DPUTemplate.Spec.NodeEffect.UpgradePolicy.ApplyOnLabelChange).To(Equal(ptr.To(false)))
+						// Validate that the version labels are still routed to cluster.nodeLabels
+						g.Expect(dpuSet.Spec.DPUTemplate.Spec.NodeEffect.UpgradePolicy.NodeLabels).To(BeEmpty())
+						g.Expect(dpuSet.Spec.DPUTemplate.Spec.Cluster.NodeLabels).To(HaveLen(3))
 					}
 				}).WithTimeout(5 * time.Second).Should(Succeed())
 
@@ -3768,19 +3772,20 @@ var _ = Describe("DPUDeployment Controller", func() {
 					if expectedDPUSetSpecs[i].DPUTemplate.Spec.Cluster == nil {
 						expectedDPUSetSpecs[i].DPUTemplate.Spec.Cluster = &provisioningv1.ClusterSpec{}
 					}
-					expectedDPUSetSpecs[i].DPUTemplate.Spec.Cluster.NodeLabels = map[string]string{
-						"svc.dpu.nvidia.com/dpuservice-someservice-version": gotDPUService.Name,
-						dpuservicev1.ParentDPUDeploymentNameLabel:           fmt.Sprintf("%s_%s", dpuDeployment.Namespace, dpuDeployment.Name),
-						"svc.dpu.nvidia.com/dpuservicechain-version":        gotDPUServiceChain.Name,
-					}
-
 					expectedDPUSetSpecs[i].DPUTemplate.Spec.NodeEffect.UpgradePolicy.NodeMaintenanceAdditionalRequestors = []string{
 						fmt.Sprintf("%s_%s", getParentDPUDeploymentLabelValue(types.NamespacedName{Namespace: dpuDeployment.Namespace, Name: dpuDeployment.Name}), gotDPUServiceChain.Name),
 						fmt.Sprintf("%s_%s", getParentDPUDeploymentLabelValue(types.NamespacedName{Namespace: dpuDeployment.Namespace, Name: dpuDeployment.Name}), gotDPUService.Name),
 					}
 
-					// ApplyOnLabelChange should be true because we are modifying a disruptive DPUServiceChain
-					expectedDPUSetSpecs[i].DPUTemplate.Spec.NodeEffect.UpgradePolicy.ApplyOnLabelChange = ptr.To(true)
+					// The version labels are routed to nodeEffect.nodeLabels because we are modifying a disruptive
+					// DPUServiceChain. cluster.nodeLabels only keeps the parent DPUDeployment label.
+					expectedDPUSetSpecs[i].DPUTemplate.Spec.Cluster.NodeLabels = map[string]string{
+						dpuservicev1.ParentDPUDeploymentNameLabel: fmt.Sprintf("%s_%s", dpuDeployment.Namespace, dpuDeployment.Name),
+					}
+					expectedDPUSetSpecs[i].DPUTemplate.Spec.NodeEffect.UpgradePolicy.NodeLabels = map[string]string{
+						"svc.dpu.nvidia.com/dpuservice-someservice-version": gotDPUService.Name,
+						"svc.dpu.nvidia.com/dpuservicechain-version":        gotDPUServiceChain.Name,
+					}
 				}
 
 				By("checking that the DPUSets are correctly updated")
@@ -3809,7 +3814,7 @@ var _ = Describe("DPUDeployment Controller", func() {
 					g.Expect(specs).To(ConsistOf(expectedDPUSetSpecs))
 				}).WithTimeout(30 * time.Second).Should(Succeed())
 
-				By("triggering additional DPUDeployment reconciliations and ensuring the DPUSet generation doesn't change and ApplyOnLabelChange is still true")
+				By("triggering additional DPUDeployment reconciliations and ensuring the DPUSet generation doesn't change and the version labels are still disruptive")
 				Consistently(func(g Gomega) {
 					updatedDPUDeployment := &dpuservicev1.DPUDeployment{}
 					g.Expect(testClient.Get(ctx, client.ObjectKeyFromObject(dpuDeployment), updatedDPUDeployment)).To(Succeed())
@@ -3822,8 +3827,11 @@ var _ = Describe("DPUDeployment Controller", func() {
 					for _, dpuSet := range gotDPUSetList.Items {
 						// Validate that the generation hasn't changed
 						g.Expect(dpuSet.Generation).To(Equal(dpuSetGenerationAfterModification[dpuSet.Name]))
-						// Validate that ApplyOnLabelChange is still true
-						g.Expect(dpuSet.Spec.DPUTemplate.Spec.NodeEffect.UpgradePolicy.ApplyOnLabelChange).To(Equal(ptr.To(true)))
+						// Validate that the version labels are still routed to nodeEffect.nodeLabels
+						g.Expect(dpuSet.Spec.DPUTemplate.Spec.NodeEffect.UpgradePolicy.NodeLabels).To(HaveLen(2))
+						g.Expect(dpuSet.Spec.DPUTemplate.Spec.Cluster.NodeLabels).To(Equal(map[string]string{
+							dpuservicev1.ParentDPUDeploymentNameLabel: fmt.Sprintf("%s_%s", dpuDeployment.Namespace, dpuDeployment.Name),
+						}))
 					}
 				}).WithTimeout(5 * time.Second).Should(Succeed())
 
@@ -3868,7 +3876,7 @@ var _ = Describe("DPUDeployment Controller", func() {
 					Expect(testClient.Status().Patch(ctx, &dpuSet, client.Apply, client.ForceOwnership, client.FieldOwner("test"))).To(Succeed())
 				}
 
-				By("triggering additional DPUDeployment reconciliations and ensuring the DPUSet generation doesn't change and ApplyOnLabelChange is still true")
+				By("triggering additional DPUDeployment reconciliations and ensuring the DPUSet generation doesn't change and the version labels are still disruptive")
 				Consistently(func(g Gomega) {
 					updatedDPUDeployment := &dpuservicev1.DPUDeployment{}
 					g.Expect(testClient.Get(ctx, client.ObjectKeyFromObject(dpuDeployment), updatedDPUDeployment)).To(Succeed())
@@ -3881,8 +3889,11 @@ var _ = Describe("DPUDeployment Controller", func() {
 					for _, dpuSet := range gotDPUSetList.Items {
 						// Validate that the generation hasn't changed
 						g.Expect(dpuSet.Generation).To(Equal(dpuSetGenerationAfterModification[dpuSet.Name]))
-						// Validate that ApplyOnLabelChange is still true
-						g.Expect(dpuSet.Spec.DPUTemplate.Spec.NodeEffect.UpgradePolicy.ApplyOnLabelChange).To(Equal(ptr.To(true)))
+						// Validate that the version labels are still routed to nodeEffect.nodeLabels
+						g.Expect(dpuSet.Spec.DPUTemplate.Spec.NodeEffect.UpgradePolicy.NodeLabels).To(HaveLen(2))
+						g.Expect(dpuSet.Spec.DPUTemplate.Spec.Cluster.NodeLabels).To(Equal(map[string]string{
+							dpuservicev1.ParentDPUDeploymentNameLabel: fmt.Sprintf("%s_%s", dpuDeployment.Namespace, dpuDeployment.Name),
+						}))
 					}
 				}).WithTimeout(5 * time.Second).Should(Succeed())
 
@@ -3909,9 +3920,17 @@ var _ = Describe("DPUDeployment Controller", func() {
 
 				By("checking that the DPUSets are correctly updated")
 				for i := range expectedDPUSetSpecs {
-					// The old DPUServiceChain has been deleted and the upgrade is complete, so the ApplyOnLabelChange
-					// should be false
-					expectedDPUSetSpecs[i].DPUTemplate.Spec.NodeEffect.UpgradePolicy.ApplyOnLabelChange = ptr.To(false)
+					// The old DPUServiceChain has been deleted and the upgrade is complete, so the version labels
+					// move back from nodeEffect.nodeLabels to cluster.nodeLabels
+					if expectedDPUSetSpecs[i].DPUTemplate.Spec.Cluster == nil {
+						expectedDPUSetSpecs[i].DPUTemplate.Spec.Cluster = &provisioningv1.ClusterSpec{}
+					}
+					expectedDPUSetSpecs[i].DPUTemplate.Spec.Cluster.NodeLabels = map[string]string{
+						dpuservicev1.ParentDPUDeploymentNameLabel:           fmt.Sprintf("%s_%s", dpuDeployment.Namespace, dpuDeployment.Name),
+						"svc.dpu.nvidia.com/dpuservice-someservice-version": gotDPUService.Name,
+						"svc.dpu.nvidia.com/dpuservicechain-version":        gotDPUServiceChain.Name,
+					}
+					expectedDPUSetSpecs[i].DPUTemplate.Spec.NodeEffect.UpgradePolicy.NodeLabels = nil
 				}
 				Eventually(func(g Gomega) {
 					gotDPUSetList := &provisioningv1.DPUSetList{}
@@ -3937,7 +3956,7 @@ var _ = Describe("DPUDeployment Controller", func() {
 					g.Expect(specs).To(ConsistOf(expectedDPUSetSpecs))
 				}).WithTimeout(30 * time.Second).Should(Succeed())
 
-				By("triggering additional DPUDeployment reconciliations and ensuring the DPUSet generation doesn't change and ApplyOnLabelChange is still false")
+				By("triggering additional DPUDeployment reconciliations and ensuring the DPUSet generation doesn't change and the version labels are still immediate")
 				Consistently(func(g Gomega) {
 					updatedDPUDeployment := &dpuservicev1.DPUDeployment{}
 					g.Expect(testClient.Get(ctx, client.ObjectKeyFromObject(dpuDeployment), updatedDPUDeployment)).To(Succeed())
@@ -3950,8 +3969,9 @@ var _ = Describe("DPUDeployment Controller", func() {
 					for _, dpuSet := range gotDPUSetList.Items {
 						// Validate that the generation hasn't changed
 						g.Expect(dpuSet.Generation).To(Equal(dpuSetGenerationAfterModification[dpuSet.Name] + 1))
-						// Validate that ApplyOnLabelChange is still false
-						g.Expect(dpuSet.Spec.DPUTemplate.Spec.NodeEffect.UpgradePolicy.ApplyOnLabelChange).To(Equal(ptr.To(false)))
+						// Validate that the version labels are still routed to cluster.nodeLabels
+						g.Expect(dpuSet.Spec.DPUTemplate.Spec.NodeEffect.UpgradePolicy.NodeLabels).To(BeEmpty())
+						g.Expect(dpuSet.Spec.DPUTemplate.Spec.Cluster.NodeLabels).To(HaveLen(3))
 					}
 				}).WithTimeout(5 * time.Second).Should(Succeed())
 
@@ -4292,11 +4312,8 @@ var _ = Describe("DPUDeployment Controller", func() {
 						specs = append(specs, dpuSet.Spec)
 					}
 					expectedDPUSetSpecs[1].DPUTemplate.Annotations["newkey"] = "newvalue"
-					// All existing DPUSetSpecs should have ApplyOnLabelChange set to false
-					// Because we are not modifying the DPUServices and DPUServiceChains
-					for i := range expectedDPUSetSpecs {
-						expectedDPUSetSpecs[i].DPUTemplate.Spec.NodeEffect.UpgradePolicy.ApplyOnLabelChange = ptr.To(false)
-					}
+					// All existing DPUSetSpecs keep the version labels in cluster.nodeLabels and have no
+					// nodeEffect.nodeLabels, because we are not modifying the DPUServices and DPUServiceChains
 					expectedDPUSetSpecs = append(expectedDPUSetSpecs, provisioningv1.DPUSetSpec{
 						Strategy: provisioningv1.DPUSetStrategy{
 							Type: provisioningv1.RollingUpdateStrategyType,
@@ -4326,10 +4343,10 @@ var _ = Describe("DPUDeployment Controller", func() {
 										Force: ptr.To(false),
 									},
 									UpgradePolicy: provisioningv1.UpgradePolicy{
-										// ApplyOnLabelChange should be false because we are not modifying the DPUServices and DPUServiceChains
+										// The version labels go to cluster.nodeLabels because we are not modifying the
+										// DPUServices and DPUServiceChains.
 										// A nodeEffect should still be applied as this is a new DPUSet, and by default
 										// we add our owned objects to the NodeMaintenanceAdditionalRequestors list
-										ApplyOnLabelChange: ptr.To(false),
 										NodeMaintenanceAdditionalRequestors: []string{
 											fmt.Sprintf("%s_%s", getParentDPUDeploymentLabelValue(types.NamespacedName{Namespace: dpuDeployment.Namespace, Name: dpuDeployment.Name}), gotDPUServiceChain.Name),
 											fmt.Sprintf("%s_%s", getParentDPUDeploymentLabelValue(types.NamespacedName{Namespace: dpuDeployment.Namespace, Name: dpuDeployment.Name}), gotDPUService.Name),

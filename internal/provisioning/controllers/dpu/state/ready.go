@@ -117,35 +117,25 @@ func Ready(ctx context.Context, dpu *provisioningv1.DPU, ctrlCtx *dutil.Controll
 	return *state, nil
 }
 
-// reconcileReadyClusterMetadata starts Node Effect or Cluster Config when the
-// DPU cluster node labels or annotations differ from the DPU spec. Ready calls
-// it only when no in-place round is in progress.
+// reconcileReadyClusterMetadata starts Node Effect when a disruptive label or annotation differs from the
+// DPU cluster node. Ready calls it only when no in-place round is in progress. Immediate labels and
+// annotations are applied by the DPU reconcile before phase dispatch and are not handled here.
 func reconcileReadyClusterMetadata(ctx context.Context, dpu *provisioningv1.DPU, state *provisioningv1.DPUStatus, node *corev1.Node) (provisioningv1.DPUStatus, error) {
 	logger := log.FromContext(ctx)
-	ann := dpu.Spec.Cluster.NodeAnnotations
-	if ann == nil {
-		ann = map[string]string{}
-	}
-	needUpdateLabels, err := cutil.NeedUpdateLabelsOnNodeInDPUCluster(node, dpu.Spec.Cluster.NodeLabels)
+	labels, annotations, disruptiveLabels, disruptiveAnnotations := cutil.EffectiveClusterMetadata(dpu)
+	needUpdateLabels, err := cutil.NeedUpdateDisruptiveLabelsOnNodeInDPUCluster(node, disruptiveLabels, labels)
 	if err != nil {
 		return *state, err
 	}
-	needUpdateAnn, err := cutil.NeedUpdateAnnotationsOnNodeInDPUCluster(node, ann)
+	needUpdateAnn, err := cutil.NeedUpdateDisruptiveAnnotationsOnNodeInDPUCluster(node, disruptiveAnnotations, annotations)
 	if err != nil {
 		return *state, err
 	}
 	if needUpdateLabels || needUpdateAnn {
-		// Check if applyOnLabelChange is enabled
-		if dpu.Spec.NodeEffect.UpgradePolicy.ApplyOnLabelChange != nil && *dpu.Spec.NodeEffect.UpgradePolicy.ApplyOnLabelChange {
-			// Set status field to trigger node effect
-			state.PostProvisioningNodeEffect = ptr.To(true)
-			// Transition to nodeEffect state instead of DPUClusterConfig
-			state.Phase = provisioningv1.DPUNodeEffect
-			logger.V(3).Info(fmt.Sprintf("node %s needs to update cluster node metadata, triggering node effect", node.Name))
-			return *state, nil
-		}
-		state.Phase = provisioningv1.DPUClusterConfig
-		logger.V(3).Info(fmt.Sprintf("node %s needs to update cluster node labels or annotations", node.Name))
+		// Set status field to trigger node effect. The disruptive values are applied in ClusterConfig after it.
+		state.PostProvisioningNodeEffect = ptr.To(true)
+		state.Phase = provisioningv1.DPUNodeEffect
+		logger.V(3).Info(fmt.Sprintf("node %s needs to update disruptive cluster node labels or annotations, triggering node effect", node.Name))
 		return *state, nil
 	}
 	return *state, nil
