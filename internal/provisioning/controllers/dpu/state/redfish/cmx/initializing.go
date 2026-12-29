@@ -158,6 +158,17 @@ func Initializing(ctx context.Context, dpu *provisioningv1.DPU, ctrlCtx *dutil.C
 		return *state, err
 	}
 
+	// A BF4-CMX DPU supports only IPv4 DPU clusters: its own agent operation list doesn't set
+	// kubelet's --node-ip or report oob_net0, so in an IPv6 or DualStack cluster it would never
+	// become Ready. Like other DPUs, it takes its IP family from its cluster here, before its BF4
+	// artifact is generated.
+	policy, reason, err := ipFamilyPolicyFor(state.IPFamilyPolicy, obj)
+	if err != nil {
+		cutil.SetDPUCondition(state, cutil.NewCondition(provisioningv1.DPUCondInitialized.String(), err, reason, err.Error()))
+		return *state, nil
+	}
+	state.IPFamilyPolicy = policy
+
 	// Stamp the DPU Agent identity mode exactly once, before advancing to Pending.
 	// The mode is derived from the cluster DPFOperatorConfig and is immutable thereafter.
 	if state.IdentityMode == nil {
@@ -210,4 +221,24 @@ func Initializing(ctx context.Context, dpu *provisioningv1.DPU, ctrlCtx *dutil.C
 // isKnownDPUType reports whether t is BlueField4CMX.
 func isKnownDPUType(t provisioningv1.DPUType) bool {
 	return t == provisioningv1.DPUTypeBlueField4CMX
+}
+
+// ipFamilyPolicyFor returns the IP family policy a BF4-CMX DPU takes from its DPU cluster: the one
+// it already has, or the cluster's. When the DPU has to wait, it returns the reason and error of the
+// Initialized condition instead: while the cluster hasn't reported its families, and for an IPv6 or
+// DualStack cluster, which a BF4-CMX DPU doesn't support.
+func ipFamilyPolicyFor(stamped provisioningv1.IPFamilyPolicy, cluster *provisioningv1.DPUCluster) (provisioningv1.IPFamilyPolicy, string, error) {
+	policy := stamped
+	if policy == "" {
+		var ok bool
+		if policy, ok = provisioningv1.IPFamilyPolicyFor(cluster.Status.IPFamilies); !ok {
+			return "", "DPUClusterIPFamiliesUnknown", fmt.Errorf("DPUCluster %s/%s reports IP families %v; waiting for [IPv4], [IPv6] or [IPv6 IPv4]",
+				cluster.Namespace, cluster.Name, cluster.Status.IPFamilies)
+		}
+	}
+	if policy != provisioningv1.IPFamilyPolicyIPv4 {
+		return "", "IPFamilyNotSupported", fmt.Errorf("BlueField-4 CMX DPUs support only IPv4 DPU clusters; DPUCluster %s/%s is %s",
+			cluster.Namespace, cluster.Name, policy)
+	}
+	return policy, "", nil
 }

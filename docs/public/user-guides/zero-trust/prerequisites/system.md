@@ -231,3 +231,15 @@ In zero-trust mode, `DPFOperatorConfig.spec.networking.controlPlaneMTU` applies 
 The BlueField OOB port is a 1 GbE management interface that does **not** support jumbo frames (maximum frame size is
 approximately 2 KB). Keep `controlPlaneMTU` at **1500** (the default). Values above 1500 are rejected in zero-trust
 mode.
+
+### DPU OOB IPv6
+
+With `spec.networking.ipFamilyPolicy` set to `IPv6` or `DualStack` in `DPFOperatorConfig`, `oob_net0` takes its IPv6
+address from stateful DHCPv6 and its IPv6 default route from router advertisements. DPF doesn't use SLAAC.
+
+* The router advertisements on the DPU OOB network must have the M (managed address) flag set, and every prefix they
+  advertise must have the A (autonomous) flag clear. With the A flag set, `oob_net0` also gets a SLAAC address, and the
+  DPU's node can register with that address instead of the one the DHCPv6 server leased. It still keeps the same
+  address across reboots.
+* A DHCPv6 server must serve the segment, directly or through a relay. DPF makes each DPU identify itself by the MAC of
+  `oob_net0` (DUID-LL), so a DHCPv6 reservation by MAC gives a DPU the same address after every install.

@@ -701,7 +701,7 @@ _Appears in:_
 | `daemon` _[FlannelDaemon](#flanneldaemon)_ | Daemon is the configuration for the Flannel Daemon component. It contains<br />the image for the Flannel Daemon container and its resource requirements. |  | Optional: \{\} <br /> |
 | `image` _[FlannelImages](#flannelimages)_ | Images overrides the container images used by flannel<br />Deprecated: This field is deprecated and will be removed with v31.0.0.<br />Use the new fields `cni` and `daemon` instead. |  | Optional: \{\} <br /> |
 | `podCIDR` _string_ | PodCIDR is the IPv4 DPU pod range. spec.networking.ipFamilyPolicy<br />requires an explicit range for DualStack and forbids this field for IPv6.<br />New or changed ranges must be canonical with no host bits.<br />Unchanged values from older releases remain accepted.<br />The range must match the control plane and is immutable in DualStack. |  | Optional: \{\} <br /> |
-| `podCIDRv6` _string_ | PodCIDRv6 is the IPv6 DPU pod range, required for IPv6 and DualStack.<br />It must match the control plane and be canonical with no host bits.<br />Use /48 to /60 with /64 per node; use /52 for maxNodes: 1000. |  | MaxLength: 43 <br />Optional: \{\} <br /> |
+| `podCIDRv6` _string_ | PodCIDRv6 is the IPv6 DPU pod range.<br />It is required and immutable for IPv6 and DualStack.<br />It must match the control plane and be canonical with no host bits.<br />Use /48 to /60 with /64 per node; use /52 for maxNodes: 1000. |  | MaxLength: 43 <br />Optional: \{\} <br /> |
 
 
 #### FlannelDaemon
@@ -799,11 +799,10 @@ _Appears in:_
 
 _Underlying type:_ _string_
 
-IPFamilyPolicy is the IP family of a DPF deployment. Only IPv4 is accepted
-until IPv6 and DualStack support is complete.
+IPFamilyPolicy is the IP family of a DPF deployment: IPv4, IPv6 or DualStack.
 
 _Validation:_
-- Enum: [IPv4]
+- Enum: [IPv4 IPv6 DualStack]
 
 _Appears in:_
 - [Networking](#networking)
@@ -1109,7 +1108,7 @@ _Appears in:_
 | `controlPlaneMTU` _integer_ | ControlPlaneMTU is the MTU value to be set on the management network. In<br />zero-trust mode this value is applied to the DPU OOB interface<br />(oob_net0), which does not support jumbo frames; it must not exceed 1500<br />when deploymentMode is zero-trust. The default is 1500. | 1500 | Maximum: 9216 <br />Minimum: 1280 <br />Optional: \{\} <br /> |
 | `highSpeedMTU` _integer_ | HighSpeedMTU is the MTU value to be set on the high-speed interface.<br />The default is 1500. | 1500 | Maximum: 9216 <br />Minimum: 1280 <br />Optional: \{\} <br /> |
 | `dpuNodeOOBBridgeName` _string_ | DPUNodeOOBBridgeName is the name of the Linux bridge on the host used for<br />out-of-band DPU management traffic. If not specified, defaults to<br />"br-dpu". This setting applies only to host-trusted deployments. | br-dpu | MaxLength: 15 <br />MinLength: 1 <br />Pattern: `^[a-z][a-z0-9-]*$` <br />Optional: \{\} <br /> |
-| `ipFamilyPolicy` _[IPFamilyPolicy](#ipfamilypolicy)_ | IPFamilyPolicy sets the families of DPU OOB ports (oob_net0) and DPU<br />clusters. BMC communication follows the configured BMC address; IPv4<br />BMCs are allowed with IPv6 DPU networking. The management cluster must<br />support every required family. IPv4 is the default. The policy cannot<br />be changed after DPFOperatorConfig is created. |  | Enum: [IPv4] <br />Optional: \{\} <br /> |
+| `ipFamilyPolicy` _[IPFamilyPolicy](#ipfamilypolicy)_ | IPFamilyPolicy sets the families of DPU OOB ports (oob_net0) and DPU<br />clusters. BMC communication follows the configured BMC address; IPv4<br />BMCs are allowed with IPv6 DPU networking. The management cluster must<br />support every required family. IPv4 is the default. The policy cannot<br />be changed after DPFOperatorConfig is created. |  | Enum: [IPv4 IPv6 DualStack] <br />Optional: \{\} <br /> |
 
 
 #### NodeProblemDetectorConfiguration
@@ -1383,7 +1382,7 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `address` _string_ | Address is the address used to access the BFB Registry. The address must<br />start with "http://" or "https://". By default, the BFB Registry can be<br />accessed via its Service. For non-kubernetes environments, this must be<br />set due to the lack of kubelet on worker nodes. For zero-trust<br />environments, this must be set so that the BFB Registry can be accessed<br />from DPU BMC.<br />Deprecated: Address is deprecated and will be removed in a future<br />release. |  | Pattern: `^https?://` <br />Optional: \{\} <br /> |
 | `port` _integer_ | Port is the port on which the registry instances will listen<br />Deprecated: Port is deprecated and will be removed in a future release. |  | Maximum: 65535 <br />Minimum: 1 <br />Optional: \{\} <br /> |
-| `loadBalancerAddress` _string_ | LoadBalancerAddress is the address of the load balancer for the BFB<br />Registry which the hostagent/redfish use to fetch the BFB and generated<br />bf.cfg. To enable the load balancer, you need to deploy your own load<br />balancer controller and configure the LoadBalancerAddress field. Then<br />check the bfb-registry nodeport service and make your load balancer<br />controller to distribute the requests to the bfb-registry nodeport.<br />An IPv6 address is written in brackets, as in any URL, for example<br />https://[fd00:10:110::20]:30443. The IPv6 clients of an IPv6 or DualStack<br />deployment use loadBalancerAddressv6. |  | MaxLength: 2048 <br />Pattern: `^https?://` <br />Optional: \{\} <br /> |
+| `loadBalancerAddress` _string_ | LoadBalancerAddress is the address of the load balancer for the BFB<br />Registry which the hostagent/redfish use to fetch the BFB and generated<br />bf.cfg. To enable the load balancer, you need to deploy your own load<br />balancer controller and configure the LoadBalancerAddress field. Then<br />check the bfb-registry nodeport service and make your load balancer<br />controller to distribute the requests to the bfb-registry nodeport.<br />An IPv6 address is written in brackets, as in any URL, for example<br />https://[fd00:10:110::20]:30443. With ipFamilyPolicy IPv6 and DualStack<br />it serves the IPv4 clients only, so its host can't be an IPv6 address;<br />the IPv6 clients use loadBalancerAddressv6. |  | MaxLength: 2048 <br />Pattern: `^https?://` <br />Optional: \{\} <br /> |
 | `loadBalancerAddressv6` _string_ | LoadBalancerAddressv6 is the address of the load balancer for the BFB<br />Registry for the IPv6 clients: the DPUs of an IPv6 or DualStack DPU<br />cluster, and the BMCs reached over IPv6. Its host is an IPv6 address in<br />brackets, as in any URL, for example https://[fd00:10:110::20]:30443,<br />or a DNS name. It is only allowed with ipFamilyPolicy IPv6 and<br />DualStack. |  | MaxLength: 2048 <br />Pattern: `^https?://` <br />Optional: \{\} <br /> |
 
 

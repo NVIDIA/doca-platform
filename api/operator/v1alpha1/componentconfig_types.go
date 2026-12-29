@@ -420,8 +420,9 @@ type RegistryConfiguration struct {
 	// check the bfb-registry nodeport service and make your load balancer
 	// controller to distribute the requests to the bfb-registry nodeport.
 	// An IPv6 address is written in brackets, as in any URL, for example
-	// https://[fd00:10:110::20]:30443. The IPv6 clients of an IPv6 or DualStack
-	// deployment use loadBalancerAddressv6.
+	// https://[fd00:10:110::20]:30443. With ipFamilyPolicy IPv6 and DualStack
+	// it serves the IPv4 clients only, so its host can't be an IPv6 address;
+	// the IPv6 clients use loadBalancerAddressv6.
 	// +kubebuilder:validation:Pattern="^https?://"
 	// +kubebuilder:validation:MaxLength=2048
 	// +kubebuilder:validation:XValidation:rule="!self.matches('^https?://([^/?#@]*@)?[^/?#@[]*:[^/?#@]*:')",message="write an IPv6 address in brackets, for example https://[fd00:10:110::20]:30443"
@@ -996,12 +997,14 @@ type FlannelConfiguration struct {
 	// +optional
 	PodCIDR *string `json:"podCIDR,omitempty"`
 
-	// PodCIDRv6 is the IPv6 DPU pod range, required for IPv6 and DualStack.
+	// PodCIDRv6 is the IPv6 DPU pod range.
+	// It is required and immutable for IPv6 and DualStack.
 	// It must match the control plane and be canonical with no host bits.
 	// Use /48 to /60 with /64 per node; use /52 for maxNodes: 1000.
 	// +kubebuilder:validation:MaxLength=43
 	// +kubebuilder:validation:XValidation:rule="isCIDR(self) && cidr(self).ip().family() == 6 && string(cidr(self).masked()) == self",message="podCIDRv6 must be a canonical IPv6 CIDR with no host bits"
 	// +kubebuilder:validation:XValidation:rule="!isCIDR(self) || (cidr(self).prefixLength() >= 48 && cidr(self).prefixLength() <= 60)",message="podCIDRv6 must be /48 to /60"
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="podCIDRv6 is immutable in IPv6 and DualStack"
 	// +optional
 	PodCIDRv6 *string `json:"podCIDRv6,omitempty"`
 }

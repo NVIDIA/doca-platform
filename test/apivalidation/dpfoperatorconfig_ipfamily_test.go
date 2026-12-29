@@ -35,8 +35,7 @@ import (
 // the value, so that AfterEach can delete them by label.
 const ipFamilyCleanupLabel = "ip-family-validation"
 
-// These cases run with the CRDs as they ship, which accept only IPv4 for ipFamilyPolicy.
-// The IPv6 and DualStack cases come with the change that lets ipFamilyPolicy accept them.
+// These cases cover IPv4. The IPv6 and DualStack cases are in dpfoperatorconfig_ipfamily_ipv6_test.go.
 var _ = Describe("DPFOperatorConfig IP family validation with IPv4", func() {
 	const (
 		vipMessage            = "kubernetesAPIServerVIP must be a canonical global or private IPv4 address, or a DNS name"
@@ -74,15 +73,16 @@ var _ = Describe("DPFOperatorConfig IP family validation with IPv4", func() {
 		Entry("with other networking fields", &operatorv1.Networking{HighSpeedMTU: ptr.To(9000)}),
 	)
 
-	DescribeTable("accepts only IPv4 as ipFamilyPolicy",
+	// IPv6 and DualStack need more fields; dpfoperatorconfig_ipfamily_ipv6_test.go covers them.
+	DescribeTable("validates the ipFamilyPolicy value",
 		func(policy operatorv1.IPFamilyPolicy, errorMessage string) {
 			config := getZeroTrustDPFOperatorConfig(testNs.Name)
 			config.Spec.Networking = &operatorv1.Networking{IPFamilyPolicy: policy}
 			createConfig(config, errorMessage)
 		},
-		Entry("IPv4", operatorv1.IPFamilyPolicyIPv4, ""),
-		Entry("IPv6", operatorv1.IPFamilyPolicyIPv6, "Unsupported value"),
-		Entry("DualStack", operatorv1.IPFamilyPolicyDualStack, "Unsupported value"),
+		Entry("accepts IPv4", operatorv1.IPFamilyPolicyIPv4, ""),
+		Entry("rejects an unknown value", operatorv1.IPFamilyPolicy("IPv5"), "Unsupported value"),
+		Entry("rejects a lowercase value", operatorv1.IPFamilyPolicy("ipv6"), "Unsupported value"),
 	)
 
 	It("accepts IPv4 set explicitly on a config created without it", func() {

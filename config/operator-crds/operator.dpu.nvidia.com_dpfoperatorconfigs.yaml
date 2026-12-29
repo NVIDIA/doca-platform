@@ -547,7 +547,8 @@ spec:
                         == self
                   podCIDRv6:
                     description: |-
-                      PodCIDRv6 is the IPv6 DPU pod range, required for IPv6 and DualStack.
+                      PodCIDRv6 is the IPv6 DPU pod range.
+                      It is required and immutable for IPv6 and DualStack.
                       It must match the control plane and be canonical with no host bits.
                       Use /48 to /60 with /64 per node; use /52 for maxNodes: 1000.
                     maxLength: 43
@@ -560,6 +561,8 @@ spec:
                     - message: podCIDRv6 must be /48 to /60
                       rule: '!isCIDR(self) || (cidr(self).prefixLength() >= 48 &&
                         cidr(self).prefixLength() <= 60)'
+                    - message: podCIDRv6 is immutable in IPv6 and DualStack
+                      rule: self == oldSelf
                 type: object
               imagePullSecrets:
                 description: |-
@@ -1435,6 +1438,8 @@ spec:
                       be changed after DPFOperatorConfig is created.
                     enum:
                     - IPv4
+                    - IPv6
+                    - DualStack
                     type: string
                 type: object
               nodeSRIOVDevicePluginController:
@@ -2326,8 +2331,9 @@ spec:
                           check the bfb-registry nodeport service and make your load balancer
                           controller to distribute the requests to the bfb-registry nodeport.
                           An IPv6 address is written in brackets, as in any URL, for example
-                          https://[fd00:10:110::20]:30443. The IPv6 clients of an IPv6 or DualStack
-                          deployment use loadBalancerAddressv6.
+                          https://[fd00:10:110::20]:30443. With ipFamilyPolicy IPv6 and DualStack
+                          it serves the IPv4 clients only, so its host can't be an IPv6 address;
+                          the IPv6 clients use loadBalancerAddressv6.
                         maxLength: 2048
                         pattern: ^https?://
                         type: string
@@ -3592,6 +3598,12 @@ spec:
                 || !has(self.provisioningController.registry.loadBalancerAddressv6)
                 || (has(self.networking) && has(self.networking.ipFamilyPolicy) ?
                 self.networking.ipFamilyPolicy : ''IPv4'') != ''IPv4'''
+            - message: with ipFamilyPolicy IPv6 and DualStack, loadBalancerAddress
+                is for IPv4 clients; put an IPv6 address in loadBalancerAddressv6
+              rule: '!has(self.provisioningController) || !has(self.provisioningController.registry)
+                || !has(self.provisioningController.registry.loadBalancerAddress)
+                || (has(self.networking) && has(self.networking.ipFamilyPolicy) ?
+                self.networking.ipFamilyPolicy : ''IPv4'') == ''IPv4'' || !self.provisioningController.registry.loadBalancerAddress.matches(''^https?://([^/?#@]*@)?[[]'')'
             - message: an IPv6 spireServerAddress needs ipFamilyPolicy IPv6 or DualStack
               rule: '!has(self.security) || !has(self.security.spiffe) || !self.security.spiffe.spireServerAddress.startsWith(''['')
                 || (has(self.networking) && has(self.networking.ipFamilyPolicy) ?

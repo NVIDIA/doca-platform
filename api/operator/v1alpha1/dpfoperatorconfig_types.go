@@ -383,9 +383,8 @@ const (
 	DeploymentModeHostTrusted DeploymentMode = "host-trusted"
 )
 
-// IPFamilyPolicy is the IP family of a DPF deployment. Only IPv4 is accepted
-// until IPv6 and DualStack support is complete.
-// +kubebuilder:validation:Enum=IPv4
+// IPFamilyPolicy is the IP family of a DPF deployment: IPv4, IPv6 or DualStack.
+// +kubebuilder:validation:Enum=IPv4;IPv6;DualStack
 type IPFamilyPolicy string
 
 const (
@@ -437,6 +436,7 @@ const (
 // +kubebuilder:validation:XValidation:rule="(has(self.networking) && has(self.networking.ipFamilyPolicy) ? self.networking.ipFamilyPolicy : 'IPv4') == 'IPv4' || (has(self.overrides) && has(self.overrides.kubernetesAPIServerVIPv6))",message="IPv6 and DualStack require kubernetesAPIServerVIPv6"
 // +kubebuilder:validation:XValidation:rule="!has(self.overrides) || !has(self.overrides.kubernetesAPIServerVIPv6) || (has(self.networking) && has(self.networking.ipFamilyPolicy) ? self.networking.ipFamilyPolicy : 'IPv4') != 'IPv4'",message="kubernetesAPIServerVIPv6 is only allowed for IPv6 and DualStack"
 // +kubebuilder:validation:XValidation:rule="!has(self.provisioningController) || !has(self.provisioningController.registry) || !has(self.provisioningController.registry.loadBalancerAddressv6) || (has(self.networking) && has(self.networking.ipFamilyPolicy) ? self.networking.ipFamilyPolicy : 'IPv4') != 'IPv4'",message="loadBalancerAddressv6 is only allowed for IPv6 and DualStack"
+// +kubebuilder:validation:XValidation:rule="!has(self.provisioningController) || !has(self.provisioningController.registry) || !has(self.provisioningController.registry.loadBalancerAddress) || (has(self.networking) && has(self.networking.ipFamilyPolicy) ? self.networking.ipFamilyPolicy : 'IPv4') == 'IPv4' || !self.provisioningController.registry.loadBalancerAddress.matches('^https?://([^/?#@]*@)?[[]')",message="with ipFamilyPolicy IPv6 and DualStack, loadBalancerAddress is for IPv4 clients; put an IPv6 address in loadBalancerAddressv6"
 // +kubebuilder:validation:XValidation:rule="!has(self.security) || !has(self.security.spiffe) || !self.security.spiffe.spireServerAddress.startsWith('[') || (has(self.networking) && has(self.networking.ipFamilyPolicy) ? self.networking.ipFamilyPolicy : 'IPv4') != 'IPv4'",message="an IPv6 spireServerAddress needs ipFamilyPolicy IPv6 or DualStack"
 // +kubebuilder:validation:XValidation:rule="!has(self.security) || !has(self.security.spiffe) || self.security.spiffe.spireServerAddress.startsWith('[') || !self.security.spiffe.spireServerAddress.contains(':') || !isIP(self.security.spiffe.spireServerAddress.substring(0, self.security.spiffe.spireServerAddress.lastIndexOf(':'))) || ip(self.security.spiffe.spireServerAddress.substring(0, self.security.spiffe.spireServerAddress.lastIndexOf(':'))).family() != 4 || (has(self.networking) && has(self.networking.ipFamilyPolicy) ? self.networking.ipFamilyPolicy : 'IPv4') != 'IPv6'",message="an IPv4 spireServerAddress needs ipFamilyPolicy IPv4 or DualStack"
 type DPFOperatorConfigSpec struct {
