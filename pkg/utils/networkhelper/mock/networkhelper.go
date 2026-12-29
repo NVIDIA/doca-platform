@@ -281,21 +281,6 @@ func (mr *MockNetworkHelperMockRecorder) GetNS(nspath any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetNS", reflect.TypeOf((*MockNetworkHelper)(nil).GetNS), nspath)
 }
 
-// GetPFRepresentorDPU mocks base method.
-func (m *MockNetworkHelper) GetPFRepresentorDPU(pfID string) (string, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "GetPFRepresentorDPU", pfID)
-	ret0, _ := ret[0].(string)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// GetPFRepresentorDPU indicates an expected call of GetPFRepresentorDPU.
-func (mr *MockNetworkHelperMockRecorder) GetPFRepresentorDPU(pfID any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetPFRepresentorDPU", reflect.TypeOf((*MockNetworkHelper)(nil).GetPFRepresentorDPU), pfID)
-}
-
 // GetPfRepresentorFromPortParams mocks base method.
 func (m *MockNetworkHelper) GetPfRepresentorFromPortParams(pp *sriovnet.RepresentorPortParams) (string, error) {
 	m.ctrl.T.Helper()
@@ -324,21 +309,6 @@ func (m *MockNetworkHelper) GetUplinkRepresentor(pciAddress string) (string, err
 func (mr *MockNetworkHelperMockRecorder) GetUplinkRepresentor(pciAddress any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetUplinkRepresentor", reflect.TypeOf((*MockNetworkHelper)(nil).GetUplinkRepresentor), pciAddress)
-}
-
-// GetVFRepresentorDPU mocks base method.
-func (m *MockNetworkHelper) GetVFRepresentorDPU(pfID, vfIndex string) (string, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "GetVFRepresentorDPU", pfID, vfIndex)
-	ret0, _ := ret[0].(string)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// GetVFRepresentorDPU indicates an expected call of GetVFRepresentorDPU.
-func (mr *MockNetworkHelperMockRecorder) GetVFRepresentorDPU(pfID, vfIndex any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetVFRepresentorDPU", reflect.TypeOf((*MockNetworkHelper)(nil).GetVFRepresentorDPU), pfID, vfIndex)
 }
 
 // GetVfRepresentorFromPortParams mocks base method.

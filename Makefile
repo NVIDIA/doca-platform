@@ -138,8 +138,8 @@ export KATA_DEPLOY_TAG=3.32.0@sha256:47c4cf29c9e8cf9bb7debab58761b672e1d4c93ee5e
 # VPC dependencies to be able to build/push images and charts.
 # VPC_REF is the dpf-vpc commit to build. airgap-bom keeps a hand-written list of the VPC charts and
 # their images for the air-gap BOM. On a VPC_REF bump, update it if the VPC charts or images changed.
-VPC_REF=4104f1a85723bb74613c7a5a1aeee7ff1b9e06b4
-VPC_DIR=$(REPOSDIR)/ovn-vpc/ovn-vpc-$(VPC_REF)
+VPC_REF=a5ddb2aef5121dd09e5001d2694749ed1612431f
+VPC_DIR=$(REPOSDIR)/dpf-vpc/dpf-vpc-$(VPC_REF)
 # Token used for gitlab reporistory access, usually needed for CI/CD pipelines.
 # dev envs usually have those set in git credentials.
 GITLAB_CLONE_TOKEN?=
@@ -151,8 +151,8 @@ $(VPC_DIR): | $(REPOSDIR)
 	fi
 	cd $(VPC_DIR)-tmp && git reset --hard $(VPC_REF)
 	mv $(VPC_DIR)-tmp $(VPC_DIR)
-	# delete old ovn-vpc directories.
-	find $(REPOSDIR)/ovn-vpc/ -mindepth 1 -maxdepth 1 -not -name ovn-vpc-$(VPC_REF) -exec rm -rf '{}' \;
+	# delete old dpf-vpc directories.
+	find $(REPOSDIR)/dpf-vpc/ -mindepth 1 -maxdepth 1 -not -name dpf-vpc-$(VPC_REF) -exec rm -rf '{}' \;
 
 ##@ GRPC
 

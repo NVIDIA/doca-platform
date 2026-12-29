@@ -107,10 +107,6 @@ type NetworkHelper interface {
 	AddRule(src *net.IPNet, table int, priority int) error
 	// RuleExists checks whether a rule exists in the routing policy database that controls the route selection algorithm
 	RuleExists(src *net.IPNet, table int, priority int) (bool, error)
-	// GetPFRepresentorDPU returns PF representor on DPU for a host PF identified by its ID.
-	GetPFRepresentorDPU(pfID string) (string, error)
-	// GetVFRepresentorDPU returns VF representor on DPU for a host VF identified by pfID and vfIndex
-	GetVFRepresentorDPU(pfID, vfIndex string) (string, error)
 	// GetUplinkRepresentor gets a VF or PF PCI address (e.g '0000:03:00.4') and
 	// returns the uplink representor netdev name for that VF or PF.
 	GetUplinkRepresentor(pciAddress string) (string, error)

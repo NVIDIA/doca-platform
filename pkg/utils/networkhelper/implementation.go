@@ -504,28 +504,6 @@ func (n *networkHelper) AddRule(src *net.IPNet, table int, priority int) error {
 	return nil
 }
 
-// GetPFRepresentorDPU returns PF representor on DPU for a host PF identified by its ID.
-func (n *networkHelper) GetPFRepresentorDPU(pfID string) (string, error) {
-	// TODO(adrianc): remove these function once we migrate ovn-vpc to the new API
-	//nolint:staticcheck
-	rep, err := sriovnet.GetPfRepresentorDPU(pfID)
-	if err != nil {
-		return "", fmt.Errorf("failed to get PF representor for pfID %s: %w", pfID, err)
-	}
-	return rep, nil
-}
-
-// GetVFRepresentorDPU returns VF representor on DPU for a host VF identified by pfID and vfIndex
-func (n *networkHelper) GetVFRepresentorDPU(pfID, vfIndex string) (string, error) {
-	// TODO(adrianc): remove these function once we migrate ovn-vpc to the new API
-	//nolint:staticcheck
-	rep, err := sriovnet.GetVfRepresentorDPU(pfID, vfIndex)
-	if err != nil {
-		return "", fmt.Errorf("failed to get VF representor for pfID %s and vfIndex %s: %w", pfID, vfIndex, err)
-	}
-	return rep, nil
-}
-
 // GetUplinkRepresentor gets a VF or PF PCI address (e.g '0000:03:00.4') and
 // returns the uplink representor netdev name for that VF or PF.
 func (n *networkHelper) GetUplinkRepresentor(pciAddress string) (string, error) {
