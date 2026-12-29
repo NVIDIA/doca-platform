@@ -137,7 +137,9 @@ func (st *bfbDownloadingState) Handle(ctx context.Context, _ client.Client) erro
 	st.bfb.Status.Phase = provisioningv1.BFBReady
 	msg := fmt.Sprintf("Download BFB: (%s/%s) successful", st.bfb.Namespace, st.bfb.Name)
 	st.recorder.Eventf(st.bfb, corev1.EventTypeNormal, events.EventSuccessfulDownloadBFBReason, msg)
-	conditions.AddTrue(st.bfb, provisioningv1.BFBCondDownloaded)
+	// Downloaded is set True by the Ready handler on the next reconcile. The conditions are
+	// stored before the phase and the versions, so setting it here would store Ready True
+	// on a BFB that is still in the Downloading phase and has no versions.
 
 	return nil
 }

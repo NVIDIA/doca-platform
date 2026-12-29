@@ -314,6 +314,70 @@ func TestNodeLocalDownloadingReportsTerminalFailureDuringRetryRequest(t *testing
 	}
 }
 
+// TestNodeLocalDownloadingLeavesDownloadedToTheReadyHandler checks that the reconcile that
+// moves the BFB to the Ready phase and sets its versions does not set Downloaded True, and
+// that the Ready handler sets it on the next reconcile.
+func TestNodeLocalDownloadingLeavesDownloadedToTheReadyHandler(t *testing.T) {
+	bfb := nodeLocalBFB(provisioningv1.BFBDownloading)
+	versions := &provisioningv1.BFBVersions{BSP: "1", DOCA: "2", UEFI: "3", ATF: "4"}
+	replicas := []corev1.Pod{
+		replicaPod(t, "registry-a", bfb, bfbregistry.FileStateReady, false, versions),
+	}
+	downloading := &bfbNodeLocalDownloadingState{
+		bfb:             bfb,
+		recorder:        record.NewFakeRecorder(10),
+		servingReplicas: replicas,
+	}
+
+	if err := downloading.Handle(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if bfb.Status.Phase != provisioningv1.BFBReady {
+		t.Fatalf("expected Ready, got %s", bfb.Status.Phase)
+	}
+	if bfb.Status.Versions != *versions {
+		t.Fatalf("expected versions %#v, got %#v", *versions, bfb.Status.Versions)
+	}
+	if conditions.IsTrue(bfb, provisioningv1.BFBCondDownloaded) {
+		t.Fatal("Downloaded must not be True in the reconcile that sets the Ready phase")
+	}
+
+	ready := &bfbNodeLocalReadyState{
+		bfb:             bfb,
+		recorder:        record.NewFakeRecorder(10),
+		servingReplicas: replicas,
+	}
+	if err := ready.Handle(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if bfb.Status.Phase != provisioningv1.BFBReady {
+		t.Fatalf("expected Ready, got %s", bfb.Status.Phase)
+	}
+	if !conditions.IsTrue(bfb, provisioningv1.BFBCondDownloaded) {
+		t.Fatal("expected the Ready handler to set Downloaded True")
+	}
+}
+
+func TestNodeLocalReadyHealsInitialized(t *testing.T) {
+	bfb := nodeLocalBFB(provisioningv1.BFBReady)
+	conditions.EnsureConditions(bfb, provisioningv1.BFBConditions)
+	state := &bfbNodeLocalReadyState{
+		bfb:      bfb,
+		recorder: record.NewFakeRecorder(10),
+		servingReplicas: []corev1.Pod{
+			replicaPod(t, "registry-a", bfb, bfbregistry.FileStateReady, false, nil),
+		},
+	}
+
+	if err := state.Handle(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	conditions.SetSummary(bfb, conditions.ExcludeFromSummary(provisioningv1.BFBCondDeleted))
+	if !conditions.IsTrue(bfb, provisioningv1.BFBCondReady) {
+		t.Fatalf("expected Ready True after a lost Initialized condition, got %#v", bfb.Status.Conditions)
+	}
+}
+
 func TestNodeLocalReadyReturnsToDownloading(t *testing.T) {
 	bfb := nodeLocalBFB(provisioningv1.BFBReady)
 	conditions.AddTrue(bfb, provisioningv1.BFBCondInitialized)

@@ -415,15 +415,38 @@ var _ = Describe("BlueFieldSoftware", func() {
 				g.Expect(meta.FindStatusCondition(objFetched.Status.Conditions, string(provisioningv1.BlueFieldSoftwareCondDeleted))).To(BeNil())
 			}).WithTimeout(10 * time.Second).Should(Succeed())
 
-			By("releasing the download and expecting Ready True once the phase is Ready")
+			By("watching the BlueFieldSoftware so the first update that reports Ready True can be inspected")
+			watchClient, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
+			Expect(err).NotTo(HaveOccurred())
+			watcher, err := watchClient.Watch(ctx, &provisioningv1.BlueFieldSoftwareList{},
+				client.InNamespace(obj.Namespace),
+				client.MatchingFields{"metadata.name": obj.Name})
+			Expect(err).NotTo(HaveOccurred())
+			DeferCleanup(watcher.Stop)
+
+			By("releasing the download and expecting the Ready phase in the first update that reports Ready True")
 			releaseOnce.Do(func() { close(release) })
-			Eventually(func(g Gomega) {
-				g.Expect(k8sClient.Get(ctx, getObjKey(obj), objFetched)).To(Succeed())
-				g.Expect(objFetched.Status.Phase).To(Equal(provisioningv1.BlueFieldSoftwareReady))
-				g.Expect(conditions.IsTrue(objFetched, provisioningv1.BlueFieldSoftwareCondReady)).To(BeTrue())
-				g.Expect(conditions.IsTrue(objFetched, provisioningv1.BlueFieldSoftwareCondDownloaded)).To(BeTrue())
-				g.Expect(conditions.IsTrue(objFetched, provisioningv1.BlueFieldSoftwareCondExtracted)).To(BeTrue())
-			}).WithTimeout(30 * time.Second).Should(Succeed())
+			var atReadyTrue *provisioningv1.BlueFieldSoftware
+			deadline := time.After(30 * time.Second)
+			for atReadyTrue == nil {
+				select {
+				case event, open := <-watcher.ResultChan():
+					Expect(open).To(BeTrue(), "watch closed before the BlueFieldSoftware reported Ready True")
+					if updated, ok := event.Object.(*provisioningv1.BlueFieldSoftware); ok &&
+						conditions.IsTrue(updated, provisioningv1.BlueFieldSoftwareCondReady) {
+						atReadyTrue = updated
+					}
+				case <-deadline:
+					Fail("BlueFieldSoftware did not report Ready True")
+				}
+			}
+			// The patcher sends conditions before the rest of status. The last milestone is set
+			// one reconcile after the phase, so no update may report Ready True on a
+			// BlueFieldSoftware that is still extracting.
+			Expect(atReadyTrue.Status.Phase).To(Equal(provisioningv1.BlueFieldSoftwareReady),
+				"the phase must already be Ready in the update that first reports Ready True")
+			Expect(conditions.IsTrue(atReadyTrue, provisioningv1.BlueFieldSoftwareCondDownloaded)).To(BeTrue())
+			Expect(conditions.IsTrue(atReadyTrue, provisioningv1.BlueFieldSoftwareCondExtracted)).To(BeTrue())
 		})
 
 		It("BlueFieldSoftware: remove cached component file from Status (Ready)", func() {

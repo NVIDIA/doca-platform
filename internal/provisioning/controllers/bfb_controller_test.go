@@ -516,7 +516,7 @@ var _ = Describe("BFB", func() {
 				g.Expect(meta.FindStatusCondition(objFetched.Status.Conditions, string(provisioningv1.BFBCondDeleted))).To(BeNil())
 			}).WithTimeout(10 * time.Second).Should(Succeed())
 
-			By("watching the BFB so the first update that reports the Ready phase can be inspected")
+			By("watching the BFB so the first update that reports Ready True can be inspected")
 			watchClient, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
 			Expect(err).NotTo(HaveOccurred())
 			watcher, err := watchClient.Watch(ctx, &provisioningv1.BFBList{},
@@ -525,26 +525,29 @@ var _ = Describe("BFB", func() {
 			Expect(err).NotTo(HaveOccurred())
 			DeferCleanup(watcher.Stop)
 
-			By("releasing the download and expecting Ready True in the first update that reports the Ready phase")
+			By("releasing the download and expecting the Ready phase and the versions in the first update that reports Ready True")
 			releaseOnce.Do(func() { close(release) })
-			var atReadyPhase *provisioningv1.BFB
+			var atReadyTrue *provisioningv1.BFB
 			deadline := time.After(30 * time.Second)
-			for atReadyPhase == nil {
+			for atReadyTrue == nil {
 				select {
 				case event, open := <-watcher.ResultChan():
-					Expect(open).To(BeTrue(), "watch closed before the BFB reached the Ready phase")
-					if updated, ok := event.Object.(*provisioningv1.BFB); ok && updated.Status.Phase == provisioningv1.BFBReady {
-						atReadyPhase = updated
+					Expect(open).To(BeTrue(), "watch closed before the BFB reported Ready True")
+					if updated, ok := event.Object.(*provisioningv1.BFB); ok && conditions.IsTrue(updated, provisioningv1.BFBCondReady) {
+						atReadyTrue = updated
 					}
 				case <-deadline:
-					Fail("BFB did not reach the Ready phase")
+					Fail("BFB did not report Ready True")
 				}
 			}
-			// The patcher sends conditions before the rest of status, so no update may report the
-			// Ready phase while the Ready condition is still False.
-			Expect(conditions.IsTrue(atReadyPhase, provisioningv1.BFBCondReady)).To(BeTrue(),
-				"Ready must already be True in the update that first reports the Ready phase")
-			Expect(conditions.IsTrue(atReadyPhase, provisioningv1.BFBCondDownloaded)).To(BeTrue())
+			// The patcher sends conditions before the rest of status. The last milestone is set
+			// one reconcile after the phase and the versions, so no update may report Ready True
+			// on a BFB that is still downloading or has no versions.
+			Expect(atReadyTrue.Status.Phase).To(Equal(provisioningv1.BFBReady),
+				"the phase must already be Ready in the update that first reports Ready True")
+			Expect(atReadyTrue.Status.Versions).NotTo(Equal(provisioningv1.BFBVersions{}),
+				"the versions must already be set in the update that first reports Ready True")
+			Expect(conditions.IsTrue(atReadyTrue, provisioningv1.BFBCondDownloaded)).To(BeTrue())
 		})
 
 		It("BFB: creating number of objs", func() {

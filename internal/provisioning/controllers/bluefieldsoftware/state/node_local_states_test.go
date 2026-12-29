@@ -196,6 +196,32 @@ func TestNodeLocalReadyPreservesReplicaStatusWhenReportDisappears(t *testing.T) 
 	assert.Equal(t, string(conditions.ReasonPending), extracted.Reason)
 }
 
+// TestNodeLocalReadySetsExtracted checks that the Ready handler sets the Extracted milestone,
+// which the Extracting handler leaves open in the reconcile that sets the Ready phase.
+func TestNodeLocalReadySetsExtracted(t *testing.T) {
+	bfs := nodeLocalTestBlueFieldSoftware()
+	bfs.Status.Phase = provisioningv1.BlueFieldSoftwareReady
+	bfs.Status.DownloadedComponents.OsIso = "/bfb/os.iso"
+	bfs.Status.DownloadedComponents.NicFw = "/bfb/components/cx9.bin"
+	bfs.Status.DownloadedComponents.PlatformPldmFwBundle = "/bfb/components/platform.fwpkg"
+	bfs.Status.Versions = &provisioningv1.BluefieldSoftwareVersions{EWNicFwVersion: "82.48.1680"}
+	replica := nodeLocalRegistryPod(t, "registry-a", bfs, readyBlueFieldSoftwareComponents(
+		"/bfb/os.iso",
+		"/bfb/components/cx9.bin",
+		"/bfb/components/platform.fwpkg",
+	))
+	state := &blueFieldSoftwareNodeLocalReadyState{
+		bfs:             bfs,
+		recorder:        record.NewFakeRecorder(10),
+		servingReplicas: []corev1.Pod{replica},
+	}
+
+	require.NoError(t, state.Handle(context.Background(), nil))
+
+	assert.Equal(t, provisioningv1.BlueFieldSoftwareReady, bfs.Status.Phase)
+	assert.True(t, conditions.IsTrue(bfs, provisioningv1.BlueFieldSoftwareCondExtracted))
+}
+
 func TestNodeLocalReadyReturnsToDownloadingWhenReplicaPathDiffersFromPublished(t *testing.T) {
 	bfs := nodeLocalTestBlueFieldSoftware()
 	bfs.Status.Phase = provisioningv1.BlueFieldSoftwareReady

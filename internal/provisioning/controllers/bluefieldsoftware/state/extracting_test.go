@@ -354,17 +354,17 @@ func TestHandle_ExtractSuccess(t *testing.T) {
 	assert.Equal(t, "82.48.0906", bfs.Status.Versions.EWNicFwVersion)
 	// The DPU bundle supplies the per-PSID versions checked before a firmware update.
 	assert.Equal(t, completeDeviceVersions(), bfs.Status.Versions.BluefieldSoftwareVersions[psid])
-	// The handler closes its own milestone and re-asserts the earlier ones; Ready is left to the
-	// controller's summary.
-	assert.True(t, conditions.IsTrue(bfs, provisioningv1.BlueFieldSoftwareCondExtracted))
+	// The handler re-asserts the earlier milestones. Extracted turns True in the Ready handler,
+	// one reconcile later, so that Ready True is never stored ahead of the phase.
+	assert.False(t, conditions.IsTrue(bfs, provisioningv1.BlueFieldSoftwareCondExtracted))
 	assert.True(t, conditions.IsTrue(bfs, provisioningv1.BlueFieldSoftwareCondInitialized))
 	assert.True(t, conditions.IsTrue(bfs, provisioningv1.BlueFieldSoftwareCondDownloaded))
 	assert.Nil(t, conditions.Get(bfs, provisioningv1.BlueFieldSoftwareCondReady))
 }
 
-// TestHandle_NoExtractTargetsCompletesExtracted checks that an OS ISO only spec, which has
-// nothing to unpack, still records the Extracted milestone so the Ready summary can turn True.
-func TestHandle_NoExtractTargetsCompletesExtracted(t *testing.T) {
+// TestHandle_NoExtractTargetsMovesToReady checks that an OS ISO only spec, which has nothing
+// to unpack, moves to the Ready phase and leaves the Extracted milestone to the Ready handler.
+func TestHandle_NoExtractTargetsMovesToReady(t *testing.T) {
 	bfs := &provisioningv1.BlueFieldSoftware{
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace: "ns1",
@@ -384,7 +384,7 @@ func TestHandle_NoExtractTargetsCompletesExtracted(t *testing.T) {
 	require.NoError(t, st.Handle(context.Background(), nil))
 
 	assert.Equal(t, provisioningv1.BlueFieldSoftwareReady, bfs.Status.Phase)
-	assert.True(t, conditions.IsTrue(bfs, provisioningv1.BlueFieldSoftwareCondExtracted))
+	assert.False(t, conditions.IsTrue(bfs, provisioningv1.BlueFieldSoftwareCondExtracted))
 	assert.Nil(t, conditions.Get(bfs, provisioningv1.BlueFieldSoftwareCondReady))
 }
 

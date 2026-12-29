@@ -163,7 +163,8 @@ func (st *blueFieldSoftwareNodeLocalReadyState) Handle(
 				"error", err)
 			return nil
 		}
-		conditions.AddTrue(st.bfs, provisioningv1.BlueFieldSoftwareCondReady)
+		// Ready itself is computed by the controller's summary.
+		conditions.AddTrue(st.bfs, provisioningv1.BlueFieldSoftwareCondExtracted)
 		return nil
 	}
 

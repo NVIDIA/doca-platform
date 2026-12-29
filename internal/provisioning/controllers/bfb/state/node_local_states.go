@@ -73,8 +73,10 @@ func (st *bfbNodeLocalDownloadingState) markDownloadReady(
 	if err := setVersionsFromReplicas(st.bfb, st.servingReplicas); err != nil {
 		return err
 	}
+	// Downloaded is set True by the Ready handler on the next reconcile. The conditions are
+	// stored before the phase and the versions, so setting it here would store Ready True
+	// on a BFB that is still in the Downloading phase and has no versions.
 	st.bfb.Status.Phase = provisioningv1.BFBReady
-	conditions.AddTrue(st.bfb, provisioningv1.BFBCondDownloaded)
 	msg := fmt.Sprintf("BFB is available on all %d serving registry replicas", summary.serving)
 	st.recorder.Event(st.bfb, corev1.EventTypeNormal, events.EventSuccessfulDownloadBFBReason, msg)
 	log.FromContext(ctx).Info("BFB download completed on serving registry replicas",
@@ -175,7 +177,10 @@ func (st *bfbNodeLocalReadyState) Handle(ctx context.Context, _ client.Client) e
 
 	summary := summarizeReplicaFiles(ctx, st.bfb, st.servingReplicas)
 	if summary.allReady() {
-		conditions.AddTrue(st.bfb, provisioningv1.BFBCondReady)
+		// Re-asserting Initialized heals a conditions patch that failed in an earlier reconcile.
+		// Ready itself is computed by the controller's summary.
+		conditions.AddTrue(st.bfb, provisioningv1.BFBCondInitialized)
+		conditions.AddTrue(st.bfb, provisioningv1.BFBCondDownloaded)
 		return nil
 	}
 

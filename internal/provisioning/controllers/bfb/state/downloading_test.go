@@ -256,10 +256,9 @@ var _ = Describe("BFB Downloading State Error Handling", func() {
 				Expect(bfb.Status.Versions.BSP).To(Equal("4.7.0"))
 				Expect(bfb.Status.Versions.DOCA).To(Equal("2.7.0"))
 
-				// Verify condition is set with success
-				downloadedCond := conditions.Get(bfb, provisioningv1.BFBCondDownloaded)
-				Expect(downloadedCond).NotTo(BeNil())
-				Expect(downloadedCond.Status).To(Equal(metav1.ConditionTrue))
+				// Downloaded turns True in the Ready handler, one reconcile later, so that
+				// Ready True is never stored ahead of the phase and the versions.
+				Expect(conditions.IsTrue(bfb, provisioningv1.BFBCondDownloaded)).To(BeFalse())
 			})
 
 			It("re-asserts the Initialized milestone implied by this phase", func() {

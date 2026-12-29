@@ -103,8 +103,10 @@ func (st *blueFieldSoftwareExtractingState) Handle(ctx context.Context, _ client
 		if st.returnToDownloadingForMissingReplica(ctx) {
 			return nil
 		}
+		// Extracted is set True by the Ready handler on the next reconcile. The conditions
+		// are stored before the phase, so setting it here would store Ready True on a
+		// BlueFieldSoftware that is still in the Extracting phase.
 		st.bfs.Status.Phase = provisioningv1.BlueFieldSoftwareReady
-		conditions.AddTrue(st.bfs, provisioningv1.BlueFieldSoftwareCondExtracted)
 		return nil
 	}
 
@@ -120,7 +122,7 @@ func (st *blueFieldSoftwareExtractingState) Handle(ctx context.Context, _ client
 	st.bfs.Status.Phase = provisioningv1.BlueFieldSoftwareReady
 	st.recorder.Eventf(st.bfs, corev1.EventTypeNormal, events.EventSuccessfulExtractBFBReason,
 		"Extract PLDM firmware bundle successful")
-	conditions.AddTrue(st.bfs, provisioningv1.BlueFieldSoftwareCondExtracted)
+	// Extracted is set True by the Ready handler, as above.
 	return nil
 }
 
