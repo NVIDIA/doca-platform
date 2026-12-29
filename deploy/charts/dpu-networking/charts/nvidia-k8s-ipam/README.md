@@ -34,4 +34,3 @@ A Helm chart for Kubernetes
 | serviceAccount.name | string | `nil` |  |
 | volumeMounts | list | `[]` |  |
 | volumes | list | `[]` |  |
-

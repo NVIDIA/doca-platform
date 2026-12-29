@@ -46,4 +46,3 @@ A Helm chart for Kubernetes
 | spiffe-csi-driver.enabled | bool | `false` |  |
 | spire-agent-rbac.enabled | bool | `false` |  |
 | sriov-device-plugin.enabled | bool | `false` |  |
-

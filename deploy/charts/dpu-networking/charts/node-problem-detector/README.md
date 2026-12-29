@@ -17,4 +17,3 @@ Node-problem-detector for DPU nodes
 | resources.requests.cpu | string | `"100m"` |  |
 | resources.requests.memory | string | `"128Mi"` |  |
 | serviceDaemonSet.labels | object | `{}` |  |
-

@@ -63,38 +63,38 @@ else ifeq ($(TOOL_ARCH),aarch64)
 endif
 
 ## Tool Versions
-YQ_VERSION ?= v4.52.4
-HELM_VER ?= v3.18.3
-HELM_CM_PUSH_VERSION ?= 0.10.4
-HELMFILE_VERSION ?= v1.4.1
-HELM_DIFF_VERSION ?= 3.12.2
-HELM_GIT_VERSION ?= 1.4.0
-KUSTOMIZE_VERSION ?= v5.5.0
+YQ_VERSION ?= v4.55.1
+HELM_VER ?= v3.22.2
+HELM_CM_PUSH_VERSION ?= 0.11.1
+HELMFILE_VERSION ?= v1.9.0
+HELM_DIFF_VERSION ?= 3.15.16
+HELM_GIT_VERSION ?= 1.5.2
+KUSTOMIZE_VERSION ?= v5.8.2
 CONTROLLER_TOOLS_VERSION ?= v0.19.0
 ENVTEST_VERSION ?= v0.0.0-20250604165838-d6126d850224
-GOLANGCI_LINT_VERSION ?= v2.13.2
+GOLANGCI_LINT_VERSION ?= v2.16.0
 # kube-api-linter has no tagged releases; pick a pseudo-version from
 # https://pkg.go.dev/sigs.k8s.io/kube-api-linter?tab=versions
 KUBE_API_LINTER_VERSION ?= v0.0.0-20260716143926-092fe0c72997
 MOCKGEN_VERSION ?= v0.6.0
-GOTESTSUM_VERSION ?= v1.12.3
-ENVSUBST_VERSION ?= v1.4.2
-KIND_VER ?= v0.30.0
+GOTESTSUM_VERSION ?= v1.13.0
+ENVSUBST_VERSION ?= v1.4.3
+KIND_VER ?= v0.33.0
 GEN_API_REF_DOCS_VERSION ?= v0.3.0
 MDTOC_VER ?= v1.4.0
-STERN_VER ?= v1.32.0
-HELM_DOCS_VER := v1.14.2
+STERN_VER ?= v1.34.0
+HELM_DOCS_VER := v1.15.1
 EMBEDMD_VER ?= 16a437c9a726fa08b7a64e94e6e15b69f3aec91d
 PROTOC_GEN_GO_VER ?= 1.35.2
 PROTOC_GEN_GO_GRPC_VER ?= 1.5.1
-BUF_VERSION ?= 1.47.2
+BUF_VERSION ?= v1.76.0
 PROTOC_VER ?= 28.3
-CONFORM_VERSION ?= v0.1.0-alpha.30
-LYCHEE_VER ?= 0.18.0
+CONFORM_VERSION ?= v0.1.0-alpha.31
+LYCHEE_VER ?= 0.24.2
 MODELGEN_VERSION ?= v0.7.0
 CODE_GENERATOR_VERSION ?= v0.32.13
 NGC_VERSION ?= 3.64.4
-SHFMT_VERSION ?= v3.11.0
+SHFMT_VERSION ?= v3.15.0
 CHECKOV_VERSION ?= sha256:675d68b0c9043041727bccab8318485118d80531700ec55ed266146bb71c34b8 # version 3.2.497
 NFPM_VERSION ?= 2.47.0
 
@@ -121,7 +121,7 @@ EMBEDMD ?= $(TOOLSDIR_GO)/embedmd-$(EMBEDMD_VER)
 PROTOC ?= $(TOOLSDIR)/protoc/bin/protoc
 PROTOC_GEN_GO ?= $(TOOLSDIR)/protoc-gen-go
 PROTOC_GEN_GO_GRPC ?= $(TOOLSDIR)/protoc-gen-go-grpc
-BUF ?= $(TOOLSDIR)/buf
+BUF ?= $(TOOLSDIR_GO)/buf-$(BUF_VERSION)
 CONFORM ?= $(TOOLSDIR_GO)/conform-$(CONFORM_VERSION)
 LYCHEE ?= $(TOOLSDIR)/lychee-$(LYCHEE_VER)
 MODELGEN ?= $(TOOLSDIR_GO)/modelgen-$(MODELGEN_VERSION)
@@ -175,7 +175,8 @@ helm-cm-push: helm
 	$Q $(HELM) plugin list | grep cm-push | grep $(HELM_CM_PUSH_VERSION) || \
 		( \
 			($(HELM) plugin uninstall cm-push || true) && \
-			$(HELM) plugin install https://github.com/chartmuseum/helm-push --version $(HELM_CM_PUSH_VERSION) \
+			# Force installation of the plugin for Helm v3. it also works for Helm v4 but not the other way around. \
+			HELM_MAJOR_VERSION=3 $(HELM) plugin install https://github.com/chartmuseum/helm-push --version $(HELM_CM_PUSH_VERSION) \
 		)
 
 .PHONY: helm-diff
@@ -222,13 +223,10 @@ $(PROTOC_GEN_GO_GRPC): | $(TOOLSDIR)
 	GOBIN=$(TOOLSDIR) go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v$(PROTOC_GEN_GO_GRPC_VER)
 
 .PHONY: buf
-BUF_REL ?= https://github.com/bufbuild/buf/releases/download
 buf: $(BUF) ## Download buf locally if necessary
-	@$(MAKE) tools-path TOOL=buf VERSION=$(BUF_VERSION)
-$(BUF): | $(TOOLSDIR)
-	cd $(TOOLSDIR) && \
-	curl -sSL "$(BUF_REL)/v$(BUF_VERSION)/buf-$(TOOL_OS)-$(TOOL_ARCH)" -o "$(TOOLSDIR)/buf" && \
-	chmod +x "$(TOOLSDIR)/buf"
+	@$(MAKE) tools-path-go TOOL=buf VERSION=$(BUF_VERSION)
+$(BUF): | $(TOOLSDIR_GO)
+	$(call go-install-tool,$(BUF),github.com/bufbuild/buf/cmd/buf,$(BUF_VERSION))
 
 .PHONY: kustomize
 kustomize: $(KUSTOMIZE) ## Download kustomize locally if necessary.
@@ -336,16 +334,12 @@ lychee: $(LYCHEE) ## Download lychee locally if necessary.
 $(LYCHEE): | $(TOOLSDIR)
 	$Q echo "Installing lychee-$(LYCHEE_VER) to $(TOOLSDIR)"
 ifeq ($(TOOL_OS),linux)
-	$Q curl -fsSL https://github.com/lycheeverse/lychee/releases/download/lychee-v$(LYCHEE_VER)/lychee-$(LYCHEE_ARCH_LINUX)-unknown-linux-gnu.tar.gz | tar  xvzf  - -C $(TOOLSDIR)
+	$Q curl -fsSL https://github.com/lycheeverse/lychee/releases/download/lychee-v$(LYCHEE_VER)/lychee-$(LYCHEE_ARCH_LINUX)-unknown-linux-gnu.tar.gz | tar -xzf - -C $(TOOLSDIR) --strip-components=1 lychee-$(LYCHEE_ARCH_LINUX)-unknown-linux-gnu/lychee
 	$Q mv $(TOOLSDIR)/lychee $(LYCHEE)
 	$Q chmod +x $(LYCHEE)
-else ifeq ($(TOOL_OS),darwin) ## Lychee is only published as a .dmg for MacOS.
-	$Q hdiutil detach $(TOOLSDIR)/lychee || true ## Always attempt to unmount in case the volume was previously mounted
-	$Q curl -fsSL https://github.com/lycheeverse/lychee/releases/download/lychee-v$(LYCHEE_VER)/lychee-arm64-macos.dmg -o $(TOOLSDIR)/lychee.dmg
-	$Q hdiutil mount -mountroot $(TOOLSDIR) $(TOOLSDIR)/lychee.dmg
-	$Q cp $(TOOLSDIR)/lychee/lychee $(LYCHEE)
-	$Q hdiutil detach $(TOOLSDIR)/lychee
-	$Q rm -rf $(TOOLSDIR)/lychee.dmg
+else ifeq ($(TOOL_OS),darwin)
+	$Q curl -fsSL https://github.com/lycheeverse/lychee/releases/download/lychee-v$(LYCHEE_VER)/lychee-aarch64-apple-darwin.tar.gz | tar -xzf - -C $(TOOLSDIR) --strip-components=1 lychee-aarch64-apple-darwin/lychee
+	$Q mv $(TOOLSDIR)/lychee $(LYCHEE)
 	$Q chmod +x $(LYCHEE)
 else
 	$Q echo "lychee is only available for linux and arm64 MacOS"

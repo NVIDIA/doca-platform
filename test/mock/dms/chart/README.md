@@ -27,4 +27,3 @@ A Helm chart for mock-dms
 | tolerations[1].effect | string | `"NoSchedule"` |  |
 | tolerations[1].key | string | `"node-role.kubernetes.io/control-plane"` |  |
 | tolerations[1].operator | string | `"Exists"` |  |
-

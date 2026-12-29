@@ -17,4 +17,3 @@ A Helm chart for Kubernetes that installs a daemonset which runs an image that i
 | cniInstaller.resources.requests.memory | string | `"128Mi"` |  |
 | cniInstaller.serviceAccount.annotations | object | `{}` |  |
 | imagePullSecrets | list | `[]` |  |
-

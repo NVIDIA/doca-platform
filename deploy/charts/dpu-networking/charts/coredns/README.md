@@ -31,4 +31,3 @@ CoreDNS serving a DPU cluster, running on the host cluster
 | upstreamNameservers | string | `"/etc/resolv.conf"` | upstream nameservers used for names outside clusterDomain. Defaults to the host cluster resolver configuration of the node CoreDNS runs on. |
 | volumeMounts | list | `[]` |  |
 | volumes | list | `[]` |  |
-

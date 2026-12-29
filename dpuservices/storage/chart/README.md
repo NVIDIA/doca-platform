@@ -179,4 +179,3 @@ A Helm chart for DPF storage subsystem
 | serviceDaemonSet.labels | object | `{}` |  |
 | serviceDaemonSet.resources | object | `{}` |  |
 | serviceDaemonSet.updateStrategy | object | `{}` |  |
-

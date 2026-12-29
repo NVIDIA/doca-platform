@@ -10,4 +10,3 @@ RBAC allowing Prometheus to scrape the DPU cluster control plane metrics endpoin
 |-----|------|---------|-------------|
 | deployDPUManifests | bool | `false` |  |
 | rbac.serviceAccountName | string | `"dpu-monitoring"` |  |
-

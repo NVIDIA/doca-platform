@@ -82,7 +82,7 @@ func (t *Tunnel) LocalPort() int {
 // Returns true if the tunnel is healthy, false if an error has occurred or a Close() has been issued.
 func (t *Tunnel) IsHealthy() bool {
 	select {
-	case <-t.errCh:
+	case <-t.errCh: //nolint:errcheck // Any error means the tunnel is unhealthy.
 		return false
 	case <-t.stopCh:
 		return false

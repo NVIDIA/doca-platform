@@ -103,7 +103,7 @@ esac
 			t.Cleanup(func() {
 				cancel()
 				select {
-				case <-done:
+				case <-done: //nolint:errcheck
 				case <-time.After(timeout):
 					t.Error("Run did not stop after cancellation")
 				}

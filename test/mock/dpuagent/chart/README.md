@@ -33,4 +33,3 @@ A Helm chart for mock-dpuagent, N simulated BlueField DPUs (Redfish BMC + dpu-ag
 | replicas | int | `1` | replicas is the number of simulated DPUs. Every pod is one DPU with its own pod IP as BMC IP. |
 | resources | object | `{"requests":{"cpu":"100m","memory":"64Mi"}}` | resources are the container resources of every mock DPU pod. The CPU request is sized for the short peaks between OS Installing and DPU Config rather than the idle average, see "Measured resource usage" in the README. |
 | tolerations | list | `[{"effect":"NoSchedule","key":"node-role.kubernetes.io/master","operator":"Exists"},{"effect":"NoSchedule","key":"node-role.kubernetes.io/control-plane","operator":"Exists"}]` | tolerations of the mock DPU pods. The defaults let them run on a kind control-plane node, which the e2e environment taints (ADD_CONTROL_PLANE_TAINTS); mock-dms carries the same two. |
-

@@ -26,4 +26,3 @@ SPIFFE CSI driver for DPUService workloads to mount the DPU agent Workload API
 | resources.registrar.limits.memory | string | `"32Mi"` |  |
 | resources.registrar.requests.cpu | string | `"10m"` |  |
 | resources.registrar.requests.memory | string | `"16Mi"` |  |
-

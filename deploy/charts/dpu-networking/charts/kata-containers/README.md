@@ -17,4 +17,3 @@ Kata Containers deployment for DPU nodes
 | nodeSelector | object | `{}` |  |
 | serviceAccount.annotations | object | `{}` |  |
 | shims.qemu.enabled | bool | `true` |  |
-

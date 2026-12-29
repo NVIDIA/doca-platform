@@ -86,7 +86,7 @@ func TestMainBootstrapAbortStartsWorkers(t *testing.T) {
 	t.Cleanup(func() {
 		_ = cmd.Process.Kill()
 		select {
-		case <-done:
+		case <-done: //nolint:errcheck
 		case <-time.After(5 * time.Second):
 			t.Error("agent process did not stop")
 		}

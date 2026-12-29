@@ -38,4 +38,3 @@ A Helm chart for Kubernetes
 | tracing.transport | string | `""` | transport is the OTLP transport used to export trace spans: "http" (default) or "grpc". |
 | volumeMounts | list | `[]` |  |
 | volumes | list | `[]` |  |
-

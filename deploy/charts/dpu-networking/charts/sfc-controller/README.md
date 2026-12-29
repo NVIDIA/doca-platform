@@ -36,4 +36,3 @@ A Helm chart for Kubernetes
 | tracing.recordUnchangedReconciles | bool | `false` | recordUnchangedReconciles exports the spans of reconciles that changed nothing on their object, did not fail and have no child spans. By default they are skipped. |
 | tracing.rolloutTimeout | string | `""` | rolloutTimeout is how long a change may take to become ready before its rollout span is exported as timed out, for example "30m". "0s" turns the timeout off. If empty, the controller's default of 1h is used. |
 | tracing.transport | string | `""` | transport is the OTLP transport used to export trace spans: "http" (default) or "grpc". |
-

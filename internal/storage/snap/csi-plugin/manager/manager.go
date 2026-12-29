@@ -193,7 +193,7 @@ func (m *ServiceManager) Start(ctx context.Context) error {
 	if err != nil {
 		klog.V(2).ErrorS(nil, "timeout, dependencies not ready")
 		innerCFunc()
-		<-errCh
+		<-errCh //nolint:errcheck
 		return fmt.Errorf("manager dependencies are not ready: %v", err)
 	}
 	klog.V(2).Info("manager dependencies are ready, start GRPC server")

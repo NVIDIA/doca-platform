@@ -24,7 +24,7 @@ fi
 
 CLUSTER_NAME="${CLUSTER_NAME:-"dpf-dev"}"
 KIND_BIN="${KIND_BIN:-"unknown"}"
-KIND_KUBERNETES_VERSION="${KIND_KUBERNETES_VERSION:-"v1.32.8"}"
+KIND_KUBERNETES_VERSION="${KIND_KUBERNETES_VERSION:-"v1.35.8"}"
 ADD_CONTROL_PLANE_TAINTS="${ADD_CONTROL_PLANE_TAINTS:-"false"}"
 # Use a port in the lower static band of the NodePort range to avoid collisions with
 # dynamically auto-assigned NodePorts, which are allocated from the upper band first.

@@ -148,13 +148,13 @@ The helmfiles are located at `deploy/helmfiles/` in the [DPF repository].
 
 This approach ensures consistent deployment across different environments and simplifies the installation process.
 
-The helmfile configuration is tested with Helm v3.18.3, helmfile v1.4.1 and the Helm plugins helm-diff 3.12.2 and
-helm-git 1.4.0. The plugins are required: `helmfile apply` uses helm-diff, and the `local-path-provisioner` chart is
+The helmfile configuration is tested with Helm v3.22.2, helmfile v1.9.0 and the Helm plugins helm-diff 3.15.16 and
+helm-git 1.5.2. The plugins are required: `helmfile apply` uses helm-diff, and the `local-path-provisioner` chart is
 pulled through helm-git. Install them and run the helmfile from `deploy/helmfiles/`:
 
 ```bash
-helm plugin install https://github.com/databus23/helm-diff --version 3.12.2
-helm plugin install https://github.com/aslafy-z/helm-git --version 1.4.0
+helm plugin install https://github.com/databus23/helm-diff --version 3.15.16
+helm plugin install https://github.com/aslafy-z/helm-git --version 1.5.2
 helmfile apply
 ```
 

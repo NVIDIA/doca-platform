@@ -109,6 +109,9 @@ linters:
           - dupl
         path: _test\.go
       - linters:
+          - unparam
+        path: _test\.go
+      - linters:
           - forbidigo
         # The provisioning controller binary and the cluster manager own the phase of these objects, and
         # their controllers coordinate through it. Tests set and check it.

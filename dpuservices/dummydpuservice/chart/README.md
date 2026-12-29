@@ -23,4 +23,3 @@ Dummydpuservice chart for Kubernetes
 | serviceDaemonSet.resources | object | `{}` |  |
 | serviceDaemonSet.updateStrategy | object | `{}` |  |
 | tolerations | list | `[]` |  |
-

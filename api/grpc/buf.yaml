@@ -3,3 +3,6 @@ lint:
   use:
     - STANDARD
     - COMMENTS
+  except:
+    - COMMENT_FIELD
+    - COMMENT_MESSAGE

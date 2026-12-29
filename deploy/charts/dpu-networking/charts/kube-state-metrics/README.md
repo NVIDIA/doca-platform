@@ -24,4 +24,3 @@ Kube-state-metrics for DPU custom resources
 | serviceAccount.name | string | `nil` |  |
 | volumeMounts | list | `[]` |  |
 | volumes | list | `[]` |  |
-

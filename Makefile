@@ -803,7 +803,7 @@ test-e2e: stern ## Run e2e tests
 # is written next to the artifacts instead of the default kubeconfig so kubectl keeps pointing at
 # the management cluster. clean-test-env deletes it together with the management cluster.
 TEST_DPU_CLUSTER_KUBECONFIG ?= $(ARTIFACTS_DIR)/$(TEST_DPU_CLUSTER_NAME).kubeconfig
-KIND_KUBERNETES_VERSION ?= v1.32.8
+KIND_KUBERNETES_VERSION ?= v1.35.8
 MOCK_DPUAGENT_REPLICAS ?= 2
 # The suite enables UEFI Secure Boot on the DPUSet so the Perform ARM Force Restart phase is covered;
 # that costs two Arm restarts at least 90 s apart per DPU. Set to true to skip it.

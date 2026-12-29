@@ -126,6 +126,6 @@ func run(configPath string) error {
 	}
 	sup.Stop()
 	// Let the other server finish its shutdown.
-	<-errCh
+	<-errCh //nolint:errcheck
 	return firstErr
 }

@@ -16,8 +16,7 @@ service IdentityService {
 // The StoragePlugin service provides APIs to manage storage devices.
 service StoragePluginService {
   // StoragePluginGetCapabilities returns the capabilities supported by the plugin.
-  rpc StoragePluginGetCapabilities(StoragePluginGetCapabilitiesRequest)
-      returns (StoragePluginGetCapabilitiesResponse);
+  rpc StoragePluginGetCapabilities(StoragePluginGetCapabilitiesRequest) returns (StoragePluginGetCapabilitiesResponse);
 
   // GetSNAPProvider retrieves the name of the SNAP provider used by the plugin.
   rpc GetSNAPProvider(GetSNAPProviderRequest) returns (GetSNAPProviderResponse);
@@ -33,7 +32,6 @@ service StoragePluginService {
 
   // ListDevices list all devices information
   rpc ListDevices(ListDevicesRequest) returns (ListDevicesResponse);
-
 }
 
 // GetPluginInfoRequest is used to request the plugin's information.
@@ -191,7 +189,6 @@ message ListDevicesRequest {
 }
 
 message ListDevicesResponse {
-
   message Entry {
     string volume_id = 1;
     string device_name = 2;

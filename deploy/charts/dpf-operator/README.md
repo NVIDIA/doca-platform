@@ -27,4 +27,3 @@ DPF Operator manages the lifecycle of a DOCA Platform Framework system.
 | kubeStateMetricsCRDMetrics | object | `{"enabled":true,"namespaceOverride":""}` | kubeStateMetricsCRDMetrics enables the kube-state-metrics custom resource state metrics. This is used to collect metrics for custom resources defined by the DPF Operator. |
 | prometheusSecureMetrics | object | `{"enabled":true}` | prometheusSecureMetrics enables the secure metrics endpoint for Prometheus. This is used to expose metrics securely for Prometheus scraping. |
 | tolerations | list | `[{"effect":"NoSchedule","key":"node-role.kubernetes.io/master","operator":"Exists"},{"effect":"NoSchedule","key":"node-role.kubernetes.io/control-plane","operator":"Exists"}]` | tolerations applied to the controller Pod. Defaults allow scheduling on tainted control-plane nodes. |
-
