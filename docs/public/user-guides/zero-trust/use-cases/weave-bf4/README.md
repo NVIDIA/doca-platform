@@ -704,7 +704,7 @@ Wait for the BlueFieldSoftware to be downloaded and ready before proceeding:
 
 ```shell
 ## Ensure the BlueFieldSoftware is ready
-kubectl wait --for=jsonpath='{.status.phase}'=Ready --namespace dpf-operator-system bluefieldsoftware bf4-$TAG --timeout=600s
+kubectl wait --for=condition=Ready --namespace dpf-operator-system bluefieldsoftware bf4-$TAG --timeout=600s
 ```
 
 ### 4. Populate DPUDevices with E/W Network values

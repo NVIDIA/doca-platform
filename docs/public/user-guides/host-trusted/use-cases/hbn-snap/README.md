@@ -1438,7 +1438,7 @@ These verification commands may need to be run multiple times to ensure the cond
 
 ```shell
 ## Ensure the BFB is ready
-kubectl wait --for=jsonpath='{.status.phase}'=Ready --namespace dpf-operator-system bfb bf-bundle-$TAG --timeout=600s
+kubectl wait --for=condition=Ready --namespace dpf-operator-system bfb bf-bundle-$TAG --timeout=600s
 ## Ensure the DPUServices are created and have been reconciled.
 kubectl wait --for=condition=ApplicationsReconciled --namespace dpf-operator-system dpuservices -l svc.dpu.nvidia.com/owned-by-dpudeployment=dpf-operator-system_hbn-snap
 ## Ensure the DPUServiceIPAMs have been reconciled
@@ -2501,7 +2501,7 @@ Verify the DPU and Service installation with:
 
 ```shell
 ## Ensure the BFB is ready
-kubectl wait --for=jsonpath='{.status.phase}'=Ready --namespace dpf-operator-system bfb bf-bundle-$TAG --timeout=600s
+kubectl wait --for=condition=Ready --namespace dpf-operator-system bfb bf-bundle-$TAG --timeout=600s
 ## Ensure the DPUServices are created and have been reconciled.
 kubectl wait --for=condition=ApplicationsReconciled --namespace dpf-operator-system dpuservices -l svc.dpu.nvidia.com/owned-by-dpudeployment=dpf-operator-system_hbn-snap
 ## Ensure the DPUServiceIPAMs have been reconciled

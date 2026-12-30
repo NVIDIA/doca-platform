@@ -557,7 +557,7 @@ kubectl wait --for=condition=ready --namespace dpf-operator-system dpuservicecha
 ## Ensure the DPUServiceInterfaces are ready
 kubectl wait --for=condition=ready --namespace dpf-operator-system dpuserviceinterface p0 p1 pf0hpf pf1hpf
 ## Ensure the BFB is ready
-kubectl wait --for=jsonpath='{.status.phase}'=Ready --namespace dpf-operator-system bfb bf-bundle-$TAG --timeout=600s
+kubectl wait --for=condition=Ready --namespace dpf-operator-system bfb bf-bundle-$TAG --timeout=600s
 ## Ensure the DPUs have the condition Initialized (this may take time)
 kubectl wait --for=condition=Initialized --namespace dpf-operator-system dpu --all
 ```
@@ -634,7 +634,7 @@ kubectl annotate dpunodes -n dpf-operator-system --all provisioning.dpu.nvidia.c
 After this is done, we should expect that all DPUs become Ready:
 
 ```shell
-kubectl wait --for="jsonpath={.status.phase}=Ready" --namespace dpf-operator-system dpu --all
+kubectl wait --for=condition=Ready --namespace dpf-operator-system dpu --all
 ```
 
 or with dpfctl:

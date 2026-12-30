@@ -1320,7 +1320,7 @@ Verify the DPU and Service installation with:
 
 ```shell
 ## Ensure the BFB is ready
-kubectl wait --for=jsonpath='{.status.phase}'=Ready --namespace dpf-operator-system bfb bf-bundle-$TAG --timeout=600s
+kubectl wait --for=condition=Ready --namespace dpf-operator-system bfb bf-bundle-$TAG --timeout=600s
 ## Ensure the DPUServices are created and have been reconciled.
 kubectl wait --for=condition=ApplicationsReconciled --namespace dpf-operator-system dpuservices -l svc.dpu.nvidia.com/owned-by-dpudeployment=dpf-operator-system_hbn-snap
 ## Ensure the DPUServiceIPAMs have been reconciled
@@ -1534,7 +1534,7 @@ kubectl annotate dpunodes -n dpf-operator-system --all provisioning.dpu.nvidia.c
 After this is done, we should expect that all DPUs become Ready:
 
 ```shell
-kubectl wait --for="jsonpath={.status.phase}=Ready" --namespace dpf-operator-system dpu --all
+kubectl wait --for=condition=Ready --namespace dpf-operator-system dpu --all
 ```
 
 or with dpfctl:
@@ -2591,7 +2591,7 @@ Verify the DPU and Service installation with:
 
 ```shell
 ## Ensure the BFB is ready
-kubectl wait --for=jsonpath='{.status.phase}'=Ready --namespace dpf-operator-system bfb bf-bundle-$TAG --timeout=600s
+kubectl wait --for=condition=Ready --namespace dpf-operator-system bfb bf-bundle-$TAG --timeout=600s
 ## Ensure the DPUServices are created and have been reconciled.
 kubectl wait --for=condition=ApplicationsReconciled --namespace dpf-operator-system dpuservices -l svc.dpu.nvidia.com/owned-by-dpudeployment=dpf-operator-system_hbn-snap
 ## Ensure the DPUServiceIPAMs have been reconciled
@@ -2711,7 +2711,7 @@ kubectl annotate dpunodes -n dpf-operator-system --all provisioning.dpu.nvidia.c
 After this is done, we should expect that all DPUs become Ready:
 
 ```shell
-kubectl wait --for="jsonpath={.status.phase}=Ready" --namespace dpf-operator-system dpu --all
+kubectl wait --for=condition=Ready --namespace dpf-operator-system dpu --all
 ```
 
 or with dpfctl:

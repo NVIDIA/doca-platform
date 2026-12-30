@@ -45,6 +45,8 @@ a step of the flow has finished, for example `Downloaded`, `OSInstalled` or `Pro
 **Abnormal** (`Error`, `XXXInProgress`, `XXXStalled`, `XXXBlocked`):
 True while something is wrong or an operation is running, False or absent otherwise, for example `FWBMCRShimStalled`. Where `Ready` is a summary, such a condition does not count toward it.
 
+To wait for a provisioning object, use the `Ready` condition, not `status.phase`. The two are stored in separate updates, so they can differ for a short time.
+
 #### DPU Example
 
 A provisioned DPU carries about twenty conditions. The ones below show each kind:
