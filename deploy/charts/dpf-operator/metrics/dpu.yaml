@@ -237,6 +237,7 @@
             - OutdatedDPUFlavor
             - OutdatedSecureBoot
             - OutdatedBlueFieldSoftware
+            - OutdatedDPUFlavorConfig
           path:
             - status
             - outdated

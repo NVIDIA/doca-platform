@@ -65,8 +65,12 @@ const (
 	// DPUSetNamespaceLabel is the label that indicates the namespace of the DPUSet.
 	DPUSetNamespaceLabel = DPUProvisioningPrefix + "dpuset-namespace"
 	// DPUSetInPlaceReconfigAnnotation starts one in-place reconfig round when its
-	// value is exactly "true". Any other value is ignored and left in place.
+	// value is "true" (only DPUs marked OutdatedDPUFlavorConfig) or "force" (all
+	// eligible non-disruptive DPUs). Any other value is ignored and left in place.
 	DPUSetInPlaceReconfigAnnotation = DPUProvisioningPrefix + "inplace-reconfig"
+	// DPUReconfigCompletedReason is set on DPUReconfiguring=False once a DPU
+	// returns to Ready after an in-place reconfiguration round.
+	DPUReconfigCompletedReason = "ReconfigCompleted"
 	// DPUSetCollisionLabelPrefix is the label that indicates that the DPU has a collision with another DPUSet.
 	// Full key format: provisioning.dpu.nvidia.com/collision-dpuset-<dpuSetName>
 	DPUSetCollisionLabelPrefix = DPUProvisioningPrefix + "collision-dpuset-"

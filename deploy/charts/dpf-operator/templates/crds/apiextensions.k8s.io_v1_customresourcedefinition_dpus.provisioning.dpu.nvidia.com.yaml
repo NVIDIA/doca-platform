@@ -378,9 +378,9 @@ spec:
                     description: |-
                       AppliedFlavorGeneration is the metadata.generation of the DPUFlavor this
                       Run() applied. Generation advances only with the spec, so it identifies
-                      the applied spec, not metadata-only writes. Debug only. It is not used to
-                      decide whether to start in-place reconfig. Zero means the agent has not
-                      reported an applied flavor yet.
+                      the applied spec, not metadata-only writes. Used by the DPUSet controller
+                      to detect config-only flavor drift (OutdatedDPUFlavorConfig). Zero means
+                      the agent has not reported an applied flavor yet.
                     format: int64
                     minimum: 1
                     type: integer
@@ -956,7 +956,7 @@ spec:
                     description: |-
                       InProgress permits the DPU controller to jump to Node Effect. It is
                       cleared when this DPU is Ready again for this round. Do not set it
-                      together with Outdated.
+                      together with a disruptive Outdated reason.
                     type: boolean
                   round:
                     description: |-
@@ -1110,19 +1110,22 @@ spec:
               outdated:
                 description: |-
                   Outdated, when present, indicates the DPU has drifted from its owning
-                  DPUSet's DPUTemplate and needs to be reprovisioned. Set by the DPUSet
-                  controller; absent when the DPU matches the template.
+                  DPUSet's DPUTemplate (disruptive, needs reprovisioning) or from its
+                  referenced DPUFlavor's spec (OutdatedDPUFlavorConfig, needs in-place
+                  reconfiguration). Set by the DPUSet controller; absent when up to date.
                 properties:
                   message:
                     description: |-
-                      Message is a human-readable summary that lists every drifted field,
-                      e.g. "DPU template has changed (BFB: bfb-v1 -> bfb-v2, DPUFlavor: ...)".
+                      Message is a human-readable summary that lists the detected drift,
+                      e.g. "DPU template has changed (BFB: bfb-v1 -> bfb-v2, DPUFlavor: ...)"
+                      or "DPUFlavor spec has changed (generation 1 -> 2).".
                     type: string
                   reason:
                     description: |-
-                      Reason is the machine-readable drift code (e.g. OutdatedBFB). When more
-                      than one template field has drifted, Reason reports the first in fixed
-                      precedence order: BFB -> DPUFlavor -> SecureBoot -> BlueFieldSoftware.
+                      Reason is the machine-readable drift code (e.g. OutdatedBFB or
+                      OutdatedDPUFlavorConfig). When more than one field has drifted, Reason
+                      reports the first in fixed precedence order: BFB -> DPUFlavor ->
+                      SecureBoot -> BlueFieldSoftware -> DPUFlavorConfig.
                     type: string
                   timeStamp:
                     description: |-

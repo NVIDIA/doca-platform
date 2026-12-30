@@ -32,7 +32,7 @@ const (
 	reconfigPendingReason = "ReconfigPending"
 	// reconfigCompletedReason is set on DPUReconfiguring=False once the DPU is
 	// Ready again for the round recorded in the condition message.
-	reconfigCompletedReason = "ReconfigCompleted"
+	reconfigCompletedReason = cutil.DPUReconfigCompletedReason
 )
 
 // StartInPlaceReconfig leaves a jumpable phase for Node Effect when DPUSet has

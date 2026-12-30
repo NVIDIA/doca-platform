@@ -25,9 +25,9 @@ Everything else — `nvconfig`, `grub` kernel parameters, `sysctl`, `systemdServ
 
 # What happens during a round
 
-**1.** You edit the DPUFlavor (or, in template mode, the DPUFlavorTemplate or a `DPUDevice`'s `spec.values`). Nothing happens yet; the DPUs stay `Ready`.
+**1.** You edit the DPUFlavor (or, in template mode, the DPUFlavorTemplate or a `DPUDevice`'s `spec.values`). Nothing starts reconfiguring yet; affected DPUs stay `Ready` and are marked with `status.outdated.reason=OutdatedDPUFlavorConfig` once their `DPUFlavor` spec generation differs from `status.agentStatus.appliedFlavorGeneration`.
 
-**2.** You annotate the DPUSet with `provisioning.dpu.nvidia.com/inplace-reconfig=true`. This starts a **round**.
+**2.** You annotate the DPUSet with `provisioning.dpu.nvidia.com/inplace-reconfig=true`. This starts a **round** targeting only the DPUs marked `OutdatedDPUFlavorConfig` (up-to-date DPUs stay `Ready`). Use `provisioning.dpu.nvidia.com/inplace-reconfig=force` instead to force reconfiguration of all eligible non-disruptive DPUs (for example after a ConfigMap-only change that does not bump `DPUFlavor.metadata.generation`).
 
 **3.** Member DPUs go through `Ready → Node Effect → DPU Config → (Host Network Configuration on host-trusted) → DPU Cluster Config → Service Readiness → Node Effect Removal → Ready`, at most `maxUnavailableDPUNodes` at a time. The install phases (`Initialize Interface`, `Config FW Parameters`, `Prepare BFB`, `OS Installing`) are skipped.
 
@@ -101,7 +101,7 @@ Annotate every generated DPUSet to reconfigure all DPUs of the deployment, or on
 
 ## Starting another round
 
-Edit the flavor again and re-annotate. Each round increments `status.dpuReconfig.round`. Annotating without any flavor change is allowed and simply re-applies the current flavor.
+Edit the flavor again and re-annotate. Each round increments `status.dpuReconfig.round`. Annotating with `inplace-reconfig=true` when no DPU is marked `OutdatedDPUFlavorConfig` leaves all DPUs `Ready` and removes the annotation; use `inplace-reconfig=force` to re-apply the current flavor on all eligible non-disruptive DPUs.
 
 # Observing progress
 
@@ -125,12 +125,12 @@ If a value fails to apply (for example an invalid `nvconfig` parameter), the aff
 
 # Notes and limitations
 
-* Only the exact annotation value `"true"` starts a round. Any other value is ignored and left in place.
+* Only the annotation values `"true"` (config-outdated DPUs only) and `"force"` (all eligible non-disruptive DPUs) start a round. Any other value is ignored and left in place.
 * Re-annotating while a round is already in flight is a no-op; wait until the controller removes the annotation before starting the next round.
 * A flavor edit made during a round is picked up by DPUs that start later (or by the next round). It does not restart DPUs whose reconfiguration is already running — unless an operation is retrying after a failure, in which case the agent fetches the latest flavor and restarts its configuration run when the generation changes.
 * Starting a round while a DPU is still in its first install does not skip the OS install. Its first `Ready` simply records the round as completed, because the first install already used the latest flavor.
 * If a DPU is outdated for disruptive reasons (for example a BFB change), the disruptive path wins: the DPU is deleted and reprovisioned instead of reconfigured in place.
 * `ovs.rawConfigScript` must be idempotent. DPF applies the script but does not tear down bridges, ports or flows left over from a previous script.
-* Changing only the payload of an agent-referenced ConfigMap takes effect only after the next round.
+* Changing only the payload of an agent-referenced ConfigMap does not bump `DPUFlavor.metadata.generation`, so use `provisioning.dpu.nvidia.com/inplace-reconfig=force` to apply it.
 * DPF verifies that values are applied, not that they are semantically correct for your workload.
 * A DPU that waits for its turn is recorded as completed without being reconfigured if the `lastTransitionTime` of its `Ready` condition moves to a time within the round while the DPU is ready. A DPU that only becomes not ready is not affected. This can happen when a waiting DPU becomes not ready and ready again, and when DPF is upgraded while a round is running. Let a round finish before upgrading DPF. To recover, wait until the round has finished and the skipped DPUs are `Ready`, then start another round: it reconfigures every eligible DPU again.

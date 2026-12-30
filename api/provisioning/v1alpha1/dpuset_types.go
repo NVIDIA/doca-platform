@@ -384,8 +384,10 @@ type DPUSetStatus struct {
 
 	// DPUReconfig is the in-place reconfig round owned by the DPUSet
 	// controller. The user starts a round with annotation
-	// provisioning.dpu.nvidia.com/inplace-reconfig=true.
-	// Nil means no round has started.
+	// provisioning.dpu.nvidia.com/inplace-reconfig=true (reconfigures DPUs
+	// marked OutdatedDPUFlavorConfig) or
+	// provisioning.dpu.nvidia.com/inplace-reconfig=force (reconfigures all
+	// eligible non-disruptive DPUs). Nil means no round has started.
 	// +optional
 	DPUReconfig *DPUSetReconfigStatus `json:"dpuReconfig,omitempty,omitzero"`
 }

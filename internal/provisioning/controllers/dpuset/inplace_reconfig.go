@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strconv"
 
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	cutil "github.com/nvidia/doca-platform/internal/provisioning/controllers/util"
@@ -31,22 +32,40 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
-// inPlaceReconfigTrue is the only annotation value that starts or continues a round.
-const inPlaceReconfigTrue = "true"
+const (
+	// inPlaceReconfigTrue starts or continues a round targeting only DPUs marked
+	// OutdatedDPUFlavorConfig.
+	inPlaceReconfigTrue = "true"
+	// inPlaceReconfigForce starts or continues a round targeting all eligible
+	// non-disruptive DPUs, even when they are not marked outdated (for example to
+	// pick up ConfigMap-only changes or force a re-apply).
+	inPlaceReconfigForce = "force"
+)
+
+type inPlaceReconfigMode int
+
+const (
+	inPlaceReconfigModeNone inPlaceReconfigMode = iota
+	inPlaceReconfigModeOutdated
+	inPlaceReconfigModeForce
+)
 
 // reconcileInPlaceReconfig runs one annotation round of in-place reconfig.
 //
-// The annotation must be exactly "true". A new round starts only while the
-// previous one is inactive. Ready DPUs that were already Ready before startedAt
-// take a slot from the same MaxUnavailableDPUNodes budget as disruptive deletes.
-// Host Network, DPU Cluster Config, Service Readiness, Node Effect Removal, and
-// Node Effect are already out of service, so they are marked without a new slot.
-// A DPU that first becomes Ready during the round is stamped complete and is not
-// jumped. The annotation is removed only after every member of this round has
-// finished. Removing it early stops new marks and lets in-flight DPUs finish.
-func (r *DPUSetReconciler) reconcileInPlaceReconfig(ctx context.Context, dpuSet *provisioningv1.DPUSet, totalDPUDevices int) error {
+// The annotation must be "true" (reconfigure only DPUs marked
+// OutdatedDPUFlavorConfig) or "force" (reconfigure all eligible non-disruptive
+// DPUs). A new round starts only while the previous one is inactive. Ready DPUs
+// that were already Ready before startedAt take a slot from the same
+// MaxUnavailableDPUNodes budget as disruptive deletes. Host Network, DPU Cluster
+// Config, Service Readiness, Node Effect Removal, and Node Effect are already out
+// of service, so they are marked without a new slot. A DPU that first becomes
+// Ready during a round is stamped complete and is not jumped. The annotation is
+// removed only after every member of this round has finished. Removing it early
+// stops new marks and lets in-flight DPUs finish.
+func (r *DPUSetReconciler) reconcileInPlaceReconfig(ctx context.Context, dpuSet *provisioningv1.DPUSet, totalDPUDevices int, outdatedStatus map[string]*provisioningv1.DPUOutdated) error {
 	logger := log.FromContext(ctx)
-	requested := inPlaceReconfigRequested(dpuSet)
+	mode := getInPlaceReconfigMode(dpuSet)
+	requested := mode != inPlaceReconfigModeNone
 	if !requested && !inPlaceRoundActive(dpuSet) {
 		return nil
 	}
@@ -58,9 +77,17 @@ func (r *DPUSetReconciler) reconcileInPlaceReconfig(ctx context.Context, dpuSet 
 	}
 	round := dpuSet.Status.DPUReconfig
 	// Fresh list: strategy may have deleted DPUs, and outdated was just written.
+	// Overlay the outdated status computed earlier in this reconcile so a lagging
+	// informer cache cannot hide a newly written (or cleared) Status.Outdated.
 	dpuMap, err := r.GetDPUsMap(ctx, dpuSet)
 	if err != nil {
 		return fmt.Errorf("list DPUs for in-place reconfig: %w", err)
+	}
+	for k, dpu := range dpuMap {
+		if desired, ok := outdatedStatus[dpu.Name]; ok {
+			dpu.Status.Outdated = desired
+			dpuMap[k] = dpu
+		}
 	}
 
 	dpus := sortedDPUs(dpuMap)
@@ -69,20 +96,19 @@ func (r *DPUSetReconciler) reconcileInPlaceReconfig(ctx context.Context, dpuSet 
 	freed := 0
 	planned := make([]plannedReconfig, len(dpus))
 	for i := range dpus {
-		planned[i] = planInPlaceCompletion(dpus[i], round.Round, *round.StartedAt, requested)
+		planned[i] = planInPlaceCompletion(dpus[i], round.Round, *round.StartedAt, mode)
 		if completionFreedSlot(dpus[i], planned[i].next) {
 			freed++
 		}
 	}
 	slots := inPlaceReadySlots(r.Options.MaxUnavailableDPUNodes, totalDPUDevices, dpus, freed)
 
-	allowStart := requested
 	for i := range dpus {
 		if planned[i].next != nil {
 			continue
 		}
 		var used int
-		planned[i], used = planInPlaceStart(dpus[i], round.Round, *round.StartedAt, allowStart, slots)
+		planned[i], used = planInPlaceStart(dpus[i], round.Round, *round.StartedAt, mode, slots)
 		slots -= used
 	}
 
@@ -96,15 +122,15 @@ func (r *DPUSetReconciler) reconcileInPlaceReconfig(ctx context.Context, dpuSet 
 	}
 
 	wasActiveAfter := inPlaceRoundActive(dpuSet)
-	finishInPlaceRound(dpuSet, requested, planned)
+	finishInPlaceRound(dpuSet, mode, planned)
 	if wasActiveAfter && !inPlaceRoundActive(dpuSet) {
 		logger.Info("Finished in-place reconfig round", "round", dpuSet.Status.DPUReconfig.Round)
 	}
 	return nil
 }
 
-// ensureInPlaceRound opens a round when the annotation is "true" and no round is
-// active. An already active round is left at its current number.
+// ensureInPlaceRound opens a round when the annotation is "true" or "force" and
+// no round is active. An already active round is left at its current number.
 func ensureInPlaceRound(dpuSet *provisioningv1.DPUSet, requested bool) {
 	if inPlaceRoundActive(dpuSet) {
 		if dpuSet.Status.DPUReconfig.StartedAt == nil {
@@ -126,30 +152,37 @@ func ensureInPlaceRound(dpuSet *provisioningv1.DPUSet, requested bool) {
 }
 
 // finishInPlaceRound closes the round on the in-memory DPUSet. While the annotation
-// is still "true", it is removed only after every member has finished. If the user
-// removed it, or left another value, in-flight DPUs must finish first and the round
-// number stays unchanged.
-func finishInPlaceRound(dpuSet *provisioningv1.DPUSet, requested bool, planned []plannedReconfig) {
+// is still "true" or "force", it is removed only after every member has finished.
+// If the user removed it, or left another value, in-flight DPUs must finish first
+// and the round number stays unchanged.
+func finishInPlaceRound(dpuSet *provisioningv1.DPUSet, mode inPlaceReconfigMode, planned []plannedReconfig) {
 	if dpuSet.Status.DPUReconfig == nil {
 		return
 	}
-	if requested {
-		if !roundHasOutstandingMember(planned, dpuSet.Status.DPUReconfig.Round, *dpuSet.Status.DPUReconfig.StartedAt) {
+	if mode != inPlaceReconfigModeNone {
+		if !roundHasOutstandingMember(planned, dpuSet.Status.DPUReconfig.Round, *dpuSet.Status.DPUReconfig.StartedAt, mode) {
 			clearInPlaceAnnotation(dpuSet)
 			dpuSet.Status.DPUReconfig.Active = ptr.To(false)
 		}
 		return
 	}
-	// The user removed the annotation, or left a value other than "true".
+	// The user removed the annotation, or left a value other than "true"/"force".
 	// In-flight DPUs may finish; everyone else keeps the previous completedRound.
 	if !roundHasInProgress(planned) {
 		dpuSet.Status.DPUReconfig.Active = ptr.To(false)
 	}
 }
 
-// inPlaceReconfigRequested reports whether the annotation value is exactly "true".
-func inPlaceReconfigRequested(dpuSet *provisioningv1.DPUSet) bool {
-	return dpuSet.Annotations[cutil.DPUSetInPlaceReconfigAnnotation] == inPlaceReconfigTrue
+// getInPlaceReconfigMode parses the DPUSet in-place reconfig annotation.
+func getInPlaceReconfigMode(dpuSet *provisioningv1.DPUSet) inPlaceReconfigMode {
+	switch dpuSet.Annotations[cutil.DPUSetInPlaceReconfigAnnotation] {
+	case inPlaceReconfigTrue:
+		return inPlaceReconfigModeOutdated
+	case inPlaceReconfigForce:
+		return inPlaceReconfigModeForce
+	default:
+		return inPlaceReconfigModeNone
+	}
 }
 
 // inPlaceRoundActive reports whether a round is open. A nil status or a nil Active
@@ -228,16 +261,16 @@ func (p plannedReconfig) effective() *provisioningv1.DPUReconfigStatus {
 }
 
 // planInPlaceCompletion records transitions that do not start a new jump:
-// disruptive DPUs drop inProgress, a DPU that has returned to Ready finishes,
-// and a DPU that first becomes Ready during the round is stamped complete.
-// A nil next means this pass does not change status.
-func planInPlaceCompletion(dpu provisioningv1.DPU, round int32, startedAt metav1.Time, stampFirstReady bool) plannedReconfig {
+// disruptively outdated DPUs drop inProgress, a DPU that has returned to Ready
+// finishes, and a DPU that first becomes Ready during the round is stamped
+// complete. A nil next means this pass does not change status.
+func planInPlaceCompletion(dpu provisioningv1.DPU, round int32, startedAt metav1.Time, mode inPlaceReconfigMode) plannedReconfig {
 	plan := plannedReconfig{dpu: dpu}
 	if !dpu.DeletionTimestamp.IsZero() || !agentSupportsInPlace(&dpu) {
 		return plan
 	}
 	current := dpu.Status.DPUReconfig
-	if dpu.Status.Outdated != nil {
+	if isDisruptivelyOutdated(&dpu) {
 		if reconfigInProgress(current) {
 			next := cloneReconfig(current)
 			next.InProgress = ptr.To(false)
@@ -245,16 +278,20 @@ func planInPlaceCompletion(dpu provisioningv1.DPU, round int32, startedAt metav1
 		}
 		return plan
 	}
-	if reconfigInProgress(current) && readyAtOrAfter(dpu, startedAt) {
+	if reconfigInProgress(current) && reconfigCompletedForRound(dpu, round, startedAt) {
 		next := cloneReconfig(current)
 		next.InProgress = ptr.To(false)
 		next.CompletedRound = round
 		plan.next = next
 		return plan
 	}
-	// First Ready during an open round is recorded and not jumped. After the user
-	// removes the annotation, leave completedRound unchanged for DPUs that never started.
-	if stampFirstReady && !reconfigInProgress(current) && completedRound(current) < round && readyAtOrAfter(dpu, startedAt) {
+	// First Ready during an open "force" round is recorded and not jumped as long
+	// as the DPU is not config-outdated. A config-outdated DPU that reaches Ready
+	// during a round still ran an older DPUFlavor generation and must be
+	// reconfigured instead of stamped complete. Under "true" mode, up-to-date DPUs
+	// are not round members at all, so no stamp is needed.
+	if mode == inPlaceReconfigModeForce && !isConfigOutdated(&dpu) &&
+		!reconfigInProgress(current) && completedRound(current) < round && readyAtOrAfter(dpu, startedAt) {
 		next := cloneReconfig(current)
 		next.CompletedRound = round
 		plan.next = next
@@ -263,17 +300,28 @@ func planInPlaceCompletion(dpu provisioningv1.DPU, round int32, startedAt metav1
 }
 
 // planInPlaceStart marks a DPU that still belongs to this round. The returned
-// slot count is 1 only for a Ready DPU that was already Ready before startedAt.
-func planInPlaceStart(dpu provisioningv1.DPU, round int32, startedAt metav1.Time, allowStart bool, slots int) (plannedReconfig, int) {
+// slot count is 1 only for a Ready DPU that consumes a MaxUnavailableDPUNodes
+// slot.
+func planInPlaceStart(dpu provisioningv1.DPU, round int32, startedAt metav1.Time, mode inPlaceReconfigMode, slots int) (plannedReconfig, int) {
 	plan := plannedReconfig{dpu: dpu}
-	if !allowStart || !dpu.DeletionTimestamp.IsZero() || dpu.Status.Outdated != nil || !agentSupportsInPlace(&dpu) {
+	if mode == inPlaceReconfigModeNone || !dpu.DeletionTimestamp.IsZero() || isDisruptivelyOutdated(&dpu) || !agentSupportsInPlace(&dpu) {
+		return plan, 0
+	}
+	if mode == inPlaceReconfigModeOutdated && !isConfigOutdated(&dpu) {
 		return plan, 0
 	}
 	current := dpu.Status.DPUReconfig
-	if reconfigInProgress(current) || completedRound(current) >= round || createdAfterRound(dpu, startedAt) {
+	if reconfigInProgress(current) || completedRound(current) >= round {
 		return plan, 0
 	}
-	if readyBeforeRound(dpu, startedAt) {
+	if createdAfterRound(dpu, startedAt) && !isConfigOutdated(&dpu) {
+		return plan, 0
+	}
+	readyEligible := readyBeforeRound(dpu, startedAt)
+	if !readyEligible && isConfigOutdated(&dpu) {
+		_, readyEligible = readyConditionTime(dpu)
+	}
+	if readyEligible {
 		if slots <= 0 {
 			return plan, 0
 		}
@@ -344,9 +392,9 @@ func (r *DPUSetReconciler) patchDPUReconfig(ctx context.Context, plan *plannedRe
 
 // roundHasOutstandingMember reports whether any owned DPU still has to finish
 // this round before the annotation can be removed.
-func roundHasOutstandingMember(planned []plannedReconfig, round int32, startedAt metav1.Time) bool {
+func roundHasOutstandingMember(planned []plannedReconfig, round int32, startedAt metav1.Time, mode inPlaceReconfigMode) bool {
 	for i := range planned {
-		if blocksRound(&planned[i].dpu, planned[i].effective(), round, startedAt) {
+		if blocksRound(&planned[i].dpu, planned[i].effective(), round, startedAt, mode) {
 			return true
 		}
 	}
@@ -354,7 +402,7 @@ func roundHasOutstandingMember(planned []plannedReconfig, round int32, startedAt
 }
 
 // roundHasInProgress reports whether a DPU that still exists is marked inProgress.
-// Used when the annotation is no longer "true" and only in-flight DPUs keep the round open.
+// Used when the annotation is no longer "true"/"force" and only in-flight DPUs keep the round open.
 func roundHasInProgress(planned []plannedReconfig) bool {
 	for i := range planned {
 		if planned[i].dpu.DeletionTimestamp.IsZero() && reconfigInProgress(planned[i].effective()) {
@@ -365,17 +413,22 @@ func roundHasInProgress(planned []plannedReconfig) bool {
 }
 
 // blocksRound reports whether this DPU must finish the round before the annotation
-// is removed. Old agents, deleting DPUs, disruptive DPUs, and first-time installs
-// are not members. A DPU created after the round started joins only by being
-// stamped on its first Ready, which already sets completedRound.
-func blocksRound(dpu *provisioningv1.DPU, reconfig *provisioningv1.DPUReconfigStatus, round int32, startedAt metav1.Time) bool {
-	if !dpu.DeletionTimestamp.IsZero() || dpu.Status.Outdated != nil || !agentSupportsInPlace(dpu) {
+// is removed. Old agents, deleting DPUs, disruptively outdated DPUs, and
+// first-time installs are not members. Under "true" mode, DPUs that are neither
+// in-flight nor marked OutdatedDPUFlavorConfig are also excluded. A DPU created
+// after the round started joins only by being stamped on its first Ready, which
+// already sets completedRound.
+func blocksRound(dpu *provisioningv1.DPU, reconfig *provisioningv1.DPUReconfigStatus, round int32, startedAt metav1.Time, mode inPlaceReconfigMode) bool {
+	if !dpu.DeletionTimestamp.IsZero() || isDisruptivelyOutdated(dpu) || !agentSupportsInPlace(dpu) {
 		return false
 	}
 	if completedRound(reconfig) == round || reconfigInProgress(reconfig) {
 		return reconfigInProgress(reconfig)
 	}
-	if createdAfterRound(*dpu, startedAt) {
+	if mode == inPlaceReconfigModeOutdated && !isConfigOutdated(dpu) {
+		return false
+	}
+	if createdAfterRound(*dpu, startedAt) && !isConfigOutdated(dpu) {
 		return false
 	}
 	if completedRound(reconfig) == 0 && !phaseJoinsRound(dpu.Status.Phase) {
@@ -486,6 +539,34 @@ func readyAtOrAfter(dpu provisioningv1.DPU, startedAt metav1.Time) bool {
 		return false
 	}
 	return !transition.Time.Before(startedAt.Time)
+}
+
+// reconfigCompletedForRound reports whether an inProgress DPU has returned to
+// Ready after completing this round. The DPU controller writes
+// DPUReconfiguring=False with Reason=ReconfigCompleted and Message=<round> when
+// returning to Ready (which also handles a second flavor edit during the round).
+// Otherwise, returning to Ready at or after startedAt counts as complete only
+// once config drift is cleared, so a config-outdated DPU that reached its first
+// Ready after startedAt and was just marked inProgress is not completed before
+// the DPU controller jumps it.
+func reconfigCompletedForRound(dpu provisioningv1.DPU, round int32, startedAt metav1.Time) bool {
+	if _, ready := readyConditionTime(dpu); !ready {
+		return false
+	}
+	if reconfigConditionCompleted(&dpu.Status, round) {
+		return true
+	}
+	return readyAtOrAfter(dpu, startedAt) && !isConfigOutdated(&dpu)
+}
+
+// reconfigConditionCompleted reports whether the DPUReconfiguring condition
+// records completion for the requested round.
+func reconfigConditionCompleted(status *provisioningv1.DPUStatus, round int32) bool {
+	_, cond := cutil.GetDPUCondition(status, provisioningv1.DPUCondReconfiguring.String())
+	if cond == nil || cond.Status != metav1.ConditionFalse || cond.Reason != cutil.DPUReconfigCompletedReason {
+		return false
+	}
+	return cond.Message == strconv.FormatInt(int64(round), 10)
 }
 
 // createdAfterRound reports a DPU that did not exist when this round started.

@@ -449,12 +449,16 @@ type DPUSpec struct {
 }
 
 // Reasons reported on DPUStatus.Outdated.Reason. Exactly one of these is set
-// at a time, corresponding to the first-precedence diverged template field.
+// at a time, corresponding to the first-precedence diverged field.
+// The first four indicate disruptive drift requiring reprovisioning;
+// DPUOutdatedReasonDPUFlavorConfig indicates config-only DPUFlavor spec drift
+// that can be applied via in-place reconfiguration.
 const (
 	DPUOutdatedReasonBFB               = "OutdatedBFB"
 	DPUOutdatedReasonDPUFlavor         = "OutdatedDPUFlavor"
 	DPUOutdatedReasonSecureBoot        = "OutdatedSecureBoot"
 	DPUOutdatedReasonBlueFieldSoftware = "OutdatedBlueFieldSoftware"
+	DPUOutdatedReasonDPUFlavorConfig   = "OutdatedDPUFlavorConfig"
 )
 
 // DPUReasonWaitingForBFBRegistry is the reason of the BFBPrepared condition
@@ -463,23 +467,25 @@ const (
 const DPUReasonWaitingForBFBRegistry = "WaitingForBFBRegistry"
 
 // DPUOutdated reports that the DPU has drifted from its owning DPUSet's
-// DPUTemplate in a way that requires the DPU to be reprovisioned. The struct
-// is presence-based: when the DPU matches the template, DPUStatus.Outdated is
-// nil. The DPUSet controller is the sole writer.
+// DPUTemplate or its referenced DPUFlavor's spec. The struct is presence-based:
+// when the DPU matches the template and applied flavor generation,
+// DPUStatus.Outdated is nil. The DPUSet controller is the sole writer.
 type DPUOutdated struct {
 	// TimeStamp records when this drift was first observed for the current
 	// Reason. It is preserved across reconciles as long as Reason is unchanged.
 	// +required
 	TimeStamp metav1.Time `json:"timeStamp"`
 
-	// Reason is the machine-readable drift code (e.g. OutdatedBFB). When more
-	// than one template field has drifted, Reason reports the first in fixed
-	// precedence order: BFB -> DPUFlavor -> SecureBoot -> BlueFieldSoftware.
+	// Reason is the machine-readable drift code (e.g. OutdatedBFB or
+	// OutdatedDPUFlavorConfig). When more than one field has drifted, Reason
+	// reports the first in fixed precedence order: BFB -> DPUFlavor ->
+	// SecureBoot -> BlueFieldSoftware -> DPUFlavorConfig.
 	// +required
 	Reason string `json:"reason"`
 
-	// Message is a human-readable summary that lists every drifted field,
-	// e.g. "DPU template has changed (BFB: bfb-v1 -> bfb-v2, DPUFlavor: ...)".
+	// Message is a human-readable summary that lists the detected drift,
+	// e.g. "DPU template has changed (BFB: bfb-v1 -> bfb-v2, DPUFlavor: ...)"
+	// or "DPUFlavor spec has changed (generation 1 -> 2).".
 	// +required
 	Message string `json:"message"`
 }
@@ -489,7 +495,7 @@ type DPUOutdated struct {
 type DPUReconfigStatus struct {
 	// InProgress permits the DPU controller to jump to Node Effect. It is
 	// cleared when this DPU is Ready again for this round. Do not set it
-	// together with Outdated.
+	// together with a disruptive Outdated reason.
 	// +optional
 	InProgress *bool `json:"inProgress,omitempty"`
 
@@ -525,8 +531,9 @@ type DPUStatus struct {
 	PreviousPhase DPUPhase `json:"previousPhase,omitempty"`
 
 	// Outdated, when present, indicates the DPU has drifted from its owning
-	// DPUSet's DPUTemplate and needs to be reprovisioned. Set by the DPUSet
-	// controller; absent when the DPU matches the template.
+	// DPUSet's DPUTemplate (disruptive, needs reprovisioning) or from its
+	// referenced DPUFlavor's spec (OutdatedDPUFlavorConfig, needs in-place
+	// reconfiguration). Set by the DPUSet controller; absent when up to date.
 	// +optional
 	Outdated *DPUOutdated `json:"outdated,omitempty"`
 
@@ -835,9 +842,9 @@ type AgentStatus struct {
 
 	// AppliedFlavorGeneration is the metadata.generation of the DPUFlavor this
 	// Run() applied. Generation advances only with the spec, so it identifies
-	// the applied spec, not metadata-only writes. Debug only. It is not used to
-	// decide whether to start in-place reconfig. Zero means the agent has not
-	// reported an applied flavor yet.
+	// the applied spec, not metadata-only writes. Used by the DPUSet controller
+	// to detect config-only flavor drift (OutdatedDPUFlavorConfig). Zero means
+	// the agent has not reported an applied flavor yet.
 	// +optional
 	// +kubebuilder:validation:Minimum=1
 	AppliedFlavorGeneration int64 `json:"appliedFlavorGeneration,omitempty"`

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
+	cutil "github.com/nvidia/doca-platform/internal/provisioning/controllers/util"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -100,6 +101,27 @@ func (f *outdatedFixture) reloadDPU(name string) *provisioningv1.DPU {
 	return dpu
 }
 
+// reconcileOutdated reconciles DPU outdated status and returns the computed map.
+func (f *outdatedFixture) reconcileOutdated(dpuMap map[string]provisioningv1.DPU, templateEvals map[string]templateEval) map[string]*provisioningv1.DPUOutdated {
+	outdated, err := f.reconciler.reconcileDPUOutdatedStatus(f.ctx, f.dpuSet, dpuMap, nil, templateEvals)
+	Expect(err).NotTo(HaveOccurred())
+	return outdated
+}
+
+// patchDPUStatus applies mutate to dpu's status via a merge patch.
+func (f *outdatedFixture) patchDPUStatus(dpu *provisioningv1.DPU, mutate func(*provisioningv1.DPU)) {
+	base := dpu.DeepCopy()
+	mutate(dpu)
+	Expect(f.reconciler.Status().Patch(f.ctx, dpu, client.MergeFrom(base))).To(Succeed())
+}
+
+// patchDPUSet applies mutate to f.dpuSet via a merge patch.
+func (f *outdatedFixture) patchDPUSet(mutate func(*provisioningv1.DPUSet)) {
+	base := f.dpuSet.DeepCopy()
+	mutate(f.dpuSet)
+	Expect(f.reconciler.Patch(f.ctx, f.dpuSet, client.MergeFrom(base))).To(Succeed())
+}
+
 func newOutdatedTestDPU(name, deviceName, bfb, flavor string) *provisioningv1.DPU {
 	return &provisioningv1.DPU{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNamespace},
@@ -119,7 +141,7 @@ var _ = Describe("DPUSetReconciler reconcileDPUOutdatedStatus", func() {
 			dpu := newOutdatedTestDPU("dpu-1", "dev-1", "bfb-v1", "flavor-a")
 			f := newOutdatedFixture(provisioningv1.OnDeleteStrategyType, dpu)
 
-			Expect(f.reconciler.reconcileDPUOutdatedStatus(f.ctx, f.dpuSet, f.dpuMap(), nil, nil)).To(Succeed())
+			f.reconcileOutdated(f.dpuMap(), nil)
 
 			got := f.reloadDPU("dpu-1")
 			Expect(got.Status.Outdated).ToNot(BeNil())
@@ -139,7 +161,7 @@ var _ = Describe("DPUSetReconciler reconcileDPUOutdatedStatus", func() {
 			f := newOutdatedFixture(provisioningv1.OnDeleteStrategyType, dpu)
 			Expect(f.reconciler.Status().Update(f.ctx, dpu)).To(Succeed())
 
-			Expect(f.reconciler.reconcileDPUOutdatedStatus(f.ctx, f.dpuSet, f.dpuMap(), nil, nil)).To(Succeed())
+			f.reconcileOutdated(f.dpuMap(), nil)
 
 			got := f.reloadDPU("dpu-2")
 			Expect(got.Status.Outdated).To(BeNil())
@@ -150,7 +172,7 @@ var _ = Describe("DPUSetReconciler reconcileDPUOutdatedStatus", func() {
 			f := newOutdatedFixture(provisioningv1.OnDeleteStrategyType, dpu)
 			initial := f.reloadDPU("dpu-3")
 
-			Expect(f.reconciler.reconcileDPUOutdatedStatus(f.ctx, f.dpuSet, f.dpuMap(), nil, nil)).To(Succeed())
+			f.reconcileOutdated(f.dpuMap(), nil)
 
 			got := f.reloadDPU("dpu-3")
 			Expect(got.ResourceVersion).To(Equal(initial.ResourceVersion), "DPU must not be patched when no change is needed")
@@ -164,7 +186,7 @@ var _ = Describe("DPUSetReconciler reconcileDPUOutdatedStatus", func() {
 			dpu.Finalizers = []string{"test-finalizer"}
 			f := newOutdatedFixture(provisioningv1.OnDeleteStrategyType, dpu)
 
-			Expect(f.reconciler.reconcileDPUOutdatedStatus(f.ctx, f.dpuSet, f.dpuMap(), nil, nil)).To(Succeed())
+			f.reconcileOutdated(f.dpuMap(), nil)
 
 			got := f.reloadDPU("dpu-4")
 			Expect(got.Status.Outdated).To(BeNil())
@@ -176,7 +198,7 @@ var _ = Describe("DPUSetReconciler reconcileDPUOutdatedStatus", func() {
 			dpu := newOutdatedTestDPU("dpu-5", "dev-5", "bfb-v1", "flavor-a")
 			f := newOutdatedFixture(provisioningv1.RollingUpdateStrategyType, dpu)
 
-			Expect(f.reconciler.reconcileDPUOutdatedStatus(f.ctx, f.dpuSet, f.dpuMap(), nil, nil)).To(Succeed())
+			f.reconcileOutdated(f.dpuMap(), nil)
 
 			got := f.reloadDPU("dpu-5")
 			Expect(got.Status.Outdated).ToNot(BeNil())
@@ -191,7 +213,7 @@ var _ = Describe("DPUSetReconciler reconcileDPUOutdatedStatus", func() {
 			f := newOutdatedFixture(provisioningv1.OnDeleteStrategyType, dpu)
 			// Template currently has bfb-v2 + flavor-a, so DPU diverges on both.
 
-			Expect(f.reconciler.reconcileDPUOutdatedStatus(f.ctx, f.dpuSet, f.dpuMap(), nil, nil)).To(Succeed())
+			f.reconcileOutdated(f.dpuMap(), nil)
 
 			got := f.reloadDPU("dpu-7")
 			Expect(got.Status.Outdated).ToNot(BeNil())
@@ -216,7 +238,7 @@ var _ = Describe("DPUSetReconciler reconcileDPUOutdatedStatus", func() {
 			f := newOutdatedFixture(provisioningv1.OnDeleteStrategyType, dpu)
 			Expect(f.reconciler.Status().Update(f.ctx, dpu)).To(Succeed())
 
-			Expect(f.reconciler.reconcileDPUOutdatedStatus(f.ctx, f.dpuSet, f.dpuMap(), nil, nil)).To(Succeed())
+			f.reconcileOutdated(f.dpuMap(), nil)
 
 			got := f.reloadDPU("dpu-8")
 			Expect(got.Status.Outdated).ToNot(BeNil())
@@ -235,7 +257,7 @@ var _ = Describe("DPUSetReconciler reconcileDPUOutdatedStatus", func() {
 
 			f := newOutdatedFixture(provisioningv1.OnDeleteStrategyType, outdated, matching)
 
-			Expect(f.reconciler.reconcileDPUOutdatedStatus(f.ctx, f.dpuSet, f.dpuMap(), nil, nil)).To(Succeed())
+			f.reconcileOutdated(f.dpuMap(), nil)
 
 			gotOutdated := f.reloadDPU("dpu-9a")
 			Expect(gotOutdated.Status.Outdated).ToNot(BeNil())
@@ -259,7 +281,7 @@ var _ = Describe("DPUSetReconciler reconcileDPUOutdatedStatus", func() {
 			// Remove the DPU from the API server after capturing the snapshot.
 			Expect(f.reconciler.Delete(f.ctx, deleted)).To(Succeed())
 
-			Expect(f.reconciler.reconcileDPUOutdatedStatus(f.ctx, f.dpuSet, snapshot, nil, nil)).To(Succeed())
+			f.reconcileOutdated(snapshot, nil)
 
 			gotSurvivor := f.reloadDPU("dpu-alive")
 			Expect(gotSurvivor.Status.Outdated).ToNot(BeNil())
@@ -276,7 +298,7 @@ var _ = Describe("DPUSetReconciler reconcileDPUOutdatedStatus", func() {
 			f := newOutdatedFixture(provisioningv1.OnDeleteStrategyType, dpu)
 			f.dpuSet.Spec.DPUTemplate.Spec.SecureBoot = ptr.To(true)
 
-			Expect(f.reconciler.reconcileDPUOutdatedStatus(f.ctx, f.dpuSet, f.dpuMap(), nil, nil)).To(Succeed())
+			f.reconcileOutdated(f.dpuMap(), nil)
 
 			got := f.reloadDPU("dpu-10")
 			Expect(got.Status.Outdated).ToNot(BeNil())
@@ -300,7 +322,7 @@ var _ = Describe("DPUSetReconciler reconcileDPUOutdatedStatus", func() {
 			f := newOutdatedFixture(provisioningv1.OnDeleteStrategyType, dpu)
 			Expect(f.reconciler.Status().Update(f.ctx, dpu)).To(Succeed())
 
-			Expect(f.reconciler.reconcileDPUOutdatedStatus(f.ctx, f.dpuSet, f.dpuMap(), nil, nil)).To(Succeed())
+			f.reconcileOutdated(f.dpuMap(), nil)
 
 			got := f.reloadDPU("dpu-11")
 			Expect(got.Status.Outdated).ToNot(BeNil())
@@ -321,12 +343,223 @@ var _ = Describe("DPUSetReconciler reconcileDPUOutdatedStatus", func() {
 			f := newOutdatedFixture(provisioningv1.OnDeleteStrategyType, dpu)
 			Expect(f.reconciler.Status().Update(f.ctx, dpu)).To(Succeed())
 
-			Expect(f.reconciler.reconcileDPUOutdatedStatus(f.ctx, f.dpuSet, f.dpuMap(), nil, nil)).To(Succeed())
+			f.reconcileOutdated(f.dpuMap(), nil)
 
 			got := f.reloadDPU("dpu-12")
 			Expect(got.Status.Outdated).ToNot(BeNil())
 			Expect(got.Status.Outdated.Reason).To(Equal(provisioningv1.DPUOutdatedReasonBFB))
 			Expect(got.Status.Outdated.TimeStamp.After(original.Time)).To(BeTrue(), "TimeStamp should advance when Reason changes")
+		})
+	})
+
+	Context("config-only DPUFlavor spec drift", func() {
+		It("sets OutdatedDPUFlavorConfig when DPUFlavor generation exceeds AppliedFlavorGeneration and clears once applied", func() {
+			dpu := newOutdatedTestDPU("dpu-cfg-1", "dev-cfg-1", "bfb-v2", "flavor-a")
+			f := newOutdatedFixture(provisioningv1.OnDeleteStrategyType, dpu)
+			f.patchDPUStatus(dpu, func(d *provisioningv1.DPU) {
+				d.Status.AgentStatus = &provisioningv1.AgentStatus{
+					Version:                 "v30.0.1",
+					AppliedFlavorGeneration: 1,
+				}
+			})
+
+			flavor := &provisioningv1.DPUFlavor{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:       "flavor-a",
+					Namespace:  testNamespace,
+					Generation: 2,
+				},
+			}
+			Expect(f.reconciler.Create(f.ctx, flavor)).To(Succeed())
+
+			f.reconcileOutdated(f.dpuMap(), nil)
+
+			got := f.reloadDPU("dpu-cfg-1")
+			Expect(got.Status.Outdated).ToNot(BeNil())
+			Expect(got.Status.Outdated.Reason).To(Equal(provisioningv1.DPUOutdatedReasonDPUFlavorConfig))
+			Expect(got.Status.Outdated.Message).To(ContainSubstring("generation 1 -> 2"))
+
+			// Once the agent applies generation 2, outdated clears.
+			f.patchDPUStatus(got, func(d *provisioningv1.DPU) {
+				d.Status.AgentStatus.AppliedFlavorGeneration = 2
+			})
+			f.reconcileOutdated(map[string]provisioningv1.DPU{
+				got.Spec.DPUDeviceName: *got,
+			}, nil)
+
+			cleared := f.reloadDPU("dpu-cfg-1")
+			Expect(cleared.Status.Outdated).To(BeNil())
+		})
+
+		It("uses updatedFlavorGeneration from templateEvals on the same reconcile before cache sync", func() {
+			dpu := newOutdatedTestDPU("dpu-cfg-tmpl", "dev-cfg-tmpl", "bfb-v2", "dpu-cfg-tmpl")
+			f := newOutdatedFixture(provisioningv1.OnDeleteStrategyType, dpu)
+			f.dpuSet.Spec.DPUTemplate.Spec.DPUFlavor = nil
+			f.dpuSet.Spec.DPUTemplate.Spec.DPUFlavorTemplate = ptr.To("tmpl-a")
+			f.patchDPUStatus(dpu, func(d *provisioningv1.DPU) {
+				d.Status.AgentStatus = &provisioningv1.AgentStatus{
+					Version:                 "v30.0.1",
+					AppliedFlavorGeneration: 1,
+				}
+			})
+
+			// Cached generated flavor still appears at generation 1, while
+			// reconcileTemplateDPUs just received generation 2 from the API server.
+			flavor := &provisioningv1.DPUFlavor{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:       "dpu-cfg-tmpl",
+					Namespace:  testNamespace,
+					Generation: 1,
+				},
+			}
+			Expect(f.reconciler.Create(f.ctx, flavor)).To(Succeed())
+
+			evals := map[string]templateEval{
+				"dpu-cfg-tmpl": {
+					updatedFlavorGeneration: 2,
+				},
+			}
+			outdated := f.reconcileOutdated(f.dpuMap(), evals)
+			Expect(outdated).To(HaveKey("dpu-cfg-tmpl"))
+			Expect(outdated["dpu-cfg-tmpl"]).ToNot(BeNil())
+			Expect(outdated["dpu-cfg-tmpl"].Reason).To(Equal(provisioningv1.DPUOutdatedReasonDPUFlavorConfig))
+
+			got := f.reloadDPU("dpu-cfg-tmpl")
+			Expect(got.Status.Outdated).ToNot(BeNil())
+			Expect(got.Status.Outdated.Reason).To(Equal(provisioningv1.DPUOutdatedReasonDPUFlavorConfig))
+			Expect(got.Status.Outdated.Message).To(ContainSubstring("generation 1 -> 2"))
+		})
+
+		It("refreshes DPUFlavor via APIReader when cached generation lags behind AppliedFlavorGeneration", func() {
+			dpu := newOutdatedTestDPU("dpu-cfg-lag", "dev-cfg-lag", "bfb-v2", "flavor-a")
+			f := newOutdatedFixture(provisioningv1.OnDeleteStrategyType, dpu)
+			f.patchDPUStatus(dpu, func(d *provisioningv1.DPU) {
+				d.Status.AgentStatus = &provisioningv1.AgentStatus{
+					Version:                 "v30.0.1",
+					AppliedFlavorGeneration: 2,
+				}
+			})
+
+			// Cached client still has generation 1 while live APIReader already has generation 2.
+			staleFlavor := &provisioningv1.DPUFlavor{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:       "flavor-a",
+					Namespace:  testNamespace,
+					Generation: 1,
+				},
+			}
+			Expect(f.reconciler.Create(f.ctx, staleFlavor)).To(Succeed())
+
+			liveFlavor := staleFlavor.DeepCopy()
+			liveFlavor.Generation = 2
+			f.reconciler.APIReader = fake.NewClientBuilder().
+				WithScheme(f.reconciler.Scheme).
+				WithObjects(liveFlavor).
+				Build()
+
+			f.reconcileOutdated(f.dpuMap(), nil)
+
+			got := f.reloadDPU("dpu-cfg-lag")
+			Expect(got.Status.Outdated).To(BeNil())
+		})
+
+		It("still reports OutdatedDPUFlavorConfig when APIReader confirms a recreated flavor at a lower generation", func() {
+			dpu := newOutdatedTestDPU("dpu-cfg-recreated", "dev-cfg-recreated", "bfb-v2", "flavor-a")
+			f := newOutdatedFixture(provisioningv1.OnDeleteStrategyType, dpu)
+			f.patchDPUStatus(dpu, func(d *provisioningv1.DPU) {
+				d.Status.AgentStatus = &provisioningv1.AgentStatus{
+					Version:                 "v30.0.1",
+					AppliedFlavorGeneration: 3,
+				}
+			})
+
+			recreatedFlavor := &provisioningv1.DPUFlavor{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:       "flavor-a",
+					Namespace:  testNamespace,
+					Generation: 1,
+				},
+			}
+			Expect(f.reconciler.Create(f.ctx, recreatedFlavor)).To(Succeed())
+			f.reconciler.APIReader = fake.NewClientBuilder().
+				WithScheme(f.reconciler.Scheme).
+				WithObjects(recreatedFlavor.DeepCopy()).
+				Build()
+
+			f.reconcileOutdated(f.dpuMap(), nil)
+
+			got := f.reloadDPU("dpu-cfg-recreated")
+			Expect(got.Status.Outdated).ToNot(BeNil())
+			Expect(got.Status.Outdated.Reason).To(Equal(provisioningv1.DPUOutdatedReasonDPUFlavorConfig))
+			Expect(got.Status.Outdated.Message).To(ContainSubstring("generation 3 -> 1"))
+		})
+
+		It("reads live DPUFlavor generation via APIReader when inplace-reconfig=true is set", func() {
+			dpu := newOutdatedTestDPU("dpu-cfg-true-lag", "dev-cfg-true-lag", "bfb-v2", "flavor-a")
+			f := newOutdatedFixture(provisioningv1.OnDeleteStrategyType, dpu)
+			f.patchDPUSet(func(set *provisioningv1.DPUSet) {
+				set.Annotations = map[string]string{
+					cutil.DPUSetInPlaceReconfigAnnotation: "true",
+				}
+			})
+			f.patchDPUStatus(dpu, func(d *provisioningv1.DPU) {
+				d.Status.AgentStatus = &provisioningv1.AgentStatus{
+					Version:                 "v30.0.1",
+					AppliedFlavorGeneration: 1,
+				}
+			})
+
+			// Cached client still has generation 1 (matching AppliedFlavorGeneration),
+			// while live APIReader already has generation 2.
+			staleFlavor := &provisioningv1.DPUFlavor{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:       "flavor-a",
+					Namespace:  testNamespace,
+					Generation: 1,
+				},
+			}
+			Expect(f.reconciler.Create(f.ctx, staleFlavor)).To(Succeed())
+
+			liveFlavor := staleFlavor.DeepCopy()
+			liveFlavor.Generation = 2
+			f.reconciler.APIReader = fake.NewClientBuilder().
+				WithScheme(f.reconciler.Scheme).
+				WithObjects(liveFlavor).
+				Build()
+
+			outdated := f.reconcileOutdated(f.dpuMap(), nil)
+			Expect(outdated["dpu-cfg-true-lag"]).ToNot(BeNil())
+			Expect(outdated["dpu-cfg-true-lag"].Reason).To(Equal(provisioningv1.DPUOutdatedReasonDPUFlavorConfig))
+
+			got := f.reloadDPU("dpu-cfg-true-lag")
+			Expect(got.Status.Outdated).ToNot(BeNil())
+			Expect(got.Status.Outdated.Reason).To(Equal(provisioningv1.DPUOutdatedReasonDPUFlavorConfig))
+			Expect(got.Status.Outdated.Message).To(ContainSubstring("generation 1 -> 2"))
+		})
+
+		It("enqueues template-mode DPUSets from flavorToDPUSetReq via generated-flavor owner labels", func() {
+			f := newOutdatedFixture(provisioningv1.OnDeleteStrategyType)
+			f.patchDPUSet(func(set *provisioningv1.DPUSet) {
+				set.Spec.DPUTemplate.Spec.DPUFlavor = nil
+				set.Spec.DPUTemplate.Spec.DPUFlavorTemplate = ptr.To("tmpl-a")
+			})
+
+			genFlavor := &provisioningv1.DPUFlavor{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "dpu-0",
+					Namespace: testNamespace,
+					Labels: map[string]string{
+						"provisioning.dpu.nvidia.com/dpuset-name":      f.dpuSet.Name,
+						"provisioning.dpu.nvidia.com/dpuset-namespace": f.dpuSet.Namespace,
+					},
+				},
+			}
+			reqs := f.reconciler.flavorToDPUSetReq(f.ctx, genFlavor)
+			Expect(reqs).To(HaveLen(1))
+			Expect(reqs[0].NamespacedName).To(Equal(types.NamespacedName{
+				Name:      f.dpuSet.Name,
+				Namespace: f.dpuSet.Namespace,
+			}))
 		})
 	})
 })

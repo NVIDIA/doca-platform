@@ -361,7 +361,8 @@ func setupControllers(ctx context.Context, mgr ctrl.Manager, flags *cliFlags, bf
 	dpuMap := dutil.NewDPUInProvisioningMap(flags.maxDPUParallelInstallations)
 
 	if err := (&dpuset.DPUSetReconciler{
-		Client: mgr.GetClient(),
+		Client:    mgr.GetClient(),
+		APIReader: mgr.GetAPIReader(),
 		Options: dpuset.DPUSetOptions{
 			DPUInstallInterface:    flags.dpuInstallInterface,
 			MaxUnavailableDPUNodes: flags.maxUnavailableDPUNodes,

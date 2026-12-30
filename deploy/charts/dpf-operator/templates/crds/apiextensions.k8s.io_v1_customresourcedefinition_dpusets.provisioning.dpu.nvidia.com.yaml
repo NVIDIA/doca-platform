@@ -513,8 +513,10 @@ spec:
                 description: |-
                   DPUReconfig is the in-place reconfig round owned by the DPUSet
                   controller. The user starts a round with annotation
-                  provisioning.dpu.nvidia.com/inplace-reconfig=true.
-                  Nil means no round has started.
+                  provisioning.dpu.nvidia.com/inplace-reconfig=true (reconfigures DPUs
+                  marked OutdatedDPUFlavorConfig) or
+                  provisioning.dpu.nvidia.com/inplace-reconfig=force (reconfigures all
+                  eligible non-disruptive DPUs). Nil means no round has started.
                 properties:
                   active:
                     description: Active is true while this annotation round is not

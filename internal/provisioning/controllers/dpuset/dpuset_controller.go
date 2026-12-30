@@ -69,9 +69,13 @@ type DPUSetOptions struct {
 // DPUSetReconciler reconciles a DPUSet object
 type DPUSetReconciler struct {
 	client.Client
-	Options  DPUSetOptions
-	Scheme   *runtime.Scheme
-	Recorder record.EventRecorder
+	// APIReader bypasses the informer cache for targeted freshness checks
+	// (e.g. confirming whether a cached DPUFlavor generation lags behind a
+	// DPU's AppliedFlavorGeneration). Populated automatically in SetupWithManager.
+	APIReader client.Reader
+	Options   DPUSetOptions
+	Scheme    *runtime.Scheme
+	Recorder  record.EventRecorder
 }
 
 // +kubebuilder:rbac:groups=provisioning.dpu.nvidia.com,resources=dpusets,verbs=get;list;watch;create;update;patch;delete
@@ -409,13 +413,14 @@ func (r *DPUSetReconciler) Handle(ctx context.Context, dpuSet *provisioningv1.DP
 		return ctrl.Result{}, fmt.Errorf("failed to update DPUs %w", err)
 	}
 
-	if err := r.reconcileDPUOutdatedStatus(ctx, dpuSet, dpuMap, dpuClusterList.Items, templateEvals); err != nil {
+	outdatedStatus, err := r.reconcileDPUOutdatedStatus(ctx, dpuSet, dpuMap, dpuClusterList.Items, templateEvals)
+	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to reconcile DPU Outdated status: %w", err)
 	}
 
 	// After strategy deletes and outdated writes, so a disruptive DPU is not also
 	// marked in-place and the unavailable count includes DPUs removed this pass.
-	if err := r.reconcileInPlaceReconfig(ctx, dpuSet, provisionableDPUs); err != nil {
+	if err := r.reconcileInPlaceReconfig(ctx, dpuSet, provisionableDPUs, outdatedStatus); err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to reconcile in-place reconfig: %w", err)
 	}
 
@@ -433,9 +438,13 @@ func (r *DPUSetReconciler) Handle(ctx context.Context, dpuSet *provisioningv1.DP
 }
 
 // reconcileDPUOutdatedStatus writes (or clears) dpu.status.outdated on each DPU
-// owned by the DPUSet. The struct is set whenever a disruptive template field
-// has diverged (regardless of strategy); it is cleared when the DPU matches
-// the template or only the cluster-selector has drifted.
+// owned by the DPUSet and returns the resulting outdated status per DPU name so
+// downstream passes in the same reconcile (notably reconcileInPlaceReconfig) do
+// not observe stale status from a lagging informer cache. The struct is set
+// whenever a disruptive template field has diverged (regardless of strategy) or
+// a DPU's referenced DPUFlavor spec generation differs from what the DPU agent
+// last applied; it is cleared when the DPU matches the template and applied
+// flavor generation (or only the cluster-selector has drifted).
 //
 // The dpuMap argument is a snapshot captured earlier in the same reconcile,
 // so entries can be stale by the time this method runs (e.g. rolloutRolling
@@ -445,21 +454,42 @@ func (r *DPUSetReconciler) Handle(ctx context.Context, dpuSet *provisioningv1.DP
 // server, and treating it as fatal would fail the whole reconcile.
 func (r *DPUSetReconciler) reconcileDPUOutdatedStatus(ctx context.Context, dpuSet *provisioningv1.DPUSet,
 	dpuMap map[string]provisioningv1.DPU, dpuClusters []provisioningv1.DPUCluster,
-	templateEvals map[string]templateEval) error {
+	templateEvals map[string]templateEval) (map[string]*provisioningv1.DPUOutdated, error) {
 	logger := log.FromContext(ctx)
+	flavorGenerations := make(map[string]int64)
+	refreshedFlavors := make(map[string]struct{})
+	// When inplace-reconfig=true is set, read flavor generations directly from
+	// APIReader so a lagging informer cache cannot miss a recent DPUFlavor edit
+	// and prematurely remove the one-shot annotation.
+	forceFlavorRefresh := getInPlaceReconfigMode(dpuSet) == inPlaceReconfigModeOutdated
+	outdatedStatus := make(map[string]*provisioningv1.DPUOutdated, len(dpuMap))
 	for i := range dpuMap {
 		dpu := dpuMap[i]
 		if !dpu.DeletionTimestamp.IsZero() {
 			continue
 		}
 
-		outdated, reason, msg := r.detectOutdated(*dpuSet, dpu, dpuClusters, templateEvals[dpu.Name])
+		var appliedGen int64
+		if dpu.Status.AgentStatus != nil {
+			appliedGen = dpu.Status.AgentStatus.AppliedFlavorGeneration
+		}
+		flavorGen, err := r.getDPUFlavorGeneration(ctx, dpu.Namespace, dpu.Spec.DPUFlavor, appliedGen, forceFlavorRefresh, flavorGenerations, refreshedFlavors)
+		if err != nil {
+			return nil, fmt.Errorf("failed to get DPUFlavor (%s/%s) for outdated status: %w", dpu.Namespace, dpu.Spec.DPUFlavor, err)
+		}
+		eval := templateEvals[dpu.Name]
+		if eval.updatedFlavorGeneration > flavorGen {
+			flavorGen = eval.updatedFlavorGeneration
+		}
+
+		outdated, reason, msg := r.detectOutdated(*dpuSet, dpu, dpuClusters, eval, flavorGen)
 
 		var desired *provisioningv1.DPUOutdated
 		if outdated {
 			desired = &provisioningv1.DPUOutdated{Reason: reason, Message: msg}
 		}
 		if !outdatedNeedsUpdate(dpu.Status.Outdated, desired) {
+			outdatedStatus[dpu.Name] = dpu.Status.Outdated.DeepCopy()
 			continue
 		}
 
@@ -479,9 +509,10 @@ func (r *DPUSetReconciler) reconcileDPUOutdatedStatus(ctx context.Context, dpuSe
 		logger.V(2).Info("Updating DPU Outdated status",
 			"DPU", fmt.Sprintf("%s/%s", dpu.Namespace, dpu.Name),
 			"outdated", outdated, "reason", reason)
-		err := r.Status().Patch(ctx, patched, client.MergeFrom(&dpu), client.FieldOwner(DPUSetControllerName))
+		err = r.Status().Patch(ctx, patched, client.MergeFrom(&dpu), client.FieldOwner(DPUSetControllerName))
 		switch {
 		case err == nil:
+			outdatedStatus[dpu.Name] = desired.DeepCopy()
 		case apierrors.IsNotFound(err):
 			// The DPU was deleted (likely by rolloutRolling or the user earlier
 			// in this same reconcile) after we took the dpuMap snapshot.
@@ -489,10 +520,61 @@ func (r *DPUSetReconciler) reconcileDPUOutdatedStatus(ctx context.Context, dpuSe
 			logger.V(2).Info("Skipping DPU Outdated status patch; DPU no longer exists",
 				"DPU", fmt.Sprintf("%s/%s", dpu.Namespace, dpu.Name))
 		default:
-			return fmt.Errorf("failed to patch DPU (%s/%s) outdated status: %w", dpu.Namespace, dpu.Name, err)
+			return nil, fmt.Errorf("failed to patch DPU (%s/%s) outdated status: %w", dpu.Namespace, dpu.Name, err)
 		}
 	}
-	return nil
+	return outdatedStatus, nil
+}
+
+// getDPUFlavorGeneration returns metadata.generation for flavorName in
+// namespace, memoized per reconcile in cache. Missing flavors return 0.
+// When forceRefresh is true (e.g. an open inplace-reconfig=true request) or the
+// cached generation is strictly less than minExpectedGen (e.g. a DPU already
+// reported AppliedFlavorGeneration=2 before the DPUFlavor watch cache caught
+// up) and APIReader is configured, it reads once from the API server so a
+// lagging flavor cache cannot either miss a recent flavor edit or falsely flag
+// an up-to-date DPU, while still detecting recreated flavors at a lower
+// generation.
+func (r *DPUSetReconciler) getDPUFlavorGeneration(ctx context.Context, namespace, flavorName string, minExpectedGen int64, forceRefresh bool, cache map[string]int64, refreshed map[string]struct{}) (int64, error) {
+	if flavorName == "" {
+		return 0, nil
+	}
+	key := types.NamespacedName{
+		Namespace: namespace,
+		Name:      flavorName,
+	}
+	gen, ok := cache[flavorName]
+	if !ok {
+		flavor := &provisioningv1.DPUFlavor{}
+		reader := client.Reader(r.Client)
+		if forceRefresh && r.APIReader != nil {
+			reader = r.APIReader
+			refreshed[flavorName] = struct{}{}
+		}
+		if err := reader.Get(ctx, key, flavor); err != nil {
+			if apierrors.IsNotFound(err) {
+				cache[flavorName] = 0
+				return 0, nil
+			}
+			return 0, err
+		}
+		gen = flavor.Generation
+		cache[flavorName] = gen
+	}
+	if _, alreadyRefreshed := refreshed[flavorName]; gen > 0 && gen < minExpectedGen && r.APIReader != nil && !alreadyRefreshed {
+		refreshed[flavorName] = struct{}{}
+		flavor := &provisioningv1.DPUFlavor{}
+		if err := r.APIReader.Get(ctx, key, flavor); err != nil {
+			if apierrors.IsNotFound(err) {
+				cache[flavorName] = 0
+				return 0, nil
+			}
+			return 0, err
+		}
+		gen = flavor.Generation
+		cache[flavorName] = gen
+	}
+	return gen, nil
 }
 
 // outdatedNeedsUpdate reports whether dpu.status.outdated must be patched to
@@ -511,6 +593,9 @@ func outdatedNeedsUpdate(curr, desired *provisioningv1.DPUOutdated) bool {
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *DPUSetReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	if r.APIReader == nil {
+		r.APIReader = mgr.GetAPIReader()
+	}
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&provisioningv1.DPUSet{}).
 		Owns(&provisioningv1.DPU{}, builder.WithPredicates(tracing.IgnoreTraceOnlyUpdates())).
@@ -549,9 +634,16 @@ func (r *DPUSetReconciler) flavorToDPUSetReq(ctx context.Context, resource clien
 	if err := r.List(ctx, dpuSetList); err != nil {
 		return nil
 	}
+	ownerSetName := flavor.Labels[cutil.DPUSetNameLabel]
+	ownerSetNS := flavor.Labels[cutil.DPUSetNamespaceLabel]
+	if ownerSetNS == "" {
+		ownerSetNS = flavor.Namespace
+	}
 	requests := []reconcile.Request{}
 	for _, item := range dpuSetList.Items {
-		if ptr.Deref(item.Spec.DPUTemplate.Spec.DPUFlavor, "") != flavor.Name {
+		staticMatch := ptr.Deref(item.Spec.DPUTemplate.Spec.DPUFlavor, "") == flavor.Name
+		generatedMatch := ownerSetName != "" && item.Name == ownerSetName && item.Namespace == ownerSetNS
+		if !staticMatch && !generatedMatch {
 			continue
 		}
 		requests = append(requests, reconcile.Request{

@@ -884,7 +884,7 @@ var _ = Describe("DPUSet template mode", func() {
 			desired := stale
 			desired.Sysctl.Parameters = []string{"net.ipv4.ip_forward=1"}
 
-			err := r.updateGeneratedFlavorSpec(ctx, dpu, desired)
+			_, err := r.updateGeneratedFlavorSpec(ctx, dpu, desired)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring(cutil.GeneratedByLabel))
 

@@ -249,7 +249,7 @@ var _ = Describe("detectOutdated", func() {
 				tplBFB: "bfb-2", tplFlavor: "f-a", tplStrategy: provisioningv1.RollingUpdateStrategyType,
 				dpuBFB: "bfb-1", dpuFlavor: "f-a",
 			}
-			outdated, reason, msg := r.detectOutdated(buildDPUSetForDrift(f), buildDPUForDrift(f), nil, templateEval{})
+			outdated, reason, msg := r.detectOutdated(buildDPUSetForDrift(f), buildDPUForDrift(f), nil, templateEval{}, 0)
 			Expect(outdated).To(BeTrue())
 			Expect(reason).To(Equal(provisioningv1.DPUOutdatedReasonBFB))
 			Expect(msg).To(ContainSubstring("BFB: bfb-1 -> bfb-2"))
@@ -267,7 +267,7 @@ var _ = Describe("detectOutdated", func() {
 				tplBFB: "bfb-1", tplFlavor: "f-a",
 				dpuBFB: "bfb-1", dpuFlavor: "f-a",
 			})
-			outdated, reason, msg := r.detectOutdated(buildDPUSetForDrift(f), buildDPUForDrift(f), nil, templateEval{})
+			outdated, reason, msg := r.detectOutdated(buildDPUSetForDrift(f), buildDPUForDrift(f), nil, templateEval{}, 0)
 			Expect(outdated).To(BeFalse())
 			Expect(reason).To(BeEmpty())
 			Expect(msg).To(BeEmpty())
@@ -278,7 +278,7 @@ var _ = Describe("detectOutdated", func() {
 				tplBFB: "bfb-2", tplFlavor: "f-a",
 				dpuBFB: "bfb-1", dpuFlavor: "f-a",
 			})
-			outdated, reason, msg := r.detectOutdated(buildDPUSetForDrift(f), buildDPUForDrift(f), nil, templateEval{})
+			outdated, reason, msg := r.detectOutdated(buildDPUSetForDrift(f), buildDPUForDrift(f), nil, templateEval{}, 0)
 			Expect(outdated).To(BeTrue())
 			Expect(reason).To(Equal(provisioningv1.DPUOutdatedReasonBFB))
 			Expect(msg).To(ContainSubstring("BFB: bfb-1 -> bfb-2"))
@@ -289,7 +289,7 @@ var _ = Describe("detectOutdated", func() {
 				tplBFB: "bfb-1", tplFlavor: "f-b",
 				dpuBFB: "bfb-1", dpuFlavor: "f-a",
 			})
-			outdated, reason, msg := r.detectOutdated(buildDPUSetForDrift(f), buildDPUForDrift(f), nil, templateEval{})
+			outdated, reason, msg := r.detectOutdated(buildDPUSetForDrift(f), buildDPUForDrift(f), nil, templateEval{}, 0)
 			Expect(outdated).To(BeTrue())
 			Expect(reason).To(Equal(provisioningv1.DPUOutdatedReasonDPUFlavor))
 			Expect(msg).To(ContainSubstring("DPUFlavor: f-a -> f-b"))
@@ -300,7 +300,7 @@ var _ = Describe("detectOutdated", func() {
 				tplBFB: "bfb-1", tplFlavor: "f-a", tplSecureBoot: ptr.To(true),
 				dpuBFB: "bfb-1", dpuFlavor: "f-a", dpuSecureBoot: nil,
 			})
-			outdated, reason, _ := r.detectOutdated(buildDPUSetForDrift(f), buildDPUForDrift(f), nil, templateEval{})
+			outdated, reason, _ := r.detectOutdated(buildDPUSetForDrift(f), buildDPUForDrift(f), nil, templateEval{}, 0)
 			Expect(outdated).To(BeTrue())
 			Expect(reason).To(Equal(provisioningv1.DPUOutdatedReasonSecureBoot))
 		})
@@ -310,7 +310,7 @@ var _ = Describe("detectOutdated", func() {
 				tplBFB: "bfb-1", tplFlavor: "f-a", tplBlueFieldSWName: "bfsw-2",
 				dpuBFB: "bfb-1", dpuFlavor: "f-a", dpuBlueFieldSWName: "bfsw-1",
 			})
-			outdated, reason, _ := r.detectOutdated(buildDPUSetForDrift(f), buildDPUForDrift(f), nil, templateEval{})
+			outdated, reason, _ := r.detectOutdated(buildDPUSetForDrift(f), buildDPUForDrift(f), nil, templateEval{}, 0)
 			Expect(outdated).To(BeTrue())
 			Expect(reason).To(Equal(provisioningv1.DPUOutdatedReasonBlueFieldSoftware))
 		})
@@ -320,7 +320,7 @@ var _ = Describe("detectOutdated", func() {
 				tplBFB: "bfb-1", tplFlavor: "f-a",
 				dpuBFB: "bfb-1", dpuFlavor: "f-a", dpuBlueFieldSWName: "bfsw-old",
 			})
-			outdated, _, _ := r.detectOutdated(buildDPUSetForDrift(f), buildDPUForDrift(f), nil, templateEval{})
+			outdated, _, _ := r.detectOutdated(buildDPUSetForDrift(f), buildDPUForDrift(f), nil, templateEval{}, 0)
 			Expect(outdated).To(BeFalse())
 		})
 
@@ -335,7 +335,7 @@ var _ = Describe("detectOutdated", func() {
 					{ObjectMeta: metav1.ObjectMeta{Name: "secondary-cluster", Namespace: "default", Labels: map[string]string{"role": "secondary"}}},
 				},
 			})
-			outdated, reason, msg := r.detectOutdated(buildDPUSetForDrift(f), buildDPUForDrift(f), f.dpuClusters, templateEval{})
+			outdated, reason, msg := r.detectOutdated(buildDPUSetForDrift(f), buildDPUForDrift(f), f.dpuClusters, templateEval{}, 0)
 			Expect(outdated).To(BeFalse())
 			Expect(reason).To(BeEmpty())
 			Expect(msg).To(BeEmpty())
@@ -346,7 +346,7 @@ var _ = Describe("detectOutdated", func() {
 				tplBFB: "bfb-2", tplFlavor: "f-b", tplSecureBoot: ptr.To(true),
 				dpuBFB: "bfb-1", dpuFlavor: "f-a", dpuSecureBoot: nil,
 			})
-			outdated, reason, msg := r.detectOutdated(buildDPUSetForDrift(f), buildDPUForDrift(f), nil, templateEval{})
+			outdated, reason, msg := r.detectOutdated(buildDPUSetForDrift(f), buildDPUForDrift(f), nil, templateEval{}, 0)
 			Expect(outdated).To(BeTrue())
 			Expect(reason).To(Equal(provisioningv1.DPUOutdatedReasonBFB))
 			Expect(msg).To(ContainSubstring("BFB: bfb-1 -> bfb-2"))
@@ -365,11 +365,77 @@ var _ = Describe("detectOutdated", func() {
 					{ObjectMeta: metav1.ObjectMeta{Name: "secondary-cluster", Namespace: "default", Labels: map[string]string{"role": "secondary"}}},
 				},
 			})
-			outdated, reason, msg := r.detectOutdated(buildDPUSetForDrift(f), buildDPUForDrift(f), f.dpuClusters, templateEval{})
+			outdated, reason, msg := r.detectOutdated(buildDPUSetForDrift(f), buildDPUForDrift(f), f.dpuClusters, templateEval{}, 0)
 			Expect(outdated).To(BeTrue())
 			Expect(reason).To(Equal(provisioningv1.DPUOutdatedReasonBFB))
 			Expect(msg).To(ContainSubstring("BFB: bfb-1 -> bfb-2"))
 			Expect(msg).ToNot(ContainSubstring("ClusterSelector"))
+		})
+
+		It("returns true with OutdatedDPUFlavorConfig when flavor generation differs from AppliedFlavorGeneration", func() {
+			f := baseOnDelete(driftFixture{
+				tplBFB:    "bfb-1",
+				tplFlavor: "f-a",
+				dpuBFB:    "bfb-1",
+				dpuFlavor: "f-a",
+			})
+			dpu := buildDPUForDrift(f)
+			dpu.Status.AgentStatus = &provisioningv1.AgentStatus{
+				AppliedFlavorGeneration: 1,
+			}
+
+			outdated, reason, msg := r.detectOutdated(buildDPUSetForDrift(f), dpu, nil, templateEval{}, 2)
+			Expect(outdated).To(BeTrue())
+			Expect(reason).To(Equal(provisioningv1.DPUOutdatedReasonDPUFlavorConfig))
+			Expect(msg).To(ContainSubstring("generation 1 -> 2"))
+		})
+
+		It("returns false when flavor generation matches AppliedFlavorGeneration", func() {
+			f := baseOnDelete(driftFixture{
+				tplBFB:    "bfb-1",
+				tplFlavor: "f-a",
+				dpuBFB:    "bfb-1",
+				dpuFlavor: "f-a",
+			})
+			dpu := buildDPUForDrift(f)
+			dpu.Status.AgentStatus = &provisioningv1.AgentStatus{
+				AppliedFlavorGeneration: 2,
+			}
+
+			outdated, reason, msg := r.detectOutdated(buildDPUSetForDrift(f), dpu, nil, templateEval{}, 2)
+			Expect(outdated).To(BeFalse())
+			Expect(reason).To(BeEmpty())
+			Expect(msg).To(BeEmpty())
+		})
+
+		It("returns false when AppliedFlavorGeneration is unset (initial install or old agent)", func() {
+			f := baseOnDelete(driftFixture{
+				tplBFB:    "bfb-1",
+				tplFlavor: "f-a",
+				dpuBFB:    "bfb-1",
+				dpuFlavor: "f-a",
+			})
+			dpu := buildDPUForDrift(f)
+
+			outdated, _, _ := r.detectOutdated(buildDPUSetForDrift(f), dpu, nil, templateEval{}, 2)
+			Expect(outdated).To(BeFalse())
+		})
+
+		It("gives disruptive drift precedence over OutdatedDPUFlavorConfig", func() {
+			f := baseOnDelete(driftFixture{
+				tplBFB:    "bfb-2",
+				tplFlavor: "f-a",
+				dpuBFB:    "bfb-1",
+				dpuFlavor: "f-a",
+			})
+			dpu := buildDPUForDrift(f)
+			dpu.Status.AgentStatus = &provisioningv1.AgentStatus{
+				AppliedFlavorGeneration: 1,
+			}
+
+			outdated, reason, _ := r.detectOutdated(buildDPUSetForDrift(f), dpu, nil, templateEval{}, 2)
+			Expect(outdated).To(BeTrue())
+			Expect(reason).To(Equal(provisioningv1.DPUOutdatedReasonBFB))
 		})
 	})
 })

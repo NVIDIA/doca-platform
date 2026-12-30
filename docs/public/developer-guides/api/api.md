@@ -2023,7 +2023,7 @@ _Appears in:_
 | `rebootSequenceCount` _integer_ | RebootSequenceCount is the length of the current non-NoAction<br />RebootMethod sequence: it counts the consecutive DPU boots on which the<br />agent concluded a RebootMethod other than NoAction, and resets to 0 when<br />the agent concludes NoAction. Repeated agent runs in the same boot do<br />not increment it. Used with RebootMethod to bound host reboot loops. |  | Minimum: 0 <br />Optional: \{\} <br /> |
 | `kubeletVersion` _string_ | KubeletVersion represents the kubelet version running on the DPU. |  |  |
 | `version` _string_ | Version is set by an agent that can GET the live DPUFlavor and start a<br />second Run(). Empty means an old agent; do not start in-place reconfig<br />for this DPU. |  | MinLength: 1 <br />Optional: \{\} <br /> |
-| `appliedFlavorGeneration` _integer_ | AppliedFlavorGeneration is the metadata.generation of the DPUFlavor this<br />Run() applied. Generation advances only with the spec, so it identifies<br />the applied spec, not metadata-only writes. Debug only. It is not used to<br />decide whether to start in-place reconfig. Zero means the agent has not<br />reported an applied flavor yet. |  | Minimum: 1 <br />Optional: \{\} <br /> |
+| `appliedFlavorGeneration` _integer_ | AppliedFlavorGeneration is the metadata.generation of the DPUFlavor this<br />Run() applied. Generation advances only with the spec, so it identifies<br />the applied spec, not metadata-only writes. Used by the DPUSet controller<br />to detect config-only flavor drift (OutdatedDPUFlavorConfig). Zero means<br />the agent has not reported an applied flavor yet. |  | Minimum: 1 <br />Optional: \{\} <br /> |
 | `preInstall` _[AgentPreInstallStatus](#agentpreinstallstatus)_ | PreInstall holds agent-reported status for work done before OS install<br />in the reprovisioning process. |  | Optional: \{\} <br /> |
 | `trustBundleHash` _string_ | TrustBundleHash is the bundle-hash value last applied by the DPU agent. |  | Optional: \{\} <br /> |
 | `trustBundleLastUpdateTime` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.34/#time-v1-meta)_ | TrustBundleLastUpdateTime is when the trust bundle was last updated by<br />the DPU agent. |  | Optional: \{\} <br /> |
@@ -3362,9 +3362,9 @@ _Appears in:_
 
 
 DPUOutdated reports that the DPU has drifted from its owning DPUSet's
-DPUTemplate in a way that requires the DPU to be reprovisioned. The struct
-is presence-based: when the DPU matches the template, DPUStatus.Outdated is
-nil. The DPUSet controller is the sole writer.
+DPUTemplate or its referenced DPUFlavor's spec. The struct is presence-based:
+when the DPU matches the template and applied flavor generation,
+DPUStatus.Outdated is nil. The DPUSet controller is the sole writer.
 
 
 
@@ -3374,8 +3374,8 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `timeStamp` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.34/#time-v1-meta)_ | TimeStamp records when this drift was first observed for the current<br />Reason. It is preserved across reconciles as long as Reason is unchanged. |  | Required: \{\} <br /> |
-| `reason` _string_ | Reason is the machine-readable drift code (e.g. OutdatedBFB). When more<br />than one template field has drifted, Reason reports the first in fixed<br />precedence order: BFB -> DPUFlavor -> SecureBoot -> BlueFieldSoftware. |  | Required: \{\} <br /> |
-| `message` _string_ | Message is a human-readable summary that lists every drifted field,<br />e.g. "DPU template has changed (BFB: bfb-v1 -> bfb-v2, DPUFlavor: ...)". |  | Required: \{\} <br /> |
+| `reason` _string_ | Reason is the machine-readable drift code (e.g. OutdatedBFB or<br />OutdatedDPUFlavorConfig). When more than one field has drifted, Reason<br />reports the first in fixed precedence order: BFB -> DPUFlavor -><br />SecureBoot -> BlueFieldSoftware -> DPUFlavorConfig. |  | Required: \{\} <br /> |
+| `message` _string_ | Message is a human-readable summary that lists the detected drift,<br />e.g. "DPU template has changed (BFB: bfb-v1 -> bfb-v2, DPUFlavor: ...)"<br />or "DPUFlavor spec has changed (generation 1 -> 2).". |  | Required: \{\} <br /> |
 
 
 #### DPUPhase
@@ -3430,7 +3430,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `inProgress` _boolean_ | InProgress permits the DPU controller to jump to Node Effect. It is<br />cleared when this DPU is Ready again for this round. Do not set it<br />together with Outdated. |  | Optional: \{\} <br /> |
+| `inProgress` _boolean_ | InProgress permits the DPU controller to jump to Node Effect. It is<br />cleared when this DPU is Ready again for this round. Do not set it<br />together with a disruptive Outdated reason. |  | Optional: \{\} <br /> |
 | `round` _integer_ | Round is the DPUSet round assigned when InProgress was set.<br />Zero means InProgress has not been set for a round. |  | Minimum: 1 <br />Optional: \{\} <br /> |
 | `completedRound` _integer_ | CompletedRound is the last round that reached Ready. Zero means this DPU<br />has not finished an in-place round. While it equals DPUSet<br />status.dpuReconfig.round, this DPU is not started again for the<br />same annotation. |  | Minimum: 1 <br />Optional: \{\} <br /> |
 
@@ -3545,7 +3545,7 @@ _Appears in:_
 | `dpuStatistics` _object (keys:[DPUPhase](#dpuphase), values:integer)_ | DPUStatistics is a map of DPUPhase to the number of DPUs in that phase. |  | Optional: \{\} <br /> |
 | `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.34/#condition-v1-meta) array_ | Conditions reflect the status of the object |  | Optional: \{\} <br /> |
 | `observedGeneration` _integer_ | ObservedGeneration records the Generation observed on the object the<br />last time it was patched. |  | Optional: \{\} <br /> |
-| `dpuReconfig` _[DPUSetReconfigStatus](#dpusetreconfigstatus)_ | DPUReconfig is the in-place reconfig round owned by the DPUSet<br />controller. The user starts a round with annotation<br />provisioning.dpu.nvidia.com/inplace-reconfig=true.<br />Nil means no round has started. |  | Optional: \{\} <br /> |
+| `dpuReconfig` _[DPUSetReconfigStatus](#dpusetreconfigstatus)_ | DPUReconfig is the in-place reconfig round owned by the DPUSet<br />controller. The user starts a round with annotation<br />provisioning.dpu.nvidia.com/inplace-reconfig=true (reconfigures DPUs<br />marked OutdatedDPUFlavorConfig) or<br />provisioning.dpu.nvidia.com/inplace-reconfig=force (reconfigures all<br />eligible non-disruptive DPUs). Nil means no round has started. |  | Optional: \{\} <br /> |
 
 
 #### DPUSetStrategy
@@ -3608,7 +3608,7 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `phase` _[DPUPhase](#dpuphase)_ | The current state of DPU. | Initializing | Enum: [Initializing Node Effect Pending Update Firmware Config FW Parameters Prepare BFB OS Installing DPU Config DPU Cluster Config Host Network Configuration Service Readiness Ready Error Deleting Rebooting Perform ARM Force Restart BMC Force Restart Initialize Interface Node Effect Removal Checking Host Reboot Required] <br />Optional: \{\} <br /> |
 | `previousPhase` _[DPUPhase](#dpuphase)_ | PreviousPhase is the last non-empty Phase before the current Phase, set<br />by the controller when Phase transitions. It may be unset during early<br />initialization (empty Phase) or until the first transition from a<br />non-empty Phase. Internal controller tracking only. |  | Enum: [Initializing Node Effect Pending Update Firmware Config FW Parameters Prepare BFB OS Installing DPU Config DPU Cluster Config Host Network Configuration Service Readiness Ready Error Deleting Rebooting Perform ARM Force Restart BMC Force Restart Initialize Interface Node Effect Removal Checking Host Reboot Required] <br />Optional: \{\} <br /> |
-| `outdated` _[DPUOutdated](#dpuoutdated)_ | Outdated, when present, indicates the DPU has drifted from its owning<br />DPUSet's DPUTemplate and needs to be reprovisioned. Set by the DPUSet<br />controller; absent when the DPU matches the template. |  | Optional: \{\} <br /> |
+| `outdated` _[DPUOutdated](#dpuoutdated)_ | Outdated, when present, indicates the DPU has drifted from its owning<br />DPUSet's DPUTemplate (disruptive, needs reprovisioning) or from its<br />referenced DPUFlavor's spec (OutdatedDPUFlavorConfig, needs in-place<br />reconfiguration). Set by the DPUSet controller; absent when up to date. |  | Optional: \{\} <br /> |
 | `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.34/#condition-v1-meta) array_ | Conditions represents the provisioning lifecycle conditions. |  | Optional: \{\} <br /> |
 | `operationalConditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.34/#condition-v1-meta) array_ | OperationalConditions represents aggregated operational readiness<br />conditions. These conditions reflect the runtime health and readiness of<br />DPU services and node health, separate from the provisioning lifecycle<br />represented by Conditions. |  | Optional: \{\} <br /> |
 | `bfbFile` _string_ | BFBFile is the path to the BFB file |  | Optional: \{\} <br /> |

@@ -120,6 +120,11 @@ type templateEval struct {
 	// live label values, valid when equalButStale is true or configOnly is set.
 	liveTemplateHash string
 	liveValuesHash   string
+	// updatedFlavorGeneration is the metadata.generation returned by the API server
+	// after reconcileTemplateDPUs patches a config-only change onto the generated
+	// DPUFlavor, so reconcileDPUOutdatedStatus sees it on the same reconcile even
+	// before the informer cache catches up.
+	updatedFlavorGeneration int64
 }
 
 // inputHashes returns the template-body hash and the values hash that together identify
@@ -446,8 +451,13 @@ func (r *DPUSetReconciler) reconcileTemplateDPUs(ctx context.Context, dpuSet *pr
 			}
 		case eval.configOnly != nil:
 			// Hash labels stay stale if the flavor update fails, so the next reconcile retries.
-			if err := r.updateGeneratedFlavorSpec(ctx, &dpu, *eval.configOnly); err != nil {
+			gen, err := r.updateGeneratedFlavorSpec(ctx, &dpu, *eval.configOnly)
+			if err != nil {
 				return err
+			}
+			if gen > 0 {
+				eval.updatedFlavorGeneration = gen
+				templateEvals[dpu.Name] = eval
 			}
 			if err := r.patchDPUTemplateLabels(ctx, &dpu, eval.liveTemplateHash, eval.liveValuesHash); err != nil {
 				return err
@@ -468,26 +478,26 @@ func (r *DPUSetReconciler) reconcileTemplateDPUs(ctx context.Context, dpuSet *pr
 // classifyRenderedDrift already refuses a flavor without the generated-by label. This check
 // is the write-time backstop for a label removed between eval and patch, so a race cannot
 // change a flavor this DPUSet does not own. The caller leaves the hash labels stale and retries.
-func (r *DPUSetReconciler) updateGeneratedFlavorSpec(ctx context.Context, dpu *provisioningv1.DPU, spec provisioningv1.DPUFlavorSpec) error {
+func (r *DPUSetReconciler) updateGeneratedFlavorSpec(ctx context.Context, dpu *provisioningv1.DPU, spec provisioningv1.DPUFlavorSpec) (int64, error) {
 	key := types.NamespacedName{Namespace: dpu.Namespace, Name: dpu.Spec.DPUFlavor}
 	flavor := &provisioningv1.DPUFlavor{}
 	if err := r.Get(ctx, key, flavor); err != nil {
-		return fmt.Errorf("get generated DPUFlavor %s: %w", key, err)
+		return 0, fmt.Errorf("get generated DPUFlavor %s: %w", key, err)
 	}
 	if reflect.DeepEqual(flavor.Spec, spec) {
-		return nil
+		return flavor.Generation, nil
 	}
 	if flavor.Labels[cutil.GeneratedByLabel] != cutil.GeneratedByDPUFlavorTemplate {
-		return fmt.Errorf("refusing to update DPUFlavor %s: %s label is not %s", key, cutil.GeneratedByLabel, cutil.GeneratedByDPUFlavorTemplate)
+		return 0, fmt.Errorf("refusing to update DPUFlavor %s: %s label is not %s", key, cutil.GeneratedByLabel, cutil.GeneratedByDPUFlavorTemplate)
 	}
 	// Patch only the spec. Merge patch nulls fields the new spec drops, and the
 	// resourceVersion precondition keeps a concurrent adopt from losing ownerRef or finalizer.
 	base := flavor.DeepCopy()
 	flavor.Spec = spec
 	if err := r.Patch(ctx, flavor, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
-		return fmt.Errorf("patch generated DPUFlavor %s: %w", key, err)
+		return 0, fmt.Errorf("patch generated DPUFlavor %s: %w", key, err)
 	}
-	return nil
+	return flavor.Generation, nil
 }
 
 // patchDPUTemplateLabels updates the template/values hash labels on a DPU and clears any

@@ -137,27 +137,58 @@ func formatBoolPtr(b *bool) string {
 }
 
 // detectOutdated reports whether the DPU has drifted from its owning DPUSet's
-// template in a way that requires the DPU to be reprovisioned.
+// template or its referenced DPUFlavor's spec.
 //
-// Returns true when at least one of BFB / DPUFlavor / SecureBoot /
-// BlueFieldSoftware has diverged. The result is strategy-agnostic — the same
+// Returns true when at least one disruptive field (BFB / DPUFlavor / SecureBoot /
+// BlueFieldSoftware) has diverged, or when no disruptive drift exists and the
+// referenced DPUFlavor's spec generation differs from what the DPU agent last
+// applied (OutdatedDPUFlavorConfig). The result is strategy-agnostic — the same
 // signal is produced under OnDelete and RollingUpdate. Cluster-selector
 // mismatches are intentionally excluded: a non-nil outdated field disables
 // in-place reconfiguration (see inplace_reconfig.go), RollingUpdate recreates
 // the DPU anyway, and OnDelete reports the mismatch as an event. When
 // multiple fields have diverged, reason reports the first in fixed precedence
-// order (BFB -> DPUFlavor -> SecureBoot -> BlueFieldSoftware) and message lists
-// every detected mismatch. The returned values populate dpu.status.outdated.
-func (r *DPUSetReconciler) detectOutdated(dpuSet provisioningv1.DPUSet, dpu provisioningv1.DPU, dpuClusters []provisioningv1.DPUCluster, eval templateEval) (outdated bool, reason string, message string) {
+// order (BFB -> DPUFlavor -> SecureBoot -> BlueFieldSoftware ->
+// DPUFlavorConfig) and message lists every detected mismatch. The returned
+// values populate dpu.status.outdated.
+func (r *DPUSetReconciler) detectOutdated(dpuSet provisioningv1.DPUSet, dpu provisioningv1.DPU, dpuClusters []provisioningv1.DPUCluster, eval templateEval, flavorGeneration int64) (outdated bool, reason string, message string) {
 	drift := r.computeDPUDrift(dpuSet, dpu, dpuClusters, eval).without(driftReasonClusterSelector)
-	if drift.empty() {
+	if !drift.empty() {
+		primary, ok := outdatedReasonForDrift[drift.Reasons[0]]
+		if !ok {
+			// Defensive guard — ClusterSelector already filtered, map covers all remaining reasons.
+			return false, "", ""
+		}
+		msg := fmt.Sprintf("DPU template has changed (%s).", strings.Join(drift.Diffs, ", "))
+		return true, primary, msg
+	}
+	return detectFlavorConfigOutdated(dpu, flavorGeneration)
+}
+
+// detectFlavorConfigOutdated reports config-only DPUFlavor spec drift when the
+// DPU agent has already recorded an applied flavor generation and the live
+// DPUFlavor's metadata.generation differs from it.
+func detectFlavorConfigOutdated(dpu provisioningv1.DPU, flavorGeneration int64) (bool, string, string) {
+	if flavorGeneration <= 0 || dpu.Status.AgentStatus == nil || dpu.Status.AgentStatus.AppliedFlavorGeneration <= 0 {
 		return false, "", ""
 	}
-	primary, ok := outdatedReasonForDrift[drift.Reasons[0]]
-	if !ok {
-		// Defensive guard — ClusterSelector already filtered, map covers all remaining reasons.
+	applied := dpu.Status.AgentStatus.AppliedFlavorGeneration
+	if flavorGeneration == applied {
 		return false, "", ""
 	}
-	msg := fmt.Sprintf("DPU template has changed (%s).", strings.Join(drift.Diffs, ", "))
-	return true, primary, msg
+	return true, provisioningv1.DPUOutdatedReasonDPUFlavorConfig,
+		fmt.Sprintf("DPUFlavor spec has changed (generation %d -> %d).", applied, flavorGeneration)
+}
+
+// isConfigOutdated reports whether the DPU is marked outdated specifically for
+// config-only DPUFlavor spec drift that can be resolved by in-place reconfig.
+func isConfigOutdated(dpu *provisioningv1.DPU) bool {
+	return dpu.Status.Outdated != nil && dpu.Status.Outdated.Reason == provisioningv1.DPUOutdatedReasonDPUFlavorConfig
+}
+
+// isDisruptivelyOutdated reports whether the DPU is marked outdated for a
+// disruptive drift reason that requires reprovisioning rather than in-place
+// reconfiguration.
+func isDisruptivelyOutdated(dpu *provisioningv1.DPU) bool {
+	return dpu.Status.Outdated != nil && !isConfigOutdated(dpu)
 }
