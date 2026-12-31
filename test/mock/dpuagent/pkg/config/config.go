@@ -165,6 +165,8 @@ func (p *PhaseDelay) validate() error {
 		return fmt.Errorf("phase %q only makes Redfish calls; delay them with bmc.responseDelayOverrides", p.Phase)
 	case p.Phase == provisioningv1.DPUPerformArmForceRestart:
 		return fmt.Errorf("phase %q does not wait for the Arm to boot, so a delay cannot lengthen it; delay its Redfish calls with bmc.responseDelayOverrides", p.Phase)
+	case p.Phase == provisioningv1.DPUUpgrade:
+		return fmt.Errorf("phase %q runs an upgrade Pod on the DPU cluster rather than mock-dpuagent steps, so a delay cannot lengthen it", p.Phase)
 	case !phasedelay.Supported(p.Phase):
 		supported := make([]string, 0, len(phasedelay.SupportedPhases()))
 		for _, s := range phasedelay.SupportedPhases() {

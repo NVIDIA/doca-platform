@@ -151,6 +151,12 @@ func Deleting(ctx context.Context, dpu *provisioningv1.DPU, ctrlCtx *dutil.Contr
 		return *state, err
 	}
 
+	if err := deleteUpgradePod(ctx, ctrlCtx.Client, dpu); err != nil {
+		err = fmt.Errorf("failed to delete upgrade pod: %w", err)
+		cutil.SetDPUCondition(state, cutil.NewCondition(provisioningv1.DPUCondDeleting.String(), err, "DeleteUpgradePodError", err.Error()))
+		return *state, err
+	}
+
 	if err := deleteNode(ctx, ctrlCtx.Client, dpu); err != nil {
 		err = fmt.Errorf("failed to delete node: %w", err)
 		cutil.SetDPUCondition(state, cutil.NewCondition(provisioningv1.DPUCondDeleting.String(), err, "DeleteNodeError", err.Error()))

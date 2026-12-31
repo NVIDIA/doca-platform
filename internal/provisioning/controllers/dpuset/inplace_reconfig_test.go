@@ -452,7 +452,7 @@ var _ = Describe("in-place reconfig", func() {
 		Entry("Node Effect", provisioningv1.DPUNodeEffect),
 	)
 
-	DescribeTable("does not mark install, DPU Config, or Rebooting",
+	DescribeTable("does not mark install, Upgrade, DPU Config, or Rebooting",
 		func(phase provisioningv1.DPUPhase) {
 			dpu := newDPU("dpu-a")
 			dpu.Status.Phase = phase
@@ -466,6 +466,7 @@ var _ = Describe("in-place reconfig", func() {
 			Expect(ptr.Deref(dpuSet.Status.DPUReconfig.Active, false)).To(BeFalse())
 			Expect(dpuSet.Status.DPUReconfig.Round).To(Equal(int32(1)))
 		},
+		Entry("Upgrade", provisioningv1.DPUUpgrade),
 		Entry("DPU Config", provisioningv1.DPUConfig),
 		Entry("Rebooting", provisioningv1.DPURebooting),
 		Entry("OS Installing", provisioningv1.DPUOSInstalling),

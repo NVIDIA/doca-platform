@@ -5100,21 +5100,6 @@ spec:
 				return d
 			}
 
-			osInstallingDPU := func(dpuNodeName, deviceName string) *provisioningv1.DPU {
-				return &provisioningv1.DPU{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      cutil.GenerateDPUName(dpuNodeName, deviceName),
-						Namespace: "test-namespace",
-						Labels: map[string]string{
-							provisioningv1.DPUNodeNameLabel: dpuNodeName,
-						},
-					},
-					Status: provisioningv1.DPUStatus{
-						Phase: provisioningv1.DPUOSInstalling,
-					},
-				}
-			}
-
 			scriptConfigMap := func(name string) *corev1.ConfigMap {
 				podTemplate := corev1.PodTemplateSpec{
 					Spec: corev1.PodSpec{
@@ -5138,16 +5123,17 @@ spec:
 				}
 			}
 
-			It("requeues without starting the host reboot while a sibling DPU is still in OS Installing", func() {
+			DescribeTable("requeues without starting the host reboot while a sibling DPU is busy", func(phase provisioningv1.DPUPhase) {
 				dpuNode := dpuNodeWith("dpu-node", "a", "b")
 				dpuNode.Spec.NodeRebootMethod = &provisioningv1.NodeRebootMethod{External: &provisioningv1.External{}}
 				rebooting := osInstallRebootingDPU("dpu-node", "a")
-				installing := osInstallingDPU("dpu-node", "b")
-				rec, _ := newReconcilerWith(dpuNode, rebooting, installing)
+				sibling := makeDPUWithRebootStatus("dpu-node", "b", nil)
+				sibling.Status.Phase = phase
+				rec, _ := newReconcilerWith(dpuNode, rebooting, sibling)
 
 				phases := map[string]struct{}{
-					string(provisioningv1.DPURebooting):    {},
-					string(provisioningv1.DPUOSInstalling): {},
+					string(provisioningv1.DPURebooting): {},
+					string(phase):                       {},
 				}
 				result, err := rec.HandleRebootSync(ctx, dpuNode, phases)
 				Expect(err).NotTo(HaveOccurred())
@@ -5157,7 +5143,10 @@ spec:
 				Expect(dpuNode.Annotations).NotTo(HaveKey(provisioningv1.DPUNodeExternalRebootRequiredAnnotation))
 				Expect(meta.FindStatusCondition(dpuNode.Status.Conditions,
 					provisioningv1.DPUNodeConditionRebootInProgress.String())).To(BeNil())
-			})
+			},
+				Entry("OS Installing", provisioningv1.DPUOSInstalling),
+				Entry("Upgrade", provisioningv1.DPUUpgrade),
+			)
 
 			It("starts the External reboot once the OS Installing DPU is the one in DPURebooting", func() {
 				dpuNode := dpuNodeWith("dpu-node", "a", "b")

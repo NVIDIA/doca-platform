@@ -49,7 +49,7 @@ var DPUGroupVersionKind = GroupVersion.WithKind(DPUKind)
 // DPUPhase describes current state of DPU.
 // Only one of the following state may be specified.
 // Default is Initializing.
-// +kubebuilder:validation:Enum="Initializing";"Node Effect";"Pending";"Update Firmware";"Config FW Parameters";"Prepare BFB";"OS Installing";"DPU Config";"DPU Cluster Config";"Host Network Configuration";"Service Readiness";"Ready";"Error";"Deleting";"Rebooting";"Perform ARM Force Restart";"BMC Force Restart";"Initialize Interface";"Node Effect Removal";"Checking Host Reboot Required"
+// +kubebuilder:validation:Enum="Initializing";"Node Effect";"Pending";"Update Firmware";"Config FW Parameters";"Prepare BFB";"OS Installing";"Upgrade";"DPU Config";"DPU Cluster Config";"Host Network Configuration";"Service Readiness";"Ready";"Error";"Deleting";"Rebooting";"Perform ARM Force Restart";"BMC Force Restart";"Initialize Interface";"Node Effect Removal";"Checking Host Reboot Required"
 type DPUPhase string
 
 // These are the valid statuses of DPU.
@@ -83,6 +83,9 @@ const (
 	// DPUUpdateFirmware means the controller will update the DPU firmware
 	// for BlueField4.
 	DPUUpdateFirmware DPUPhase = "Update Firmware"
+	// DPUUpgrade means the controller is upgrading the DPU agent on the DPU
+	// without reprovisioning.
+	DPUUpgrade DPUPhase = "Upgrade"
 	// DPUConfig means the DPU agent will configure the DPU
 	DPUConfig DPUPhase = "DPU Config"
 	// DPUConfigFWParameters means the controller will manipulate DPU firmware,
@@ -168,6 +171,7 @@ const (
 	DPUCondBMCForceRestarted      DPUConditionType = "BMCForceRestarted"
 	DPUCondReconfiguring          DPUConditionType = "DPUReconfiguring"
 	DPUCondBMCDiagnostics         DPUConditionType = "BMCDiagnostics"
+	DPUCondUpgraded               DPUConditionType = "Upgraded"
 	// DPUCondProvisioned mirrors the phase: it is True while the DPU is in
 	// the Ready phase, whatever the health of its Node.
 	DPUCondProvisioned DPUConditionType = "Provisioned"
@@ -233,6 +237,7 @@ var (
 		conditions.ConditionType(DPUCondChassisReset),
 		conditions.ConditionType(DPUCondRebooted),
 		conditions.ConditionType(DPUCondDPUClusterReady),
+		conditions.ConditionType(DPUCondUpgraded),
 		conditions.ConditionType(DPUCondDPUConfig),
 		conditions.ConditionType(DPUCondServiceReadiness),
 		conditions.ConditionType(DPUCondNodeEffectRemoved),
@@ -602,9 +607,10 @@ type DPUStatus struct {
 	PostProvisioningNodeEffect *bool `json:"postProvisioningNodeEffect,omitempty"`
 
 	// PostProvisioningDPUConfig must be set before entering Node Effect for an
-	// in-place flavor reconfig, so Node Effect exits to DPU Config instead of
-	// Initialize Interface. The DPU controller owns this field. If both this
-	// and PostProvisioningNodeEffect would be set, only this one is set.
+	// in-place flavor reconfig, so Node Effect exits to Upgrade (and then DPU
+	// Config) instead of Initialize Interface. The DPU controller owns this
+	// field. If both this and PostProvisioningNodeEffect would be set, only
+	// this one is set.
 	// +optional
 	PostProvisioningDPUConfig *bool `json:"postProvisioningDPUConfig,omitempty"`
 

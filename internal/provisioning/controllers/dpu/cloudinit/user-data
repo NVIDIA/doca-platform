@@ -110,33 +110,8 @@ write_files:
   - path: /opt/dpf/dpuagent.conf
     permissions: '0600'
     content: |
-      --dpu-name={{.DPUName}}
-      --dpu-namespace={{.DPUNamespace}}
-      --dpu-uid={{.DPUUID}}
-{{- if .DPUType}}
-      --dpu-type={{.DPUType}}
-{{- end}}
-      --control-plane-mtu={{.ControlPlaneMTU}}
-{{- if .IPFamilyPolicy}}
-      --ip-family-policy={{.IPFamilyPolicy}}
-{{- end}}
-      --zero-trust-mode={{.RedfishInterface}}
-      --astra-enabled={{.AstraEnabled}}
-      --nic-device-count={{.NICDeviceCount}}
-      --kubeadm-secret-name={{.KubeadmSecretName}}
-{{- if .BFBRegistryURL}}
-      --bfb-registry-url={{.BFBRegistryURL}}
-{{- end}}
-{{- if .CATrustBundleConfigMapName}}
-      --ca-trust-bundle-configmap-name={{.CATrustBundleConfigMapName}}
-{{- end}}
-      --kubeadm-secret-namespace={{.KubeadmSecretNamespace}}
-{{- if .SpiffeMode}}
-      --spiffe-mode=true
-      --kubeconfig=/var/lib/dpf/dpuagent/kubeconfig
-      --token-file-path={{.SpiffeTokenPath}}
-{{- else if .BootstrapKubeconfig}}
-      --bootstrap-kubeconfig=/var/lib/dpf/dpuagent/bootstrap-kubeconfig
+{{- range .DPUAgentFlags (ne .BootstrapKubeconfig "")}}
+      {{.}}
 {{- end}}
 
 {{- if .BootstrapKubeconfig}}

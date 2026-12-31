@@ -136,7 +136,7 @@ func TestWeightsSumToOne(t *testing.T) {
 			}
 		}
 	}
-	for _, phase := range []provisioningv1.DPUPhase{provisioningv1.DPUPerformArmForceRestart, provisioningv1.DPUInitializeInterface, provisioningv1.DPUConfigFWParameters, provisioningv1.DPUReady} {
+	for _, phase := range []provisioningv1.DPUPhase{provisioningv1.DPUPerformArmForceRestart, provisioningv1.DPUInitializeInterface, provisioningv1.DPUConfigFWParameters, provisioningv1.DPUUpgrade, provisioningv1.DPUReady} {
 		if Supported(phase) {
 			t.Errorf("%s must not be supported", phase)
 		}

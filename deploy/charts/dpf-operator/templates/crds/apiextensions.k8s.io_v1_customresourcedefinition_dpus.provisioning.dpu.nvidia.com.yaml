@@ -1163,6 +1163,7 @@ spec:
                 - Config FW Parameters
                 - Prepare BFB
                 - OS Installing
+                - Upgrade
                 - DPU Config
                 - DPU Cluster Config
                 - Host Network Configuration
@@ -1180,9 +1181,10 @@ spec:
               postProvisioningDPUConfig:
                 description: |-
                   PostProvisioningDPUConfig must be set before entering Node Effect for an
-                  in-place flavor reconfig, so Node Effect exits to DPU Config instead of
-                  Initialize Interface. The DPU controller owns this field. If both this
-                  and PostProvisioningNodeEffect would be set, only this one is set.
+                  in-place flavor reconfig, so Node Effect exits to Upgrade (and then DPU
+                  Config) instead of Initialize Interface. The DPU controller owns this
+                  field. If both this and PostProvisioningNodeEffect would be set, only
+                  this one is set.
                 type: boolean
               postProvisioningNodeEffect:
                 description: |-
@@ -1203,6 +1205,7 @@ spec:
                 - Config FW Parameters
                 - Prepare BFB
                 - OS Installing
+                - Upgrade
                 - DPU Config
                 - DPU Cluster Config
                 - Host Network Configuration

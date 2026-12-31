@@ -1083,7 +1083,8 @@ func IsDPUHeldInPendingForUpgrade(status *provisioningv1.DPUStatus) bool {
 
 func IsDPUAfterProvisioningPhase(phase provisioningv1.DPUPhase) bool {
 	switch phase {
-	case provisioningv1.DPUConfig,
+	case provisioningv1.DPUUpgrade,
+		provisioningv1.DPUConfig,
 		provisioningv1.DPURebooting,
 		provisioningv1.DPUReady,
 		provisioningv1.DPUError,

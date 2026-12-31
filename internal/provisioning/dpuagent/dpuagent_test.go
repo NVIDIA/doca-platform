@@ -29,7 +29,9 @@ import (
 
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	"github.com/nvidia/doca-platform/cmd/dpuagent/opts"
+	"github.com/nvidia/doca-platform/internal/provisioning/constants"
 	"github.com/nvidia/doca-platform/internal/provisioning/dpuagent/operations"
+	"github.com/nvidia/doca-platform/internal/provisioning/dpuagent/operations/getdpu"
 	"github.com/nvidia/doca-platform/internal/provisioning/dpuagent/operations/ovsscript"
 	"github.com/nvidia/doca-platform/internal/provisioning/dpuagent/operations/runtimeworkers"
 	"github.com/nvidia/doca-platform/internal/provisioning/dpuagent/statestore"
@@ -1134,6 +1136,7 @@ var _ = Describe("DPUAgent", func() {
 			Entry("Service Readiness", provisioningv1.DPUServiceReadiness, true),
 			Entry("Node Effect Removal", provisioningv1.DPUNodeEffectRemoval, true),
 			Entry("Node Effect", provisioningv1.DPUNodeEffect, true),
+			Entry("Upgrade", provisioningv1.DPUUpgrade, true),
 			Entry("DPU Config", provisioningv1.DPUConfig, false),
 			Entry("Rebooting", provisioningv1.DPURebooting, false),
 			Entry("Initializing", provisioningv1.DPUInitializing, false),
@@ -1812,6 +1815,33 @@ var _ = Describe("DPUAgent", func() {
 			Expect(runs).To(Equal(0))
 			Expect(agent.reconfig).To(Equal(reconfigArmed))
 			Expect(agent.seenResourceVersion).To(Equal(uint64(50)))
+		})
+
+		It("waits for DPU Config only once after an agent upgrade", func() {
+			dpu := newTestDPU()
+			dpu.Status.Phase = provisioningv1.DPUUpgrade
+			flavor := &provisioningv1.DPUFlavor{ObjectMeta: metav1.ObjectMeta{Name: dpu.Spec.DPUFlavor, Namespace: dpu.Namespace}}
+			c := fake.NewClientBuilder().WithScheme(newTestScheme()).WithObjects(dpu, flavor).WithStatusSubresource(dpu).Build()
+			dir := GinkgoT().TempDir()
+			marker := filepath.Join(dir, constants.DPUAgentReconfigMarkerFileName)
+			Expect(os.WriteFile(marker, nil, 0600)).To(Succeed())
+			agent := newAgent(c, func(ctx context.Context, o *operations.Context) error {
+				Expect(marker).NotTo(BeAnExistingFile())
+				Expect(o.ReapplyConfig).To(BeTrue())
+				get := &getdpu.GetLatestDPU{}
+				Expect(get.Execute(ctx, o)).To(MatchError(ContainSubstring("waiting for DPU")))
+				setDPUConfigPhase(c)
+				Expect(get.Execute(ctx, o)).To(Succeed())
+
+				patch := client.MergeFrom(o.LatestDPU.DeepCopy())
+				o.LatestDPU.Status.Phase = provisioningv1.DPUClusterConfig
+				Expect(c.Status().Patch(ctx, o.LatestDPU, patch)).To(Succeed())
+				Expect(get.Execute(ctx, o)).To(Succeed())
+				return nil
+			})
+			agent.runDir = dir
+			Expect(agent.Run(ctx)).To(Succeed())
+			Expect(agent.optCtx.ReapplyConfig).To(BeFalse())
 		})
 	})
 })

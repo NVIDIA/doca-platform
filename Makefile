@@ -1467,7 +1467,7 @@ GO_GCFLAGS=-trimpath
 BUILD_TARGETS ?= $(DPU_ARCH_BUILD_TARGETS)
 DPF_SYSTEM_BUILD_TARGETS ?= operator provisioning dpuservice servicechainset kamaji-cluster-manager static-cluster-manager \
 	sfc-controller dpfctl dpudetector nodesriovdeviceplugin-controller nodesriovdeviceplugin-init dpf-kms-plugin \
-	sriovdp-config-init
+	sriovdp-config-init dpu-agent-upgrader dpuagent
 DPU_ARCH_BUILD_TARGETS ?=
 # contains list of storage-related binaries that have no system-level dependencies
 STORAGE_SYSTEM_BUILD_TARGETS ?= storage-snap-host-controller storage-snap-node-driver block-storage-vendor-dpu-plugin storage-snap-csi-plugin storage-nvidia-external-attacher nfs-storage-vendor-dpu-plugin
@@ -1551,6 +1551,10 @@ binary-rshim-console-collector: ## Build the rshim console collector binary.
 .PHONY: binary-dpuagent
 binary-dpuagent: ## Build the DPU agent binary.
 	CGO_ENABLED=0 GOOS=$(OS) GOARCH=$(DPU_ARCH) go build -buildvcs=false -ldflags="$(GO_LDFLAGS)" -gcflags="$(GO_GCFLAGS)" -trimpath -o $(DPUAGENT_BINARY) github.com/nvidia/doca-platform/cmd/dpuagent
+
+.PHONY: binary-dpu-agent-upgrader
+binary-dpu-agent-upgrader: ## Build the DPU agent upgrader binary.
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(ARCH) go build -buildvcs=false -ldflags="$(GO_LDFLAGS)" -gcflags="$(GO_GCFLAGS)" -trimpath -o $(LOCALBIN)/dpu-agent-upgrader github.com/nvidia/doca-platform/cmd/dpu-agent-upgrader
 
 .PHONY: binary-pldmunpackserver
 binary-pldmunpackserver: ## Build the PLDM unpack HTTP server (Unix socket) binary.

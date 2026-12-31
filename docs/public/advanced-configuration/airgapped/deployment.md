@@ -332,6 +332,10 @@ reference of its copy in the mirror, the second column of `dpfctl airgap images`
 fails with `ImagePullBackOff`, or `FailedCreatePodSandBox` for the sandbox image, once egress is
 cut; [step 5](#5-check-the-result) finds it.
 
+Before starting an [in-place DPU agent upgrade](../inplace-reconfig.md), verify that the DPU can
+pull the ARM64 `dpf-system` image at its release reference. The upgrade Pod uses that reference
+directly, even if the SFC controller or SR-IOV device plugin uses a mirror.
+
 ### Where each DPU image is set
 
 | Image (upstream repository)                                     | Setting                                                                                                                                        |

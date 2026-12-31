@@ -29,6 +29,7 @@ import (
 
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	"github.com/nvidia/doca-platform/cmd/dpuagent/opts"
+	"github.com/nvidia/doca-platform/internal/provisioning/constants"
 	dpuagentclient "github.com/nvidia/doca-platform/internal/provisioning/dpuagent/client"
 	"github.com/nvidia/doca-platform/internal/provisioning/dpuagent/cmx"
 	"github.com/nvidia/doca-platform/internal/provisioning/dpuagent/operations"
@@ -82,10 +83,7 @@ var version string
 
 const bootIDFile = "/proc/sys/kernel/random/boot_id"
 
-const (
-	defaultRunDir      = "/run/dpu-agent"
-	doneMarkerFileName = "configuration-complete"
-)
+const doneMarkerFileName = "configuration-complete"
 
 type DPUAgent struct {
 	optCtx        *operations.Context
@@ -134,7 +132,7 @@ func NewDPUAgent(optCtx *operations.Context) *DPUAgent {
 		reboot.SequenceCountSource(optCtx.StateStore))
 	agent := &DPUAgent{
 		optCtx: optCtx,
-		runDir: defaultRunDir,
+		runDir: constants.DPUAgentRunDir,
 	}
 	// The DPU Agent executes operations sequentially in the order defined in the slice.
 	if dpuutil.IsCMX(optCtx.Options.DPUType) {
@@ -186,6 +184,20 @@ func (d *DPUAgent) Run(ctx context.Context) error {
 	if d.retryInterval == 0 {
 		d.retryInterval = defaultRetryInterval
 	}
+	// Consume the upgrade trigger once, like an in-process reconfiguration.
+	if !d.optCtx.ReapplyConfig && d.runDir != "" {
+		marker := filepath.Join(d.runDir, constants.DPUAgentReconfigMarkerFileName)
+		if err := os.Remove(marker); err == nil {
+			d.optCtx.ReapplyConfig = true
+			d.optCtx.WaitForDPUConfig = true
+			defer func() {
+				d.optCtx.ReapplyConfig = false
+				d.optCtx.WaitForDPUConfig = false
+			}()
+		} else if !os.IsNotExist(err) {
+			return fmt.Errorf("remove reconfig marker: %w", err)
+		}
+	}
 	d.optCtx.Status.Start(ctx)
 	d.optCtx.RebootMethodDiscovery = d.resolveRebootMethodDiscovery(ctx)
 	d.optCtx.ResetPerRunState()
@@ -200,11 +212,10 @@ func (d *DPUAgent) Run(ctx context.Context) error {
 	if err := removeMarker(d.runDir); err != nil {
 		return fmt.Errorf("failed to remove stale done marker: %w", err)
 	}
-	// Only an in-process reconfig deletes the OVS marker and resets the reboot
-	// state. A process restart in the same boot must keep the OVS marker so the
-	// script stays once-per-boot; the initial boot and the reboot count of the
-	// old flavor no longer apply once the flavor changed, while the pending
-	// NVConfig observations are kept.
+	// In-place reconfiguration, including the first run after an upgrade,
+	// resets the OVS marker and the old flavor's reboot state. Keep pending
+	// NVConfig observations. Ordinary restarts preserve the OVS marker so
+	// the script runs once per boot.
 	if d.optCtx.ReapplyConfig {
 		if err := removeOVSScriptMarker(d.runDir); err != nil {
 			return fmt.Errorf("failed to remove stale OVS script marker: %w", err)
@@ -454,7 +465,8 @@ func phaseLeftDPUConfig(phase provisioningv1.DPUPhase) bool {
 		provisioningv1.DPUClusterConfig,
 		provisioningv1.DPUServiceReadiness,
 		provisioningv1.DPUNodeEffectRemoval,
-		provisioningv1.DPUNodeEffect:
+		provisioningv1.DPUNodeEffect,
+		provisioningv1.DPUUpgrade:
 		return true
 	default:
 		return false
@@ -576,7 +588,8 @@ func newerRoundPending(dpu *provisioningv1.DPU, servedRound int32) bool {
 }
 
 // agentStatusVersion is the DPF version reported on agentStatus.version.
-// Presence is the capability signal. The value is not compared.
+// DPUSet uses its presence to select agents for in-place reconfiguration.
+// The Upgrade phase compares the full version to the target DPF release.
 func agentStatusVersion() string {
 	if v := strings.TrimSpace(version); v != "" {
 		return v

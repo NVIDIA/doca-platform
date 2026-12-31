@@ -508,7 +508,7 @@ var _ = Describe("DPU: Node Effect", func() {
 	})
 
 	Context("in-place reconfig", func() {
-		It("keeps Node Effect and sets the DPU Config exit when inProgress is true", func() {
+		It("keeps Node Effect and sets the Upgrade exit when inProgress is true", func() {
 			dpu := dpuObj("dpu-inplace-node-effect")
 			dpu.Spec.DPUNodeName = "missing-inplace-node"
 			dpu.Status.Phase = provisioningv1.DPUNodeEffect
@@ -540,7 +540,7 @@ var _ = Describe("DPU: Node Effect", func() {
 			))
 		})
 
-		It("transitions to DPUConfig when PostProvisioningDPUConfig is set, including when the label flag is also set", func() {
+		It("transitions to Upgrade when PostProvisioningDPUConfig is set, including when the label flag is also set", func() {
 			node := nodeObj(defaultNodeName)
 			createObject(node)
 
@@ -610,7 +610,7 @@ var _ = Describe("DPU: Node Effect", func() {
 				},
 			)
 			Expect(err).To(Succeed())
-			Expect(status.Phase).To(Equal(provisioningv1.DPUConfig))
+			Expect(status.Phase).To(Equal(provisioningv1.DPUUpgrade))
 			Expect(status.PostProvisioningDPUConfig).To(BeNil())
 			Expect(status.PostProvisioningNodeEffect).To(BeNil())
 			Expect(status.AgentLastStartupTime).ToNot(BeNil())

@@ -219,6 +219,7 @@ func TestParseRejectsInvalidPhaseDelays(t *testing.T) {
 		"dpuType: bf3\nphaseDelays:\n  - phase: Initialize Interface\n    maxSeconds: 1\n":            "bmc.responseDelayOverrides",
 		"dpuType: bf3\nphaseDelays:\n  - phase: Config FW Parameters\n    maxSeconds: 1\n":            "bmc.responseDelayOverrides",
 		"dpuType: bf3\nphaseDelays:\n  - phase: Perform ARM Force Restart\n    maxSeconds: 1\n":       "does not wait for the Arm",
+		"dpuType: bf3\nphaseDelays:\n  - phase: Upgrade\n    maxSeconds: 1\n":                         "upgrade Pod",
 		"dpuType: bf3\nphaseDelays:\n  - phase: Rebooting\n    minSeconds: 2\n    maxSeconds: 1\n":    "minSeconds",
 		"dpuType: bf3\nphaseDelays:\n  - phase: Rebooting\n    maxSeconds: 1\n  - phase: Rebooting\n": "both delay",
 	} {

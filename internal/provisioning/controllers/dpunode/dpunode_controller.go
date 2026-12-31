@@ -369,6 +369,7 @@ func (r *DPUNodeReconciler) HandleRebootSync(ctx context.Context, dpuNode *provi
 		string(provisioningv1.DPUConfigFWParameters):       {},
 		string(provisioningv1.DPUInitializeInterface):      {},
 		string(provisioningv1.DPUOSInstalling):             {},
+		string(provisioningv1.DPUUpgrade):                  {},
 		string(provisioningv1.DPUConfig):                   {},
 		string(provisioningv1.DPUHostNetworkConfiguration): {},
 	}

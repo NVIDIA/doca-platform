@@ -22,9 +22,11 @@ import (
 	"testing"
 
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
+	rfclient "github.com/nvidia/doca-platform/internal/provisioning/controllers/dpu/state/redfish/client"
 	"github.com/nvidia/doca-platform/internal/provisioning/controllers/dpu/util"
 	"github.com/nvidia/doca-platform/internal/provisioning/controllers/events"
 	cutil "github.com/nvidia/doca-platform/internal/provisioning/controllers/util"
+	"github.com/nvidia/doca-platform/internal/release"
 
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
@@ -35,7 +37,37 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
 )
+
+type phaseTestManager struct{ manager.Manager }
+
+func (phaseTestManager) GetClient() client.Client                        { return nil }
+func (phaseTestManager) GetAPIReader() client.Reader                     { return nil }
+func (phaseTestManager) GetScheme() *runtime.Scheme                      { return nil }
+func (phaseTestManager) GetEventRecorderFor(string) record.EventRecorder { return nil }
+
+func TestCMXUpgradeWithCurrentAgentAdvancesToDPUConfig(t *testing.T) {
+	opts := util.DPUOptions{DPUInstallInterface: string(provisioningv1.InstallViaRedFish)}
+	r := NewDPUReconciler(phaseTestManager{}, nil, nil, nil, opts, nil, rfclient.NewProvider(nil))
+	dpu := &provisioningv1.DPU{Status: provisioningv1.DPUStatus{
+		DPUType:     provisioningv1.DPUTypeBlueField4CMX,
+		Phase:       provisioningv1.DPUUpgrade,
+		AgentStatus: &provisioningv1.AgentStatus{Version: release.DPFVersion()},
+	}}
+
+	h := r.phaseHandlerFor(t.Context(), dpu)
+	if h == nil {
+		t.Fatal("missing Upgrade handler for BlueField4CMX")
+	}
+	status, err := h(t.Context(), dpu, r.ctrlCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.Phase != provisioningv1.DPUConfig {
+		t.Fatalf("phase = %q, want %q", status.Phase, provisioningv1.DPUConfig)
+	}
+}
 
 // TestPhaseHandlerForDispatchesCMXToIsolatedHandlers verifies BlueField4CMX DPUs use cmxHandlers
 // while BF3 and BF4 DPUs continue to use the default handlers map.

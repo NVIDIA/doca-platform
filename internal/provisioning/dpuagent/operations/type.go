@@ -133,11 +133,17 @@ type Context struct {
 	// Untyped to avoid an import cycle; only sriovconfig.sharedState should read it.
 	SRIOVState any
 
-	// ReapplyConfig is true only while an in-process reconfig Run() is executing.
+	// ReapplyConfig is true only while an in-place reconfig Run() is executing
+	// (either triggered in-process by the DPU watch, or on startup after an
+	// agent upgrade via the reconfig marker file).
 	// NVConfig must not skip on a leftover NVConfigApplied=True, and StartKubelet
-	// must not bounce kubelet. A process restart leaves this false, so the
+	// must not bounce kubelet. A normal process restart leaves this false, so the
 	// same-boot NVConfigApplied skip still applies after an OS reboot.
 	ReapplyConfig bool
+
+	// WaitForDPUConfig makes the upgraded agent wait for the controller to enter
+	// DPU Config before applying the flavor for the first time.
+	WaitForDPUConfig bool
 
 	// FlavorUpdated is set when a retry observed a new flavor generation and the
 	// pipeline restarted to converge on the updated spec. Unlike ReapplyConfig it

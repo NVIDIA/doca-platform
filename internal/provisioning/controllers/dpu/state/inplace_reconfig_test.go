@@ -36,7 +36,7 @@ var _ = Describe("in-place reconfig jump", func() {
 		provisioningv1.DPUNodeEffectRemoval,
 	}
 
-	It("moves a jumpable phase to Node Effect and sets the DPU Config exit", func() {
+	It("moves a jumpable phase to Node Effect and sets the Upgrade exit", func() {
 		for _, phase := range jumpPhases {
 			dpu := inPlaceDPU(phase, true, 3)
 			dpu.Status.PostProvisioningNodeEffect = ptr.To(true)
@@ -66,6 +66,7 @@ var _ = Describe("in-place reconfig jump", func() {
 			Expect(status).To(Equal(provisioningv1.DPUStatus{}))
 		},
 		Entry("without inProgress", inPlaceDPU(provisioningv1.DPUReady, false, 0)),
+		Entry("in Upgrade", inPlaceDPU(provisioningv1.DPUUpgrade, true, 1)),
 		Entry("in DPU Config", inPlaceDPU(provisioningv1.DPUConfig, true, 1)),
 		Entry("in Rebooting", inPlaceDPU(provisioningv1.DPURebooting, true, 1)),
 		Entry("in Node Effect", inPlaceDPU(provisioningv1.DPUNodeEffect, true, 1)),

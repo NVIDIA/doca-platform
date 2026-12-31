@@ -135,6 +135,7 @@ func NewDPUReconciler(mgr manager.Manager, alloc allocator.Allocator, joinComman
 		provisioningv1.DPUPending:           state.Pending,
 		provisioningv1.DPUNodeEffect:        state.NodeEffect,
 		provisioningv1.DPUPrepareBFB:        state.PrepareBFB,
+		provisioningv1.DPUUpgrade:           state.Upgrade,
 		provisioningv1.DPUConfig:            state.DPUConfig,
 		provisioningv1.DPUClusterConfig:     state.ClusterConfig,
 		provisioningv1.DPUServiceReadiness:  state.ServiceReadiness,
@@ -174,6 +175,7 @@ func NewDPUReconciler(mgr manager.Manager, alloc allocator.Allocator, joinComman
 			provisioningv1.DPUPrepareBFB:             cmx.PrepareBFB,
 			provisioningv1.DPUOSInstalling:           cmx.Installing,
 			provisioningv1.DPUPerformArmForceRestart: redfish.PerformArmForceRestart,
+			provisioningv1.DPUUpgrade:                state.Upgrade,
 			provisioningv1.DPUConfig:                 state.DPUConfig,
 			provisioningv1.DPURebooting:              cmx.Rebooting,
 			provisioningv1.DPUClusterConfig:          cmx.ClusterConfig,
@@ -233,7 +235,7 @@ func (r *DPUReconciler) phaseHandlerFor(ctx context.Context, dpu *provisioningv1
 // +kubebuilder:rbac:groups=provisioning.dpu.nvidia.com,resources=dpus,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=provisioning.dpu.nvidia.com,resources=dpus/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=provisioning.dpu.nvidia.com,resources=dpus/finalizers,verbs=update
-// +kubebuilder:rbac:groups=provisioning.dpu.nvidia.com,resources=dpuflavors,verbs=get;list;watch;update;patch;delete
+// +kubebuilder:rbac:groups=provisioning.dpu.nvidia.com,resources=dpuflavors,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=provisioning.dpu.nvidia.com,resources=dpudevices,verbs=get;list;watch;update;patch
 // +kubebuilder:rbac:groups=provisioning.dpu.nvidia.com,resources=dpudevices/finalizers,verbs=update
 // +kubebuilder:rbac:groups="",resources=pods;nodes,verbs=get;list;watch;create;update;patch;delete
@@ -350,7 +352,7 @@ func (r *DPUReconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl
 	}
 
 	// inProgress on a jumpable phase goes to Node Effect before the phase handler.
-	// Node Effect, DPU Config, Rebooting, and install phases fall through.
+	// Node Effect, Upgrade, DPU Config, Rebooting, and install phases fall through.
 	var nextState provisioningv1.DPUStatus
 	var err error
 	inPlaceJump := false

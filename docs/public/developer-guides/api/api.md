@@ -3387,7 +3387,7 @@ Only one of the following state may be specified.
 Default is Initializing.
 
 _Validation:_
-- Enum: [Initializing Node Effect Pending Update Firmware Config FW Parameters Prepare BFB OS Installing DPU Config DPU Cluster Config Host Network Configuration Service Readiness Ready Error Deleting Rebooting Perform ARM Force Restart BMC Force Restart Initialize Interface Node Effect Removal Checking Host Reboot Required]
+- Enum: [Initializing Node Effect Pending Update Firmware Config FW Parameters Prepare BFB OS Installing Upgrade DPU Config DPU Cluster Config Host Network Configuration Service Readiness Ready Error Deleting Rebooting Perform ARM Force Restart BMC Force Restart Initialize Interface Node Effect Removal Checking Host Reboot Required]
 
 _Appears in:_
 - [DPUSetStatus](#dpusetstatus)
@@ -3400,6 +3400,7 @@ _Appears in:_
 | `Pending` | DPUPending means the controller is waiting for the BFB to be ready.<br /> |
 | `Prepare BFB` | DPUPrepareBFB means the controller is preparing the BFB and bf.cfg to<br />be installed to DPU<br /> |
 | `Update Firmware` | DPUUpdateFirmware means the controller will update the DPU firmware<br />for BlueField4.<br /> |
+| `Upgrade` | DPUUpgrade means the controller is upgrading the DPU agent on the DPU<br />without reprovisioning.<br /> |
 | `DPU Config` | DPUConfig means the DPU agent will configure the DPU<br /> |
 | `Config FW Parameters` | DPUConfigFWParameters means the controller will manipulate DPU firmware,<br />e.g., set DPU mode, check firmware version<br /> |
 | `Initialize Interface` | DPUInitializeInterface means the controller will intitialize the<br />interface used to provision the DPUs, e.g., create the DMS pod, set up<br />RedFish account.<br /> |
@@ -3606,8 +3607,8 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `phase` _[DPUPhase](#dpuphase)_ | The current state of DPU. | Initializing | Enum: [Initializing Node Effect Pending Update Firmware Config FW Parameters Prepare BFB OS Installing DPU Config DPU Cluster Config Host Network Configuration Service Readiness Ready Error Deleting Rebooting Perform ARM Force Restart BMC Force Restart Initialize Interface Node Effect Removal Checking Host Reboot Required] <br />Optional: \{\} <br /> |
-| `previousPhase` _[DPUPhase](#dpuphase)_ | PreviousPhase is the last non-empty Phase before the current Phase, set<br />by the controller when Phase transitions. It may be unset during early<br />initialization (empty Phase) or until the first transition from a<br />non-empty Phase. Internal controller tracking only. |  | Enum: [Initializing Node Effect Pending Update Firmware Config FW Parameters Prepare BFB OS Installing DPU Config DPU Cluster Config Host Network Configuration Service Readiness Ready Error Deleting Rebooting Perform ARM Force Restart BMC Force Restart Initialize Interface Node Effect Removal Checking Host Reboot Required] <br />Optional: \{\} <br /> |
+| `phase` _[DPUPhase](#dpuphase)_ | The current state of DPU. | Initializing | Enum: [Initializing Node Effect Pending Update Firmware Config FW Parameters Prepare BFB OS Installing Upgrade DPU Config DPU Cluster Config Host Network Configuration Service Readiness Ready Error Deleting Rebooting Perform ARM Force Restart BMC Force Restart Initialize Interface Node Effect Removal Checking Host Reboot Required] <br />Optional: \{\} <br /> |
+| `previousPhase` _[DPUPhase](#dpuphase)_ | PreviousPhase is the last non-empty Phase before the current Phase, set<br />by the controller when Phase transitions. It may be unset during early<br />initialization (empty Phase) or until the first transition from a<br />non-empty Phase. Internal controller tracking only. |  | Enum: [Initializing Node Effect Pending Update Firmware Config FW Parameters Prepare BFB OS Installing Upgrade DPU Config DPU Cluster Config Host Network Configuration Service Readiness Ready Error Deleting Rebooting Perform ARM Force Restart BMC Force Restart Initialize Interface Node Effect Removal Checking Host Reboot Required] <br />Optional: \{\} <br /> |
 | `outdated` _[DPUOutdated](#dpuoutdated)_ | Outdated, when present, indicates the DPU has drifted from its owning<br />DPUSet's DPUTemplate (disruptive, needs reprovisioning) or from its<br />referenced DPUFlavor's spec (OutdatedDPUFlavorConfig, needs in-place<br />reconfiguration). Set by the DPUSet controller; absent when up to date. |  | Optional: \{\} <br /> |
 | `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.34/#condition-v1-meta) array_ | Conditions represents the provisioning lifecycle conditions. |  | Optional: \{\} <br /> |
 | `operationalConditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.34/#condition-v1-meta) array_ | OperationalConditions represents aggregated operational readiness<br />conditions. These conditions reflect the runtime health and readiness of<br />DPU services and node health, separate from the provisioning lifecycle<br />represented by Conditions. |  | Optional: \{\} <br /> |
@@ -3622,7 +3623,7 @@ _Appears in:_
 | `ipFamilyPolicy` _[IPFamilyPolicy](#ipfamilypolicy)_ | IPFamilyPolicy is the IP family this DPU runs with: IPv4, IPv6 or<br />DualStack. The provisioning controller sets it from the status.ipFamilies<br />of the DPU's cluster, not from DPFOperatorConfig, once the DPU has a<br />cluster. It never changes. Empty means IPv4. |  | Enum: [IPv4 IPv6 DualStack] <br />Optional: \{\} <br /> |
 | `dpuInstallInterface` _string_ | the name of the interface which will be used to install the bfb image,<br />and communicate with DPU, can be one of hostAgent,redfish |  | Enum: [gNOI hostAgent redfish] <br />Optional: \{\} <br /> |
 | `postProvisioningNodeEffect` _boolean_ | Indicates that node effect was triggered by<br />post-provisioning label changes |  | Optional: \{\} <br /> |
-| `postProvisioningDPUConfig` _boolean_ | PostProvisioningDPUConfig must be set before entering Node Effect for an<br />in-place flavor reconfig, so Node Effect exits to DPU Config instead of<br />Initialize Interface. The DPU controller owns this field. If both this<br />and PostProvisioningNodeEffect would be set, only this one is set. |  | Optional: \{\} <br /> |
+| `postProvisioningDPUConfig` _boolean_ | PostProvisioningDPUConfig must be set before entering Node Effect for an<br />in-place flavor reconfig, so Node Effect exits to Upgrade (and then DPU<br />Config) instead of Initialize Interface. The DPU controller owns this<br />field. If both this and PostProvisioningNodeEffect would be set, only<br />this one is set. |  | Optional: \{\} <br /> |
 | `dpuReconfig` _[DPUReconfigStatus](#dpureconfigstatus)_ | DPUReconfig is the in-place reconfig round state for this DPU. DPUSet<br />writes it. The DPU controller reads inProgress and does not write these<br />fields. Nil means no round has been assigned. |  | Optional: \{\} <br /> |
 | `observedGeneration` _integer_ | ObservedGeneration records the Generation observed on the object<br />the last time it was patched. |  | Optional: \{\} <br /> |
 | `dpuType` _[DPUType](#dputype)_ | The type of the DPU | Unknown | Enum: [Unknown BlueField2 BlueField3 BlueField4 BlueField4CMX] <br />Optional: \{\} <br /> |

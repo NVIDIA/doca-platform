@@ -8,6 +8,8 @@ By default, changing an already-provisioned DPU means deleting and recreating it
 
 A flavor edit by itself never triggers anything. Reconfiguration starts only when you explicitly annotate the DPUSet, and the DPUSet controller then walks every eligible DPU through a bounded rollout.
 
+**In-place DPU agent upgrades support only the default Ubuntu DPU OS. Red Hat, including Red Hat Enterprise Linux CoreOS (RHCOS), is unsupported.** If a selected DPU reports a different agent version, the upgrade Pod stops the service and runs `dpkg` without checking the OS. On an unsupported DPU, this can leave the agent stopped.
+
 # What can be changed in place
 
 All DPUFlavor spec fields are mutable **except** the install-time and quota fields below. Admission rejects any update that changes one of these fields, including a mixed update that also changes mutable fields; the whole update is rejected:
@@ -29,11 +31,17 @@ Everything else — `nvconfig`, `grub` kernel parameters, `sysctl`, `systemdServ
 
 **2.** You annotate the DPUSet with `provisioning.dpu.nvidia.com/inplace-reconfig=true`. This starts a **round** targeting only the DPUs marked `OutdatedDPUFlavorConfig` (up-to-date DPUs stay `Ready`). Use `provisioning.dpu.nvidia.com/inplace-reconfig=force` instead to force reconfiguration of all eligible non-disruptive DPUs (for example after a ConfigMap-only change that does not bump `DPUFlavor.metadata.generation`).
 
-**3.** Member DPUs go through `Ready → Node Effect → DPU Config → (Host Network Configuration on host-trusted) → DPU Cluster Config → Service Readiness → Node Effect Removal → Ready`, at most `maxUnavailableDPUNodes` at a time. The install phases (`Initialize Interface`, `Config FW Parameters`, `Prepare BFB`, `OS Installing`) are skipped.
+**3.** Selected DPUs go through `Ready → Node Effect → Upgrade → DPU Config → (Host Network Configuration on host-trusted) → DPU Cluster Config → Service Readiness → Node Effect Removal → Ready`, at most `maxUnavailableDPUNodes` at a time. The install phases (`Initialize Interface`, `Config FW Parameters`, `Prepare BFB`, `OS Installing`) are skipped.
 
-**4.** The DPU agent applies the new values on the DPU itself. The DPU object is never deleted; `metadata.uid` is unchanged.
+**4.** In the `Upgrade` phase, a DPU whose `status.agentStatus.version` already matches the DPF version proceeds directly to `DPU Config`. Otherwise, the provisioning controller validates the `DPUFlavor` against the target release, renders the agent startup flags, and creates an upgrade Pod (`<dpu-name>-upgrade`) on the DPU node.
 
-**5.** When every member has completed the round, the DPUSet controller removes the annotation and sets `status.dpuReconfig.active=false`.
+The Pod runs `/dpu-agent-upgrader` from the target release's `dpf-system` image. The controller leaves resource requests and limits unset. The Pod stops `dpu-agent.service` and installs the bundled DEB with the DPU's `dpkg`. The package supplies the binary, systemd unit, and `/etc/dpf-version`. The Pod writes the startup flags to `/opt/dpf/dpuagent.conf` and creates `/run/dpu-agent/reconfig` to trigger in-place reconfiguration on the next start. It then enables and starts the service.
+
+As soon as the running agent reports the target version in `status.agentStatus.version`, the controller deletes the Pod and moves the DPU to `DPU Config`. Pod completion alone does not advance the DPU.
+
+**5.** The DPU agent applies the new values on the DPU itself. The DPU object keeps its original `metadata.uid`.
+
+**6.** When every member has completed the round, the DPUSet controller removes the annotation and sets `status.dpuReconfig.active=false`.
 
 Some changes require a reset to take effect, and the round then includes a `Rebooting` leg on the same DPU object:
 
@@ -119,12 +127,20 @@ kubectl -n dpf-operator-system annotate dpuset <dpuset-name> provisioning.dpu.nv
 
 DPUs already in flight finish their reconfiguration and return to `Ready`; DPUs that have not started yet do not start.
 
-# Recovering from a bad value
+# Recovering from a bad value or upgrade failure
 
 If a value fails to apply (for example an invalid `nvconfig` parameter), the affected DPUs stay in `DPU Config` and the annotation is **retained**, so the round is visibly unfinished. Fix the value at its source (for example with `kubectl edit`): the DPUFlavor for a static flavor, or the DPUFlavorTemplate or the `DPUDevice`'s `spec.values` in template mode. Do not edit a generated DPUFlavor directly, because the DPUSet controller rewrites it from the template. The agent re-fetches the latest flavor and continues to `Ready` on its own. Do **not** re-annotate, and do not delete the DPU.
 
+If a `dpu-agent` upgrade fails during `Upgrade` (for example the `DPUFlavor` is rejected by the target release's validation rules, or the upgrade Pod fails), the DPU stays in `Upgrade`, reports the reason on its `Upgraded` condition, and keeps its `maxUnavailableDPUNodes` slot to limit the number of DPUs affected by a failed upgrade.
+
+If the upgrade Pod enters the `Failed` phase (for example, after eviction), the provisioning controller automatically replaces it while the agent still needs an upgrade. To limit repeated retries, the controller waits until the Pod is at least 30 seconds old. If only the container fails, the kubelet retries it in the same Pod.
+
+For a validation error, fix the `DPUFlavor`. For a Pod failure, check its events and logs in the DPU cluster. Verify that the DPU can pull the release's `dpf-system` image and that `dpkg` can install the package.
+
 # Notes and limitations
 
+* Upgrade DPF one minor version at a time. After each DPF upgrade, use `provisioning.dpu.nvidia.com/inplace-reconfig=force` to upgrade agents on all eligible DPUs, including those whose flavor has not changed. The oldest supported agent version for in-place upgrade is DPF v30.0.
+* Once an agent upgrade starts on a DPU there is no rollback to the old agent. Reprovision the DPU if the upgrade cannot complete.
 * Only the annotation values `"true"` (config-outdated DPUs only) and `"force"` (all eligible non-disruptive DPUs) start a round. Any other value is ignored and left in place.
 * Re-annotating while a round is already in flight is a no-op; wait until the controller removes the annotation before starting the next round.
 * A flavor edit made during a round is picked up by DPUs that start later (or by the next round). It does not restart DPUs whose reconfiguration is already running — unless an operation is retrying after a failure, in which case the agent fetches the latest flavor and restarts its configuration run when the generation changes.

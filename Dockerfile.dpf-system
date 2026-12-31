@@ -32,6 +32,8 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     go mod vendor
 
+# Keep dpuagent out of /workspace/bin/ so the final image ships it only in the DEB.
+ENV DPUAGENT_BINARY=/tmp/dpuagent
 RUN --mount=type=cache,target=/root/.cache/go-build \
     --mount=type=bind,source=Makefile,target=Makefile \
     --mount=type=bind,source=hack/tools/tools.mk,target=hack/tools/tools.mk \
@@ -42,6 +44,12 @@ RUN mkdir src && \
     find . -name '*.go' -not -path "./hack/*" -not -path "./.gocache/*" \
     -exec cp --parents \{\}  src/ \; && \
     tar -czf source-code.tar.gz src
+
+ARG TAG
+RUN --mount=type=cache,target=/workspace/hack/tools/bin,sharing=locked \
+    --mount=type=bind,source=Makefile,target=Makefile \
+    --mount=type=bind,source=hack/tools/tools.mk,target=hack/tools/tools.mk \
+    make deb-dpuagent DPUAGENT_DEB=/tmp/dpu-agent.deb
 
 # 3) Version stage to create the DPF version file.
 FROM ${builder_image} AS version
@@ -65,3 +73,4 @@ COPY --chown=${uid} --chmod=755 --from=builder /workspace/bin/ .
 COPY --chown=root:root --chmod=755 --from=firmware /tmp/bf3-bmc.fwpkg .
 COPY --chown=root:root build/defaults.yaml /etc/dpf-defaults.yaml
 COPY --chown=root:root --from=version /tmp/dpf-version /etc/dpf-version
+COPY --chown=root:root --from=builder /tmp/dpu-agent.deb /bundle/dpu-agent.deb

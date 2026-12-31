@@ -47,7 +47,7 @@ func NodeEffect(ctx context.Context, dpu *provisioningv1.DPU, ctrlCtx *dutil.Con
 	}
 
 	// An in-place mark while already in Node Effect stays here. The flag makes
-	// completion exit to DPU Config. A label-driven postProvisioningNodeEffect
+	// completion exit to Upgrade. A label-driven postProvisioningNodeEffect
 	// is dropped so the two exits are not both set.
 	if reconfigInProgress(dpu) {
 		armInPlaceNodeEffect(state)
@@ -198,15 +198,16 @@ func handleNodeEffectCompletion(ctx context.Context, state *provisioningv1.DPUSt
 	if state.PostProvisioningDPUConfig != nil && *state.PostProvisioningDPUConfig {
 		state.PostProvisioningDPUConfig = nil
 		state.PostProvisioningNodeEffect = nil
-		state.Phase = provisioningv1.DPUConfig
+		state.Phase = provisioningv1.DPUUpgrade
 		// An agent restart while Ready runs Run() and advances lastStartupTime
 		// without passing through DPU Config, so agentLastStartupTime stays behind.
-		// Copy the current startup time here. DPU Config then waits until this
-		// in-place Run reports a newer one, instead of accepting the previous NoAction.
+		// Copy the current startup time here (not on Upgrade -> DPU Config), because
+		// an upgraded agent reports a fresh lastStartupTime while still in Upgrade
+		// that DPU Config must observe as newer than AgentLastStartupTime.
 		if state.AgentStatus != nil && state.AgentStatus.LastStartupTime != nil {
 			state.AgentLastStartupTime = state.AgentStatus.LastStartupTime.DeepCopy()
 		}
-		logger.V(3).Info("In-place reconfig node effect completed, transitioning to DPUConfig")
+		logger.V(3).Info("In-place reconfig node effect completed, transitioning to Upgrade")
 		return *state, nil
 	}
 

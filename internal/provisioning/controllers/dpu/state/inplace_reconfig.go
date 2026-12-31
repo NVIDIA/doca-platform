@@ -67,7 +67,7 @@ func StartInPlaceReconfig(dpu *provisioningv1.DPU) (provisioningv1.DPUStatus, bo
 }
 
 // applyInPlaceJump moves the DPU to Node Effect for an in-place reconfig.
-// postProvisioningNodeEffect is cleared so Node Effect exits to DPU Config.
+// postProvisioningNodeEffect is cleared so Node Effect exits to Upgrade.
 func applyInPlaceJump(state *provisioningv1.DPUStatus) {
 	state.PostProvisioningDPUConfig = ptr.To(true)
 	state.PostProvisioningNodeEffect = nil

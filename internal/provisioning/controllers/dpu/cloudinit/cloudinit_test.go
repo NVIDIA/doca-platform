@@ -926,6 +926,14 @@ var _ = Describe("ResolveParams IP family policy", func() {
 			params, _, err := ResolveParams(context.Background(), ctrlCtx, dpu, &provisioningv1.DPUFlavor{})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(params.IPFamilyPolicy).To(Equal(want))
+
+			By("preserving the SPIFFE startup flags on upgrade")
+			dpu.Status.IdentityMode = ptr.To(provisioningv1.IdentityModeSpiffe)
+			params.SpiffeMode = true
+			params.SpiffeTokenPath = constants.SpiffeTokenPath
+			flags, err := ResolveDPUAgentFlags(context.Background(), ctrlCtx, dpu)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(flags).To(Equal(params.DPUAgentFlags(false)))
 		},
 		Entry("Zero Trust, IPv6", provisioningv1.InstallViaRedFish, provisioningv1.IPFamilyPolicyIPv6, "IPv6"),
 		Entry("Zero Trust, DualStack", provisioningv1.InstallViaRedFish, provisioningv1.IPFamilyPolicyDualStack, "DualStack"),

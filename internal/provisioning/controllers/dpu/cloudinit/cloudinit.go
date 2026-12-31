@@ -173,15 +173,34 @@ func ResolveParams(ctx context.Context, controllerCtx *util.ControllerContext, d
 	if err := controllerCtx.List(ctx, &configList); err != nil {
 		return Params{}, operatorv1.DPFOperatorConfig{}, fmt.Errorf("list DPFOperatorConfigs: %w", err)
 	}
-	if len(configList.Items) == 0 || len(configList.Items) > 1 {
+	if len(configList.Items) != 1 {
 		return Params{}, operatorv1.DPFOperatorConfig{}, fmt.Errorf("exactly one DPFOperatorConfig necessary")
 	}
-	if configList.Items[0].Spec.Networking == nil {
-		return Params{}, operatorv1.DPFOperatorConfig{}, fmt.Errorf("DPFOperatorConfig networking section is missing")
-	}
 	dpfOperatorConfig := configList.Items[0]
-	controlPlaneMTU := *dpfOperatorConfig.Spec.Networking.ControlPlaneMTU
+	params, err := resolveAgentParams(ctx, controllerCtx, dpu, &dpfOperatorConfig)
+	if err != nil {
+		return Params{}, operatorv1.DPFOperatorConfig{}, err
+	}
+	if err := params.ApplyFlavor(flavor); err != nil {
+		return Params{}, operatorv1.DPFOperatorConfig{}, fmt.Errorf("applying flavor: %w", err)
+	}
+	params.CATrustBundle, err = resolveCATrustBundle(ctx, controllerCtx, &dpfOperatorConfig)
+	if err != nil {
+		return Params{}, operatorv1.DPFOperatorConfig{}, err
+	}
+	return params, dpfOperatorConfig, nil
+}
 
+// resolveAgentParams is shared by fresh installs and upgrades. Only fresh installs
+// need the flavor's cloud-init files and the contents of the CA trust bundle.
+func resolveAgentParams(ctx context.Context, controllerCtx *util.ControllerContext, dpu *provisioningv1.DPU, config *operatorv1.DPFOperatorConfig) (Params, error) {
+	if config == nil || config.Spec.Networking == nil {
+		return Params{}, fmt.Errorf("DPFOperatorConfig networking section is missing")
+	}
+	nicDeviceCount, err := resolveDPUDeviceNICDeviceCount(ctx, controllerCtx, dpu)
+	if err != nil {
+		return Params{}, err
+	}
 	isRedfish := controllerCtx.Options.DPUInstallInterface == string(provisioningv1.InstallViaRedFish)
 
 	params := Params{
@@ -190,44 +209,28 @@ func ResolveParams(ctx context.Context, controllerCtx *util.ControllerContext, d
 		KubeadmSecretNamespace: dpu.Namespace,
 		RedfishInterface:       isRedfish,
 		OOBNetwork:             isRedfish,
-		ControlPlaneMTU:        controlPlaneMTU,
+		ControlPlaneMTU:        *config.Spec.Networking.ControlPlaneMTU,
 		DPUName:                dpu.Name,
 		DPUNamespace:           dpu.Namespace,
 		DPUUID:                 string(dpu.UID),
 		DPUType:                dpu.Status.DPUType,
-		NICDeviceCount:         provisioningconstants.DefaultNICDeviceCount,
+		NICDeviceCount:         nicDeviceCount,
 	}
+	params.CATrustBundleConfigMapName = config.GetCATrustBundleConfigMapName()
 	if dpu.Spec.AstraEnabled != nil {
 		params.AstraEnabled = *dpu.Spec.AstraEnabled
 	}
-	nicDeviceCount, err := resolveDPUDeviceNICDeviceCount(ctx, controllerCtx, dpu)
-	if err != nil {
-		return Params{}, operatorv1.DPFOperatorConfig{}, err
-	}
-	params.NICDeviceCount = nicDeviceCount
-
 	if isRedfish {
 		if dpu.Status.IPFamilyPolicy.UsesIPv6() {
 			params.IPFamilyPolicy = string(dpu.Status.IPFamilyPolicy)
 		}
 		if err := resolveRedfishRepoURLs(ctx, controllerCtx, dpu, &params); err != nil {
-			return Params{}, operatorv1.DPFOperatorConfig{}, err
+			return Params{}, err
 		}
 	} else {
 		params.DPUAgentRepoURL = "http://[fe80::1%25tmfifo_net0]:11029/deb"
 	}
-	if err := params.ApplyFlavor(flavor); err != nil {
-		return Params{}, operatorv1.DPFOperatorConfig{}, fmt.Errorf("applying flavor: %w", err)
-	}
-
-	caBundle, err := resolveCATrustBundle(ctx, controllerCtx, &dpfOperatorConfig)
-	if err != nil {
-		return Params{}, operatorv1.DPFOperatorConfig{}, err
-	}
-	params.CATrustBundle = caBundle
-	params.CATrustBundleConfigMapName = dpfOperatorConfig.GetCATrustBundleConfigMapName()
-
-	return params, dpfOperatorConfig, nil
+	return params, nil
 }
 
 // resolveRedfishRepoURLs sets the dpu-agent apt repo and bfb-registry URLs on params for the
@@ -278,6 +281,57 @@ func resolveCATrustBundle(ctx context.Context, controllerCtx *util.ControllerCon
 		return "", fmt.Errorf("getting CA trust bundle ConfigMap %s/%s: %w", dpfOperatorConfig.Namespace, name, err)
 	}
 	return strings.TrimSpace(cm.Data[operatorv1.CATrustBundleKey]), nil
+}
+
+// DPUAgentFlags returns the command-line flags written to /opt/dpf/dpuagent.conf for this DPU.
+func (p Params) DPUAgentFlags(useBootstrap bool) []string {
+	flags := []string{
+		fmt.Sprintf("--dpu-name=%s", p.DPUName),
+		fmt.Sprintf("--dpu-namespace=%s", p.DPUNamespace),
+		fmt.Sprintf("--dpu-uid=%s", p.DPUUID),
+	}
+	if p.DPUType != "" {
+		flags = append(flags, fmt.Sprintf("--dpu-type=%s", p.DPUType))
+	}
+	flags = append(flags, fmt.Sprintf("--control-plane-mtu=%d", p.ControlPlaneMTU))
+	if p.IPFamilyPolicy != "" {
+		flags = append(flags, fmt.Sprintf("--ip-family-policy=%s", p.IPFamilyPolicy))
+	}
+	flags = append(flags,
+		fmt.Sprintf("--zero-trust-mode=%t", p.RedfishInterface),
+		fmt.Sprintf("--astra-enabled=%t", p.AstraEnabled),
+		fmt.Sprintf("--nic-device-count=%d", p.NICDeviceCount),
+		fmt.Sprintf("--kubeadm-secret-name=%s", p.KubeadmSecretName),
+	)
+	if p.BFBRegistryURL != "" {
+		flags = append(flags, fmt.Sprintf("--bfb-registry-url=%s", p.BFBRegistryURL))
+	}
+	if p.CATrustBundleConfigMapName != "" {
+		flags = append(flags, fmt.Sprintf("--ca-trust-bundle-configmap-name=%s", p.CATrustBundleConfigMapName))
+	}
+	flags = append(flags, fmt.Sprintf("--kubeadm-secret-namespace=%s", p.KubeadmSecretNamespace))
+	if p.SpiffeMode {
+		flags = append(flags,
+			"--spiffe-mode=true",
+			fmt.Sprintf("--kubeconfig=%s", provisioningconstants.SpiffeKubeconfigPath),
+			fmt.Sprintf("--token-file-path=%s", p.SpiffeTokenPath),
+		)
+	} else if useBootstrap {
+		flags = append(flags, "--bootstrap-kubeconfig=/var/lib/dpf/dpuagent/bootstrap-kubeconfig")
+	}
+	return flags
+}
+
+// ResolveDPUAgentFlags preserves the installed agent's authentication mode on upgrade.
+func ResolveDPUAgentFlags(ctx context.Context, controllerCtx *util.ControllerContext, dpu *provisioningv1.DPU) ([]string, error) {
+	params, err := resolveAgentParams(ctx, controllerCtx, dpu, controllerCtx.DPFOperatorConfig)
+	if err != nil {
+		return nil, err
+	}
+	params.SpiffeMode = cutil.IsSpiffeDPU(dpu)
+	params.SpiffeTokenPath = provisioningconstants.SpiffeTokenPath
+	// Bootstrap agents need --bootstrap-kubeconfig to keep rotating their existing client certificate.
+	return params.DPUAgentFlags(!params.SpiffeMode), nil
 }
 
 // GenerateNetworkCfg returns the dpf.cfg file that disables cloud-init's

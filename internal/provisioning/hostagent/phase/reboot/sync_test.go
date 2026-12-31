@@ -218,13 +218,12 @@ var _ = Describe("Reboot Sync", func() {
 			Expect(store).To(BeEmpty())
 		})
 
-		It("should block if any DPU is being provisioned (not reaching DPURebooting phase)", func() {
+		DescribeTable("blocks host reboot while a sibling DPU is busy", func(phase provisioningv1.DPUPhase) {
 			dpuNode := dpuNodeWithHostAgentRebootMethod()
 			rbDPU := rebootingDPU("rebooting-dpu")
-			nonRebootingDPU := nonRebootingDPU(provisioningv1.DPUOSInstalling)
 			dpus := []provisioningv1.DPU{
 				rbDPU,
-				nonRebootingDPU,
+				nonRebootingDPU(phase),
 			}
 			store := map[types.NamespacedName]bool{}
 			handler := &Handler{
@@ -245,7 +244,10 @@ var _ = Describe("Reboot Sync", func() {
 			Expect(updated.Status.RebootStatus).NotTo(BeNil())
 			Expect(updated.Status.RebootStatus.Phase).To(Equal(provisioningv1.RebootStatusPending))
 			Expect(updated.Status.RebootStatus.Reason).To(Equal(waitReason))
-		})
+		},
+			Entry("OS Installing", provisioningv1.DPUOSInstalling),
+			Entry("Upgrade", provisioningv1.DPUUpgrade),
+		)
 
 		It("should block if any DPU is in Node Effect and keep the PowerCycle request pending", func() {
 			dpuNode := dpuNodeWithHostAgentRebootMethod()

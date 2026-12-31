@@ -237,6 +237,10 @@ var _ = Describe("Util", func() {
 			Expect(IsDPUAfterProvisioningPhase(provisioningv1.DPUDeleting)).To(BeTrue())
 		})
 
+		It("should return true for Upgrade phase", func() {
+			Expect(IsDPUAfterProvisioningPhase(provisioningv1.DPUUpgrade)).To(BeTrue())
+		})
+
 		It("should return true for DPUConfig phase", func() {
 			Expect(IsDPUAfterProvisioningPhase(provisioningv1.DPUConfig)).To(BeTrue())
 		})

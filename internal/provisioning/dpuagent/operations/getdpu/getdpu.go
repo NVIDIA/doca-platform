@@ -63,6 +63,14 @@ func (g *GetLatestDPU) Execute(execCtx context.Context, optCtx *operations.Conte
 	if agentPolicy := optCtx.Options.GetIPFamilyPolicy(); agentPolicy != dpuPolicy {
 		return fmt.Errorf("ip-family-policy %s doesn't match the DPU's status.ipFamilyPolicy %s", agentPolicy, dpuPolicy)
 	}
+	if optCtx.WaitForDPUConfig {
+		if dpu.Status.Phase != provisioningv1.DPUConfig {
+			return fmt.Errorf("waiting for DPU %s/%s to enter %s phase (current phase: %s)",
+				dpu.Namespace, dpu.Name, provisioningv1.DPUConfig, dpu.Status.Phase)
+		}
+		// A flavor retry can re-enter this step after DPU Config has finished.
+		optCtx.WaitForDPUConfig = false
+	}
 	optCtx.LatestDPU = dpu
 
 	flavorName := dpu.Spec.DPUFlavor
