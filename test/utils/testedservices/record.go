@@ -129,6 +129,8 @@ func chartDigest(ctx context.Context, source dpuservicev1.ApplicationSource) (st
 		httpClient := &http.Client{Timeout: chartDigestTimeout}
 		if key := os.Getenv("NGC_API_KEY"); key != "" && isNGCRegistry(repo.Reference.Registry) {
 			repo.Client = &auth.Client{Client: httpClient, Credential: auth.StaticCredential(repo.Reference.Registry, auth.Credential{Username: "$oauthtoken", Password: key})}
+		} else if password := os.Getenv("HARBOR_PASSWORD"); password != "" && repo.Reference.Registry == "harbor.mellanox.com" {
+			repo.Client = &auth.Client{Client: httpClient, Credential: auth.StaticCredential(repo.Reference.Registry, auth.Credential{Username: os.Getenv("HARBOR_USER"), Password: password})}
 		} else {
 			repo.Client = httpClient
 		}
