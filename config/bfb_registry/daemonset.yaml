@@ -166,6 +166,12 @@ spec:
         securityContext:
           runAsUser: 65532
           runAsGroup: 65532
+          # The BFB hostPath is labeled container_var_lib_t on RHCOS, which the
+          # default container domain cannot write. Use the privileged container
+          # domain so the agent works on SELinux hosts. The field is ignored
+          # where SELinux is disabled.
+          seLinuxOptions:
+            type: spc_t
         volumeMounts:
         - name: bfb
           mountPath: /bfb
