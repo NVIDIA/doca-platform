@@ -1773,6 +1773,7 @@ func TestDPFProvisioningControllerObjects_GenerateBFBRegistry(t *testing.T) {
 		g.Expect(podSpec.Containers[1].Command).To(ContainElements("-ca-dir", "/etc/bfb-registry/ca"))
 		agent := podSpec.Containers[2]
 		g.Expect(agent.Command).To(Equal([]string{"/usr/local/bin/registryagent"}))
+		g.Expect(agent.SecurityContext.SELinuxOptions).To(Equal(&corev1.SELinuxOptions{Type: "spc_t"}))
 		g.Expect(agent.ReadinessProbe.HTTPGet.Path).To(Equal("/readyz"))
 		g.Expect(agent.ReadinessProbe.PeriodSeconds).To(Equal(int32(5)))
 		g.Expect(agent.ReadinessProbe.FailureThreshold).To(Equal(int32(3)))
