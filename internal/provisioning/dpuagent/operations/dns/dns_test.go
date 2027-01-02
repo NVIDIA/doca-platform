@@ -26,6 +26,7 @@ import (
 	provisioningv1 "github.com/nvidia/doca-platform/api/provisioning/v1alpha1"
 	"github.com/nvidia/doca-platform/cmd/dpuagent/opts"
 	"github.com/nvidia/doca-platform/internal/provisioning/dpuagent/operations"
+	"github.com/nvidia/doca-platform/internal/provisioning/utils/osrelease"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -39,6 +40,26 @@ func mockRunBashSuccess(cmd string) (bytes.Buffer, bytes.Buffer, error) {
 func mockRunBashFailure(cmd string) (bytes.Buffer, bytes.Buffer, error) {
 	return bytes.Buffer{}, bytes.Buffer{}, errors.New("mock bash error")
 }
+
+var _ = Describe("resolver configuration", func() {
+	DescribeTable("selects the resolver file by OS",
+		func(info osrelease.Info, want string) {
+			got, err := resolvConfForOS(info)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got).To(Equal(want))
+		},
+		Entry("RHCOS", osrelease.Info{ID: "rhel", IDLike: []string{"fedora"}}, resolvConfPath),
+		Entry("CentOS", osrelease.Info{ID: "centos", IDLike: []string{"rhel", "fedora"}}, resolvConfPath),
+		Entry("Fedora", osrelease.Info{ID: "fedora"}, resolvConfPath),
+		Entry("Ubuntu", osrelease.Info{ID: "ubuntu", IDLike: []string{"debian"}}, ResolvConfTarget),
+		Entry("Debian", osrelease.Info{ID: "debian"}, ResolvConfTarget),
+	)
+
+	It("rejects an OS without a resolver mapping", func() {
+		_, err := resolvConfForOS(osrelease.Info{ID: "amzn"})
+		Expect(err).To(MatchError(ContainSubstring("no resolver configuration")))
+	})
+})
 
 var _ = Describe("DNS", func() {
 	var tempDir string

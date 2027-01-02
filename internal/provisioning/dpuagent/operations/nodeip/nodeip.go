@@ -53,7 +53,7 @@ const (
 // address, a default route and an IPv4 DNS server. It leaves kubelet's --node-ip
 // unchanged. SetNodeIP handles IPv6 and DualStack DPUs.
 type ReportIPv4OOBNetwork struct {
-	resolvConf string
+	ResolvConf string
 	run        bash.RunFunc
 }
 
@@ -75,14 +75,15 @@ func (r *ReportIPv4OOBNetwork) ShouldUpdateStatusBeforeContinue(ctx *operations.
 }
 
 func (r *ReportIPv4OOBNetwork) Execute(_ context.Context, optCtx *operations.Context) error {
-	if r.resolvConf == "" {
-		r.resolvConf = dns.ResolvConfTarget
+	resolvConf, err := resolvConfPath(r.ResolvConf)
+	if err != nil {
+		return err
 	}
 	if r.run == nil {
 		r.run = bash.Run
 	}
 	families := optCtx.Options.GetIPFamilyPolicy().Families()
-	_, report, err := reportOOBNetwork(optCtx.Status, families, r.run, r.resolvConf)
+	_, report, err := reportOOBNetwork(optCtx.Status, families, r.run, resolvConf)
 	if err != nil {
 		return err
 	}
@@ -106,7 +107,7 @@ func (r *ReportIPv4OOBNetwork) Execute(_ context.Context, optCtx *operations.Con
 // is skipped then. An IPv4 DPU keeps kubelet's default.
 type SetNodeIP struct {
 	defaultsFile string
-	resolvConf   string
+	ResolvConf   string
 	procDir      string
 	run          bash.RunFunc
 }
@@ -132,8 +133,9 @@ func (s *SetNodeIP) Execute(_ context.Context, optCtx *operations.Context) error
 	if s.defaultsFile == "" {
 		s.defaultsFile = defaultKubeletDefaultsFile
 	}
-	if s.resolvConf == "" {
-		s.resolvConf = dns.ResolvConfTarget
+	resolvConf, err := resolvConfPath(s.ResolvConf)
+	if err != nil {
+		return err
 	}
 	if s.procDir == "" {
 		s.procDir = defaultProcDir
@@ -143,7 +145,7 @@ func (s *SetNodeIP) Execute(_ context.Context, optCtx *operations.Context) error
 	}
 	families := optCtx.Options.GetIPFamilyPolicy().Families()
 
-	state, report, err := reportOOBNetwork(optCtx.Status, families, s.run, s.resolvConf)
+	state, report, err := reportOOBNetwork(optCtx.Status, families, s.run, resolvConf)
 	if err != nil {
 		return err
 	}
@@ -189,6 +191,14 @@ func (s *SetNodeIP) Execute(_ context.Context, optCtx *operations.Context) error
 		return fmt.Errorf("restarting kubelet for the new node IP: %w, stderr: %s", err, stderr.String())
 	}
 	return nil
+}
+
+// resolvConfPath returns the operation's explicit path, or the resolver file for this OS.
+func resolvConfPath(override string) (string, error) {
+	if override != "" {
+		return override, nil
+	}
+	return dns.ResolvConfPath()
 }
 
 // reportOOBNetwork records the OOB state without deciding whether kubelet can start.

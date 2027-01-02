@@ -26,6 +26,7 @@ import (
 
 	"github.com/nvidia/doca-platform/internal/provisioning/dpuagent/operations"
 	"github.com/nvidia/doca-platform/internal/provisioning/utils/bash"
+	"github.com/nvidia/doca-platform/internal/provisioning/utils/osrelease"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -52,6 +53,27 @@ DNSStubListener=no
 dns=none
 `
 )
+
+// ResolvConfPath returns the resolver file for this OS.
+func ResolvConfPath() (string, error) {
+	info, err := osrelease.Load(os.ReadFile, nil)
+	if err != nil {
+		return "", err
+	}
+	return resolvConfForOS(info)
+}
+
+func resolvConfForOS(info osrelease.Info) (string, error) {
+	for _, id := range info.IDs() {
+		switch id {
+		case "rhel", "centos", "fedora":
+			return resolvConfPath, nil
+		case "debian", "ubuntu":
+			return ResolvConfTarget, nil
+		}
+	}
+	return "", fmt.Errorf("no resolver configuration for OS %v", info.IDs())
+}
 
 type ConfigureDNS struct {
 	rootFS  string
