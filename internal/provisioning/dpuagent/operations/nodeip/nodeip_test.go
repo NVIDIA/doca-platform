@@ -148,7 +148,7 @@ func executeOn(policy, file, resolvConf string, reapply bool, dpu *fakeDPU) (res
 		Expect(os.MkdirAll(dir, 0755)).To(Succeed())
 		Expect(os.WriteFile(filepath.Join(dir, "cmdline"), []byte(strings.Join(dpu.kubeletArgs, "\x00")+"\x00"), 0444)).To(Succeed())
 	}
-	err := (&SetNodeIP{defaultsFile: file, resolvConf: resolvConf, procDir: procDir, run: dpu.run}).Execute(context.Background(), optCtx)
+	err := (&SetNodeIP{defaultsFile: file, ResolvConf: resolvConf, procDir: procDir, run: dpu.run}).Execute(context.Background(), optCtx)
 	data, readErr := os.ReadFile(file)
 	if !os.IsNotExist(readErr) {
 		Expect(readErr).NotTo(HaveOccurred())
@@ -184,7 +184,7 @@ var _ = Describe("ReportIPv4OOBNetwork", func() {
 	It("succeeds on the first attempt when IPv4 is already ready", func() {
 		dpu := fakeDPU{addresses: []string{"10.0.110.211"}, ipv4Route: true, dnsServers: []string{"10.0.110.53"}}
 		_, resolvConf := setup("", &dpu)
-		op := &ReportIPv4OOBNetwork{resolvConf: resolvConf, run: dpu.run}
+		op := &ReportIPv4OOBNetwork{ResolvConf: resolvConf, run: dpu.run}
 		Expect(op.Execute(context.Background(), optCtx)).To(Succeed())
 		reason, _ := optCtx.Status.GetLocal().OOBNetwork.Readiness(optCtx.Options.GetIPFamilyPolicy().Families())
 		Expect(reason).To(Equal(provisioningv1.OOBNetworkFamiliesReady))
@@ -194,7 +194,7 @@ var _ = Describe("ReportIPv4OOBNetwork", func() {
 		func(dpu fakeDPU, wantReason provisioningv1.OOBNetworkReason) {
 			const initial = "KUBELET_EXTRA_ARGS=--v=2\n"
 			file, resolvConf := setup(initial, &dpu)
-			report := &ReportIPv4OOBNetwork{resolvConf: resolvConf, run: dpu.run}
+			report := &ReportIPv4OOBNetwork{ResolvConf: resolvConf, run: dpu.run}
 			Expect(report.ShouldUpdateStatusBeforeContinue(optCtx)).To(BeTrue())
 
 			// The controller must see what is missing even though the operation will retry.
@@ -211,7 +211,7 @@ var _ = Describe("ReportIPv4OOBNetwork", func() {
 			Expect(os.WriteFile(resolvConf, []byte("nameserver 10.0.110.53\n"), 0644)).To(Succeed())
 			for _, op := range []operations.Operation{
 				report,
-				&SetNodeIP{defaultsFile: file, resolvConf: resolvConf, run: dpu.run},
+				&SetNodeIP{defaultsFile: file, ResolvConf: resolvConf, run: dpu.run},
 			} {
 				if !op.ShouldSkip(optCtx) {
 					Expect(op.Execute(context.Background(), optCtx)).To(Succeed())
@@ -237,18 +237,18 @@ var _ = Describe("ReportIPv4OOBNetwork", func() {
 		_, resolvConf := setup("", &dpu)
 		ipErr := errors.New("ip failed")
 		op := &ReportIPv4OOBNetwork{
-			resolvConf: resolvConf,
+			ResolvConf: resolvConf,
 			run:        func(string) (bytes.Buffer, bytes.Buffer, error) { return bytes.Buffer{}, bytes.Buffer{}, ipErr },
 		}
 		Expect(op.Execute(context.Background(), optCtx)).To(MatchError(ipErr))
 		Expect(optCtx.Status.GetLocal().OOBNetwork).To(Equal(&provisioningv1.OOBNetworkStatus{}))
 
 		op.run = dpu.run
-		op.resolvConf = GinkgoT().TempDir() // Reading a directory fails; a missing file just means no DNS.
+		op.ResolvConf = GinkgoT().TempDir() // Reading a directory fails; a missing file just means no DNS.
 		Expect(op.Execute(context.Background(), optCtx)).To(MatchError(ContainSubstring("reading the DNS servers")))
 		Expect(optCtx.Status.GetLocal().OOBNetwork).To(Equal(&provisioningv1.OOBNetworkStatus{}))
 
-		op.resolvConf = resolvConf
+		op.ResolvConf = resolvConf
 		Expect(op.Execute(context.Background(), optCtx)).To(MatchError(ContainSubstring("no usable IPv4 address")))
 		Expect(optCtx.Status.GetLocal().OOBNetwork).To(Equal(&provisioningv1.OOBNetworkStatus{Addresses: &[]provisioningv1.OOBAddress{}}))
 	})
